@@ -8,6 +8,7 @@ impl Cleaner<'_, '_> {
         &mut self,
         page_id: ObjectId,
         pages_root_id: ObjectId,
+        turn: PageTurn,
     ) -> Res<Dictionary> {
         let page_dict = self
             .src
@@ -50,7 +51,7 @@ impl Cleaner<'_, '_> {
         if let Some(value) = crop {
             fresh.set("CropBox", value);
         }
-        if let Some(value) = rotate {
+        if let Some(value) = rotated_rotate(rotate.as_ref(), turn)? {
             fresh.set("Rotate", value);
         }
         if let Some(resources) = built.into_dictionary() {

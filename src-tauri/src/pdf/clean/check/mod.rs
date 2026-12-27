@@ -1,6 +1,8 @@
 //! Part B: independent checking of the finished bytes.
 
-use super::{fail, refusal, JoinPage, PdfSource, Res, C, MAX_DECOMP, MAX_DEPTH};
+use super::{
+    fail, refusal, rotated_rotate, JoinPage, PageTurn, PdfSource, Res, C, MAX_DECOMP, MAX_DEPTH,
+};
 use lopdf::content::{Content, Operation};
 use lopdf::xref::XrefType;
 use lopdf::{Dictionary, Document, LoadOptions, Object, ObjectId, Stream};
@@ -11,7 +13,7 @@ mod scan;
 mod visible;
 
 use output::BOutputChecker;
-use scan::b_scan_source_page;
+use scan::{b_scan_source_page, BSourcePage};
 
 pub(super) const B_CATS: [&[u8]; 7] = [
     b"Font",
@@ -521,7 +523,7 @@ pub(super) fn check_finished(
         checker.claim_new_ref(kid)?;
         page_ids.push(*id);
         let expected = &loaded[choice.source].2[choice.index];
-        checker.validate_page(*id, expected, pages_id)?;
+        checker.validate_page(*id, expected, pages_id, choice.turn)?;
     }
     let finished_pages: Vec<ObjectId> = out.get_pages().values().copied().collect();
     need!(

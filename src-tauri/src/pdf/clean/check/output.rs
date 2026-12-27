@@ -107,6 +107,7 @@ impl<'a> BOutputChecker<'a> {
         page_id: ObjectId,
         expected: &BSourcePage,
         pages_id: ObjectId,
+        turn: PageTurn,
     ) -> Res<()> {
         let out = self.out;
         let page = b_dict(b_out_get(out, page_id)?)?;
@@ -143,8 +144,12 @@ impl<'a> BOutputChecker<'a> {
         if page.get(b"CropBox").ok() != expected.crop.as_ref() {
             return fail(C::Verification, "page CropBox differs from the source page");
         }
-        if page.get(b"Rotate").ok() != expected.rotate.as_ref() {
-            return fail(C::Verification, "page Rotate differs from the source page");
+        let expected_rotate = rotated_rotate(expected.rotate.as_ref(), turn)?;
+        if page.get(b"Rotate").ok() != expected_rotate.as_ref() {
+            return fail(
+                C::Verification,
+                "page Rotate differs from the source page and requested turn",
+            );
         }
         if expected.parts.is_empty() {
             need!(

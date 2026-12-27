@@ -148,16 +148,78 @@ impl<'a> PdfSource<'a> {
     }
 }
 
+/// A clockwise turn added to a page's own rotation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum PageTurn {
+    None,
+    Clockwise90,
+    Clockwise180,
+    Clockwise270,
+}
+
+impl PageTurn {
+    pub fn degrees(self) -> i64 {
+        match self {
+            PageTurn::None => 0,
+            PageTurn::Clockwise90 => 90,
+            PageTurn::Clockwise180 => 180,
+            PageTurn::Clockwise270 => 270,
+        }
+    }
+
+    pub fn from_degrees(degrees: u16) -> Option<Self> {
+        match degrees {
+            0 => Some(PageTurn::None),
+            90 => Some(PageTurn::Clockwise90),
+            180 => Some(PageTurn::Clockwise180),
+            270 => Some(PageTurn::Clockwise270),
+            _ => None,
+        }
+    }
+}
+
+pub(super) fn rotated_rotate(rotate: Option<&Object>, turn: PageTurn) -> Res<Option<Object>> {
+    if turn == PageTurn::None {
+        return Ok(rotate.cloned());
+    }
+    let base = match rotate {
+        None => 0,
+        Some(value) => value
+            .as_i64()
+            .map_err(|_| refusal(C::UnsupportedStructure, "source Rotate is not an integer"))?,
+    };
+    need!(
+        UnsupportedStructure,
+        base % 90 == 0,
+        "source Rotate is not a multiple of 90"
+    );
+    let total = (base.rem_euclid(360) + turn.degrees()).rem_euclid(360);
+    Ok((total != 0).then_some(Object::Integer(total)))
+}
+
 /// One chosen page from a source PDF, zero-based, in the order pages appear.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct JoinPage {
     pub source: usize,
     pub index: usize,
+    pub turn: PageTurn,
 }
 
 impl JoinPage {
     pub fn new(source: usize, index: usize) -> Self {
-        Self { source, index }
+        Self {
+            source,
+            index,
+            turn: PageTurn::None,
+        }
+    }
+
+    pub fn turned(source: usize, index: usize, turn: PageTurn) -> Self {
+        Self {
+            source,
+            index,
+            turn,
+        }
     }
 }
 
@@ -600,7 +662,7 @@ fn build_joined(docs: &[Document], pages: &[JoinPage], ids: &[ObjectId]) -> Res<
             if page.source != source_index {
                 continue;
             }
-            page_dicts[position] = Some(cleaner.import_page(ids[position], pages_id)?);
+            page_dicts[position] = Some(cleaner.import_page(ids[position], pages_id, page.turn)?);
         }
     }
     let mut kids = Vec::with_capacity(pages.len());
