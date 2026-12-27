@@ -117,7 +117,7 @@ export const PLACES: Record<Place, { title: string; groups: Name[] }> = {
 /** Which place the person is in, from what is on screen. */
 export function placeNow(): Place | null {
   // About and What's new keep their own keys; the card stays out of their way.
-  if (document.querySelector('.about, .news')) return null;
+  if (document.querySelector('.about, .news, .snap-scrim')) return null;
   if (document.querySelector('.preview')) return 'preview';
   if (document.querySelector('.scrim .search')) return 'search';
   if (document.querySelector('.shelfview')) return 'drawer';

@@ -2345,6 +2345,257 @@ fn currency_choices_cache_updates_with_records_and_drops_on_rebuild() {
 
 #[cfg(debug_assertions)]
 #[test]
+fn filing_during_a_rebuild_scan_does_not_wait_and_stays_indexed() {
+    let _serial = test_lock();
+    let fx = fixture_with(
+        TestEngine::fixed(RECEIPT_TEXT),
+        "ligpit-rebuild-filing-wait",
+    );
+    let (id, rel, _sha) = import_ready(&fx, "receipt.png", 201);
+    assert_eq!(rel, "Inbox/receipt.png");
+
+    let pause = ligpit_lib::vault::testing::pause_next_rebuild_after_scan();
+    let (rebuild_tx, rebuild_rx) = mpsc::channel();
+    let rebuild_state = Arc::clone(&fx.state);
+    let rebuilder = std::thread::spawn(move || {
+        let result = rebuild_state.rebuild_index().map(|_| ()).map_err(|_| ());
+        let _ = rebuild_tx.send(result);
+    });
+    if !pause.wait_reached(WAIT_TIMEOUT) {
+        pause.release();
+        let _ = rebuilder.join();
+        panic!("rebuild did not reach the pause after its scan");
+    }
+
+    let (file_tx, file_rx) = mpsc::channel();
+    let file_state = Arc::clone(&fx.state);
+    let filer = std::thread::spawn(move || {
+        let result = file_state.file_file(
+            id,
+            money_edits("Receipts", "12345", Some("PHP"), Some("out")),
+        );
+        let _ = file_tx.send(result);
+    });
+    let early = file_rx.recv_timeout(Duration::from_millis(750));
+    let filing_arrived_before_release = early.is_ok();
+    pause.release();
+    let filing = match early {
+        Ok(result) => result,
+        Err(_) => file_rx
+            .recv_timeout(WAIT_TIMEOUT)
+            .expect("filing result after rebuild releases"),
+    };
+    filer.join().expect("filer finishes");
+    rebuilder.join().expect("rebuilder finishes");
+    let rebuild_result = rebuild_rx
+        .recv_timeout(WAIT_TIMEOUT)
+        .expect("rebuild result");
+
+    assert!(
+        filing_arrived_before_release,
+        "filing during a rebuild scan must not wait for the rebuild"
+    );
+    assert!(rebuild_result.is_ok(), "rebuild succeeds");
+    let filed = filing.expect("filing succeeds");
+    assert_eq!(filed.file.path, "Receipts/2026/receipt.png");
+    assert!(fx.root.join("Receipts/2026/receipt.png").is_file());
+    assert!(
+        fx.state.list_inbox().expect("inbox").is_empty(),
+        "the filed paper leaves the inbox"
+    );
+    let rows = fx.state.list_shelf("Receipts").expect("shelf");
+    assert_eq!(rows.len(), 1, "the rebuild indexes the filed paper once");
+    assert_eq!(rows[0].path, "Receipts/2026/receipt.png");
+    assert_eq!(rows[0].store.as_deref(), Some("Acme Hardware"));
+}
+
+#[cfg(debug_assertions)]
+#[test]
+fn amount_save_during_a_rebuild_scan_does_not_wait_and_keeps_the_amount() {
+    let _serial = test_lock();
+    let fx = fixture_with(TestEngine::fixed(RECEIPT_TEXT), "ligpit-rebuild-money-wait");
+    let (id, _rel, sha) = import_ready(&fx, "receipt.png", 202);
+    file_paper(
+        &fx.state,
+        id,
+        money_edits("Receipts", "12345", Some("PHP"), Some("out")),
+    );
+    let paper_id = fx
+        .state
+        .list_shelf("Receipts")
+        .expect("shelf")
+        .into_iter()
+        .find(|row| row.sha256 == sha)
+        .expect("filed row")
+        .id;
+
+    let pause = ligpit_lib::vault::testing::pause_next_rebuild_after_scan();
+    let (rebuild_tx, rebuild_rx) = mpsc::channel();
+    let rebuild_state = Arc::clone(&fx.state);
+    let rebuilder = std::thread::spawn(move || {
+        let result = rebuild_state.rebuild_index().map(|_| ()).map_err(|_| ());
+        let _ = rebuild_tx.send(result);
+    });
+    if !pause.wait_reached(WAIT_TIMEOUT) {
+        pause.release();
+        let _ = rebuilder.join();
+        panic!("rebuild did not reach the pause after its scan");
+    }
+
+    let (money_tx, money_rx) = mpsc::channel();
+    let money_state = Arc::clone(&fx.state);
+    let saver = std::thread::spawn(move || {
+        let result = money_state.money_set(paper_id, Some("54321"), None, None);
+        let _ = money_tx.send(result);
+    });
+    let early = money_rx.recv_timeout(Duration::from_millis(750));
+    let amount_arrived_before_release = early.is_ok();
+    pause.release();
+    let saved = match early {
+        Ok(result) => result,
+        Err(_) => money_rx
+            .recv_timeout(WAIT_TIMEOUT)
+            .expect("amount result after rebuild releases"),
+    };
+    saver.join().expect("amount saver finishes");
+    rebuilder.join().expect("rebuilder finishes");
+    let rebuild_result = rebuild_rx
+        .recv_timeout(WAIT_TIMEOUT)
+        .expect("rebuild result");
+
+    assert!(
+        amount_arrived_before_release,
+        "saving an amount during a rebuild scan must not wait for the rebuild"
+    );
+    assert!(rebuild_result.is_ok(), "rebuild succeeds");
+    let saved = saved.expect("amount save succeeds");
+    assert_eq!(
+        saved.money.and_then(|money| money.total_minor).as_deref(),
+        Some("54321")
+    );
+    let rows = fx.state.list_shelf("Receipts").expect("shelf");
+    assert_eq!(rows.len(), 1, "the rebuild keeps the paper once");
+    assert_eq!(rows[0].path, "Receipts/2026/receipt.png");
+    assert_eq!(rows[0].sha256, sha);
+    let read = fx.state.money_get(rows[0].id).expect("money get");
+    assert_eq!(
+        read.money.and_then(|money| money.total_minor).as_deref(),
+        Some("54321")
+    );
+    let record = money::read(&fx.root, &sha)
+        .expect("read money")
+        .expect("money record");
+    assert_eq!(record.total_minor.as_deref(), Some("54321"));
+}
+
+#[cfg(debug_assertions)]
+#[test]
+fn rebuild_index_finishes_when_storage_changes_after_every_scan() {
+    let _serial = test_lock();
+    let fx = fixture_with(TestEngine::fixed(RECEIPT_TEXT), "ligpit-rebuild-retry-cap");
+    let (id, _rel, sha) = import_ready(&fx, "receipt.png", 203);
+    file_paper(
+        &fx.state,
+        id,
+        money_edits("Receipts", "10000", Some("PHP"), Some("out")),
+    );
+    let paper_id = fx
+        .state
+        .list_shelf("Receipts")
+        .expect("shelf")
+        .into_iter()
+        .find(|row| row.sha256 == sha)
+        .expect("filed row")
+        .id;
+    let spawn_amount_save = |amount: &'static str| {
+        let (tx, rx) = mpsc::channel();
+        let state = Arc::clone(&fx.state);
+        let saver = std::thread::spawn(move || {
+            let result = state.money_set(paper_id, Some(amount), None, None);
+            let _ = tx.send(result);
+        });
+        (saver, rx)
+    };
+
+    let pause1 = ligpit_lib::vault::testing::pause_next_rebuild_after_scan();
+    let (rebuild_tx, rebuild_rx) = mpsc::channel();
+    let rebuild_state = Arc::clone(&fx.state);
+    let rebuilder = std::thread::spawn(move || {
+        let result = rebuild_state.rebuild_index().map(|_| ()).map_err(|_| ());
+        let _ = rebuild_tx.send(result);
+    });
+    if !pause1.wait_reached(WAIT_TIMEOUT) {
+        pause1.release();
+        let _ = rebuilder.join();
+        panic!("rebuild did not reach the pause after its first scan");
+    }
+    let pause2 = ligpit_lib::vault::testing::pause_next_rebuild_after_scan();
+    let (saver1, rx1) = spawn_amount_save("11111");
+    let saved1 = rx1
+        .recv_timeout(WAIT_TIMEOUT)
+        .expect("amount saves after the first scan");
+    saver1.join().expect("first saver finishes");
+    saved1.expect("first amount save succeeds");
+    pause1.release();
+
+    if !pause2.wait_reached(WAIT_TIMEOUT) {
+        pause2.release();
+        let _ = rebuilder.join();
+        panic!("rebuild did not reach the pause after its second scan");
+    }
+    let pause3 = ligpit_lib::vault::testing::pause_next_rebuild_after_scan();
+    let (saver2, rx2) = spawn_amount_save("22222");
+    let saved2 = rx2
+        .recv_timeout(WAIT_TIMEOUT)
+        .expect("amount saves after the second scan");
+    saver2.join().expect("second saver finishes");
+    saved2.expect("second amount save succeeds");
+    pause2.release();
+
+    if !pause3.wait_reached(WAIT_TIMEOUT) {
+        pause3.release();
+        let _ = rebuilder.join();
+        panic!("rebuild did not reach the pause after its third scan");
+    }
+    let (saver3, rx3) = spawn_amount_save("33333");
+    let third_early = rx3.recv_timeout(Duration::from_millis(750));
+    let third_waited_for_lock = third_early.is_err();
+    pause3.release();
+    let rebuild_result = rebuild_rx
+        .recv_timeout(WAIT_TIMEOUT)
+        .expect("rebuild finishes");
+    let saved3 = match third_early {
+        Ok(result) => result,
+        Err(_) => rx3
+            .recv_timeout(WAIT_TIMEOUT)
+            .expect("third amount saves after rebuild releases the lock"),
+    };
+    saver3.join().expect("third saver finishes");
+    rebuilder.join().expect("rebuilder finishes");
+
+    assert!(
+        third_waited_for_lock,
+        "the third rebuild scan must hold the storage lock, so storage changes wait for it"
+    );
+    assert!(rebuild_result.is_ok(), "rebuild succeeds");
+    saved3.expect("third amount save succeeds");
+    let rows = fx.state.list_shelf("Receipts").expect("shelf");
+    assert_eq!(rows.len(), 1, "the rebuild keeps the paper once");
+    assert_eq!(rows[0].path, "Receipts/2026/receipt.png");
+    assert_eq!(rows[0].sha256, sha);
+    let read = fx.state.money_get(rows[0].id).expect("money get");
+    assert_eq!(
+        read.money.and_then(|money| money.total_minor).as_deref(),
+        Some("33333")
+    );
+    let record = money::read(&fx.root, &sha)
+        .expect("read money")
+        .expect("money record");
+    assert_eq!(record.total_minor.as_deref(), Some("33333"));
+}
+
+#[cfg(debug_assertions)]
+#[test]
 fn swapped_contents_do_not_deadlock_two_filings() {
     let _serial = test_lock();
     let fx = fixture_with(

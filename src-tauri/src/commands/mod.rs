@@ -18,7 +18,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, Weak};
 use std::thread::JoinHandle;
@@ -29,6 +29,8 @@ pub mod links;
 pub mod login_start;
 pub mod money;
 pub mod money_book;
+pub mod pdf_save;
+pub mod pdftools;
 pub mod qr;
 pub mod reminders;
 pub mod remove;
@@ -42,6 +44,7 @@ pub use files::{
 };
 pub use money::MoneyPaperView;
 pub use money_book::{BookPaper, BookProblem, MoneyBook, PossibleDouble};
+pub use pdftools::{OpenPdf, PdfLoss, PdfPage, PdfPaper, PdfPaperState};
 pub use qr::{QrBox, QrFound, QrLinkFlags, QrLinkPreview, QrOpened};
 pub use reminders::ReminderRow;
 pub use remove::{RemovalCheck, RemoveResult};
@@ -211,11 +214,26 @@ pub struct ImportProgressPayload {
 
 pub type ImportProgressSink = Arc<dyn Fn(ImportProgressPayload) + Send + Sync>;
 
+/// Typed payload of the `pdf-save-progress` event. `done` counts copied
+/// pages, and `total` is every page the save will copy.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PdfSaveProgressPayload {
+    pub job_id: String,
+    pub done: usize,
+    pub total: usize,
+}
+
+pub type PdfSaveProgressSink = Arc<dyn Fn(PdfSaveProgressPayload) + Send + Sync>;
+
 /// Single window event name for OCR progress updates.
 pub const OCR_PROGRESS_EVENT: &str = "ocr-progress";
 
 /// Single window event name for adding files progress updates.
 pub const IMPORT_PROGRESS_EVENT: &str = "import-progress";
+
+/// Single window event name for saving PDF pages progress updates.
+pub const PDF_SAVE_PROGRESS_EVENT: &str = "pdf-save-progress";
 
 pub(crate) struct VaultSession {
     pub(crate) root: PathBuf,
@@ -226,6 +244,7 @@ pub(crate) struct VaultSession {
     pub(crate) waiting_details: Arc<Mutex<HashMap<String, String>>>,
     pub(crate) choice_cache: Arc<crate::money::ChoiceCache>,
     pub(crate) money_reading_cache: Mutex<crate::commands::files::MoneyReadingCache>,
+    pub(crate) opened_pdfs: Mutex<HashMap<i64, pdftools::OpenedPdf>>,
     progress_thread: Mutex<Option<JoinHandle<()>>>,
     backfill_cancel: Arc<AtomicBool>,
     backfill_token: u64,
@@ -683,6 +702,7 @@ impl VaultSession {
         }
         crate::money::unregister_choice_cache(&self.root, &self.choice_cache);
         self.queue.close();
+        self.clear_opened_pdfs();
         crate::pdf::worker::end_cached_document_for_folder(&self.root);
         let handle = self
             .progress_thread
@@ -705,6 +725,14 @@ impl VaultSession {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .clear();
+    }
+
+    pub(crate) fn clear_opened_pdfs(&self) {
+        let mut opened = self
+            .opened_pdfs
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        opened.clear();
     }
 
     pub(crate) fn wake_reminder_timer(&self) {
@@ -835,6 +863,7 @@ pub(crate) struct Inner {
     copied_in: HashSet<String>,
     import_undo: HashMap<i64, ImportUndoEntry>,
     qr_undo: HashMap<i64, QrUndoRecord>,
+    pdf_save_undo: HashMap<String, pdf_save::PdfSaveUndoRecord>,
 }
 
 impl Inner {
@@ -853,6 +882,7 @@ impl Inner {
         self.copied_in.clear();
         self.import_undo.clear();
         self.qr_undo.clear();
+        self.pdf_save_undo.clear();
     }
 }
 
@@ -868,11 +898,14 @@ pub struct AppState {
     pub(crate) trash: Arc<dyn crate::trash::Trash>,
     pub(crate) sink: ProgressSink,
     pub(crate) import_sink: ImportProgressSink,
+    pub(crate) pdf_save_sink: PdfSaveProgressSink,
+    pub(crate) pdf_save_jobs: pdf_save::PdfSaveJobs,
     pub(crate) inner: Mutex<Inner>,
     init: Mutex<InitPhase>,
     init_cv: Condvar,
     pub(crate) gates: Arc<Gates>,
     storage_gate: Arc<Mutex<()>>,
+    storage_revision: AtomicU64,
     import_gate: Arc<Mutex<()>>,
     filed_at_clock: AtomicI64,
     maintenance: Arc<Mutex<()>>,
@@ -880,6 +913,27 @@ pub struct AppState {
     pub(crate) reminder_clock: Arc<dyn TimerClock>,
     pub(crate) reminder_settings_lock: Mutex<()>,
     away_timer: Mutex<Option<ReminderTimer>>,
+    pub(crate) snap: Mutex<Option<crate::snap::commands::SnapRuntime>>,
+    pub(crate) snap_epoch: AtomicU64,
+}
+
+pub(crate) struct StorageLockGuard<'a> {
+    guard: Option<MutexGuard<'a, ()>>,
+    revision: &'a AtomicU64,
+}
+
+impl Drop for StorageLockGuard<'_> {
+    fn drop(&mut self) {
+        self.revision.fetch_add(1, Ordering::SeqCst);
+        drop(self.guard.take());
+    }
+}
+
+fn map_rebuild_error(error: crate::vault::VaultError) -> CommandError {
+    match error {
+        crate::vault::VaultError::Db(crate::db::DbError::Closed) => CommandError::vault_changed(),
+        _ => CommandError::new("indexFailed", "The index couldn't be rebuilt."),
+    }
 }
 
 struct SilentNotifier;
@@ -933,6 +987,21 @@ impl AppState {
         )
     }
 
+    pub fn new_with_pdf_save_sink(
+        app_data_dir: impl Into<PathBuf>,
+        engine: Arc<dyn OcrEngine + Send + Sync>,
+        pdf_save_sink: PdfSaveProgressSink,
+    ) -> Self {
+        Self::with_trash_and_pdf_save_sink(
+            app_data_dir,
+            engine,
+            Arc::new(|_| {}),
+            Arc::new(|_| {}),
+            pdf_save_sink,
+            crate::trash::system_trash(),
+        )
+    }
+
     pub fn new_with_trash(
         app_data_dir: impl Into<PathBuf>,
         engine: Arc<dyn OcrEngine + Send + Sync>,
@@ -954,7 +1023,32 @@ impl AppState {
         import_sink: ImportProgressSink,
         trash: Arc<dyn crate::trash::Trash>,
     ) -> Self {
-        let state = Self::with_parts(app_data_dir.into(), engine, sink, import_sink, trash);
+        Self::with_trash_and_pdf_save_sink(
+            app_data_dir,
+            engine,
+            sink,
+            import_sink,
+            Arc::new(|_| {}),
+            trash,
+        )
+    }
+
+    fn with_trash_and_pdf_save_sink(
+        app_data_dir: impl Into<PathBuf>,
+        engine: Arc<dyn OcrEngine + Send + Sync>,
+        sink: ProgressSink,
+        import_sink: ImportProgressSink,
+        pdf_save_sink: PdfSaveProgressSink,
+        trash: Arc<dyn crate::trash::Trash>,
+    ) -> Self {
+        let state = Self::with_parts(
+            app_data_dir.into(),
+            engine,
+            sink,
+            import_sink,
+            pdf_save_sink,
+            trash,
+        );
         state.initialize();
         state
     }
@@ -981,6 +1075,7 @@ impl AppState {
             engine,
             sink,
             import_sink,
+            Arc::new(|_| {}),
             crate::trash::system_trash(),
         ));
         let background = Arc::clone(&state);
@@ -1006,6 +1101,7 @@ impl AppState {
             engine,
             Arc::new(|_| {}),
             Arc::new(|_| {}),
+            Arc::new(|_| {}),
             crate::trash::system_trash(),
             system,
             clock,
@@ -1022,11 +1118,32 @@ impl AppState {
         reminder_system: Arc<ReminderNotificationSystem>,
         reminder_clock: Arc<dyn TimerClock>,
     ) -> Arc<Self> {
+        Self::deferred_with_all_sinks_and_reminder_runtime(
+            app_data_dir,
+            engine,
+            sink,
+            import_sink,
+            Arc::new(|_| {}),
+            reminder_system,
+            reminder_clock,
+        )
+    }
+
+    pub fn deferred_with_all_sinks_and_reminder_runtime(
+        app_data_dir: impl Into<PathBuf>,
+        engine: Arc<dyn OcrEngine + Send + Sync>,
+        sink: ProgressSink,
+        import_sink: ImportProgressSink,
+        pdf_save_sink: PdfSaveProgressSink,
+        reminder_system: Arc<ReminderNotificationSystem>,
+        reminder_clock: Arc<dyn TimerClock>,
+    ) -> Arc<Self> {
         let state = Arc::new(Self::with_parts_and_runtime(
             app_data_dir.into(),
             engine,
             sink,
             import_sink,
+            pdf_save_sink,
             crate::trash::system_trash(),
             reminder_system,
             reminder_clock,
@@ -1046,6 +1163,7 @@ impl AppState {
         engine: Arc<dyn OcrEngine + Send + Sync>,
         sink: ProgressSink,
         import_sink: ImportProgressSink,
+        pdf_save_sink: PdfSaveProgressSink,
         trash: Arc<dyn crate::trash::Trash>,
     ) -> Self {
         let system =
@@ -1055,17 +1173,20 @@ impl AppState {
             engine,
             sink,
             import_sink,
+            pdf_save_sink,
             trash,
             system,
             Arc::new(SystemTimerClock),
         )
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn with_parts_and_runtime(
         app_data_dir: PathBuf,
         engine: Arc<dyn OcrEngine + Send + Sync>,
         sink: ProgressSink,
         import_sink: ImportProgressSink,
+        pdf_save_sink: PdfSaveProgressSink,
         trash: Arc<dyn crate::trash::Trash>,
         reminder_system: Arc<ReminderNotificationSystem>,
         reminder_clock: Arc<dyn TimerClock>,
@@ -1076,6 +1197,8 @@ impl AppState {
             trash,
             sink,
             import_sink,
+            pdf_save_sink,
+            pdf_save_jobs: pdf_save::PdfSaveJobs::default(),
             inner: Mutex::new(Inner {
                 session: None,
                 status: VaultStatus {
@@ -1097,11 +1220,13 @@ impl AppState {
                 copied_in: HashSet::new(),
                 import_undo: HashMap::new(),
                 qr_undo: HashMap::new(),
+                pdf_save_undo: HashMap::new(),
             }),
             init: Mutex::new(InitPhase::Pending),
             init_cv: Condvar::new(),
             gates: Arc::new(Gates::new()),
             storage_gate: Arc::new(Mutex::new(())),
+            storage_revision: AtomicU64::new(0),
             import_gate: Arc::new(Mutex::new(())),
             filed_at_clock: AtomicI64::new(0),
             maintenance: Arc::new(Mutex::new(())),
@@ -1109,6 +1234,8 @@ impl AppState {
             reminder_clock,
             reminder_settings_lock: Mutex::new(()),
             away_timer: Mutex::new(None),
+            snap: Mutex::new(None),
+            snap_epoch: AtomicU64::new(0),
         }
     }
 
@@ -1248,6 +1375,7 @@ impl AppState {
                     copied_in: HashSet::new(),
                     import_undo: HashMap::new(),
                     qr_undo: HashMap::new(),
+                    pdf_save_undo: HashMap::new(),
                 };
             }
             Err(error) => {
@@ -1278,6 +1406,7 @@ impl AppState {
     }
 
     fn set_status_no_session(&self, status: VaultStatus) {
+        self.discard_pending_pdf_saves();
         let mut inner = self
             .inner
             .lock()
@@ -1341,6 +1470,7 @@ impl AppState {
         {
             let _storage = self.lock_storage();
             vault_mod::recover_move_journals(&layout.root);
+            pdf_save::recover_pdf_save_journals(&layout.root);
             crate::leftovers::cleanup_vault_work_files(&layout.root);
             let _ = vault_mod::prepare_created_year_dirs(&layout.root);
         }
@@ -1379,6 +1509,7 @@ impl AppState {
         recovery: Vec<VaultIssue>,
         retry_targets: Vec<vault_mod::RetryTarget>,
     ) -> Result<(VaultSession, VaultStatus), CommandError> {
+        self.discard_pending_pdf_saves();
         self.stop_away_timer();
         {
             let mut inner = self
@@ -1389,6 +1520,7 @@ impl AppState {
             inner.own_filenames.clear();
             inner.removed.clear();
             inner.copied_in.clear();
+            inner.pdf_save_undo.clear();
         }
         // Refresh QR search words once on open from saved records; search
         // itself never opens record files.
@@ -1472,6 +1604,7 @@ impl AppState {
             waiting_details,
             choice_cache,
             money_reading_cache: Mutex::new(crate::commands::files::MoneyReadingCache::new()),
+            opened_pdfs: Mutex::new(HashMap::new()),
             progress_thread: Mutex::new(Some(progress_thread)),
             backfill_cancel,
             backfill_token,
@@ -1498,6 +1631,7 @@ impl AppState {
         {
             let _storage = self.lock_storage();
             vault_mod::recover_move_journals(&root);
+            pdf_save::recover_pdf_save_journals(&root);
             crate::leftovers::cleanup_vault_work_files(&root);
             let _ = vault_mod::prepare_created_year_dirs(&root);
         }
@@ -1712,8 +1846,10 @@ impl AppState {
         reading || importing || storage || self.gates.is_busy()
     }
 
-    pub(crate) fn close_for_exit(&self) {
+    pub fn close_for_exit(&self) {
+        self.discard_pending_pdf_saves();
         self.stop_away_timer();
+        self.snap_stop_for_exit();
         if let Some(session) = self.session_opt() {
             session.close();
         }
@@ -1722,6 +1858,7 @@ impl AppState {
     /// Opens the same Vault again after an install failed before the app
     /// could be replaced or closed, so the desk keeps working.
     pub(crate) fn reopen_after_failed_install(&self, root: &Path) -> bool {
+        self.discard_pending_pdf_saves();
         let _maintenance = self.lock_lifecycle();
         let old = {
             let mut inner = self
@@ -1752,6 +1889,7 @@ impl AppState {
                 inner.copied_in = HashSet::new();
                 inner.import_undo = HashMap::new();
                 inner.qr_undo = HashMap::new();
+                inner.pdf_save_undo = HashMap::new();
                 true
             }
             Err(error) => {
@@ -1795,13 +1933,27 @@ impl AppState {
         self.wait_initialized();
         let _maintenance = self.lock_lifecycle();
         let session = self.session()?;
-        let report =
-            vault_mod::rebuild_index(&session.root, &session.db).map_err(|error| match error {
-                crate::vault::VaultError::Db(crate::db::DbError::Closed) => {
-                    CommandError::vault_changed()
-                }
-                _ => CommandError::new("indexFailed", "The index couldn't be rebuilt."),
-            })?;
+        let mut discarded_scans = 0usize;
+        let report = loop {
+            let scan_under_lock = discarded_scans >= 2;
+            let held_storage = scan_under_lock.then(|| self.lock_storage());
+            let revision = self.storage_revision.load(Ordering::SeqCst);
+            let bundle = vault_mod::scan_for_rebuild(&session.root, &session.db)
+                .map_err(map_rebuild_error)?;
+            let storage = match held_storage {
+                Some(storage) => storage,
+                None => self.lock_storage(),
+            };
+            if !scan_under_lock && self.storage_revision.load(Ordering::SeqCst) != revision {
+                drop(storage);
+                discarded_scans += 1;
+                continue;
+            }
+            let report =
+                vault_mod::apply_rebuild(&session.db, bundle).map_err(map_rebuild_error)?;
+            drop(storage);
+            break report;
+        };
         session.request_scan_retry(report.retry_targets().to_vec());
         let _ = crate::search::refresh_qr_search(&session.root, &session.db);
         session
@@ -1857,10 +2009,15 @@ impl AppState {
         }
     }
 
-    pub(crate) fn lock_storage(&self) -> MutexGuard<'_, ()> {
-        self.storage_gate
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    pub(crate) fn lock_storage(&self) -> StorageLockGuard<'_> {
+        StorageLockGuard {
+            guard: Some(
+                self.storage_gate
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner()),
+            ),
+            revision: &self.storage_revision,
+        }
     }
 
     pub(crate) fn mark_session_created_year_dir(&self, session: &VaultSession, rel_path: &str) {
@@ -2017,6 +2174,37 @@ impl AppState {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .removed
             .remove(&id);
+    }
+
+    pub(crate) fn store_pdf_save_undo(&self, job_id: String, record: pdf_save::PdfSaveUndoRecord) {
+        let mut inner = self
+            .inner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if inner
+            .session
+            .as_ref()
+            .is_some_and(|session| session.root == record.vault_root)
+        {
+            inner.pdf_save_undo.insert(job_id, record);
+        }
+    }
+
+    pub(crate) fn pdf_save_undo_record(&self, job_id: &str) -> Option<pdf_save::PdfSaveUndoRecord> {
+        self.inner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .pdf_save_undo
+            .get(job_id)
+            .cloned()
+    }
+
+    pub(crate) fn forget_pdf_save_undo(&self, job_id: &str) {
+        self.inner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .pdf_save_undo
+            .remove(job_id);
     }
 
     /// Identical copies share one money or QR record. When the last copy was
@@ -2621,11 +2809,56 @@ pub fn placeholder() -> &'static str {
 #[cfg(debug_assertions)]
 pub mod testing {
     use std::cell::Cell;
+    use std::io;
+    use std::path::Path;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::{Arc, Condvar, Mutex};
     use std::time::{Duration, Instant};
 
     static SCAN_RETRY_THREADS: AtomicUsize = AtomicUsize::new(0);
+    static PDF_SAVE_JOURNAL_WRITES: AtomicUsize = AtomicUsize::new(0);
+    static CRASH_AFTER_PDF_SAVE_JOURNAL_WRITE: AtomicUsize = AtomicUsize::new(0);
+    type RemoveDirHook = Arc<dyn Fn(&Path) -> Option<io::Error> + Send + Sync>;
+    static PDF_SAVE_REMOVE_DIR_HOOK: Mutex<Option<RemoveDirHook>> = Mutex::new(None);
+
+    pub fn set_pdf_save_remove_dir_hook<F>(hook: F)
+    where
+        F: Fn(&Path) -> Option<io::Error> + Send + Sync + 'static,
+    {
+        *PDF_SAVE_REMOVE_DIR_HOOK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(Arc::new(hook));
+    }
+
+    pub fn clear_pdf_save_remove_dir_hook() {
+        *PDF_SAVE_REMOVE_DIR_HOOK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
+    }
+
+    pub(crate) fn pdf_save_remove_dir_error(path: &Path) -> Option<io::Error> {
+        let hook = PDF_SAVE_REMOVE_DIR_HOOK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone();
+        hook.as_ref().and_then(|hook| hook(path))
+    }
+
+    /// Makes the current process exit without cleanup after this many
+    /// successful PDF save journal writes, so a parent test can recover the
+    /// Vault as after a crash.
+    pub fn crash_after_pdf_save_journal_write(count: usize) {
+        PDF_SAVE_JOURNAL_WRITES.store(0, Ordering::SeqCst);
+        CRASH_AFTER_PDF_SAVE_JOURNAL_WRITE.store(count, Ordering::SeqCst);
+    }
+
+    pub(crate) fn note_pdf_save_journal_write() {
+        let writes = PDF_SAVE_JOURNAL_WRITES.fetch_add(1, Ordering::SeqCst) + 1;
+        let crash_at = CRASH_AFTER_PDF_SAVE_JOURNAL_WRITE.load(Ordering::SeqCst);
+        if crash_at != 0 && writes == crash_at {
+            std::process::exit(86);
+        }
+    }
 
     pub fn reset_scan_retry_threads() {
         SCAN_RETRY_THREADS.store(0, Ordering::SeqCst);
@@ -2645,6 +2878,7 @@ pub mod testing {
         static FAIL_NEXT_MONEY_WRITE: Cell<bool> = const { Cell::new(false) };
         static FAIL_NEXT_POST_MOVE_MONEY_WRITE: Cell<bool> = const { Cell::new(false) };
         static FAIL_NEXT_IMPORT_INDEX_INSERT: Cell<bool> = const { Cell::new(false) };
+        static FAIL_NEXT_PDF_SAVE_INDEX_INSERT: Cell<bool> = const { Cell::new(false) };
         static FAIL_NEXT_SETTINGS_WRITE: Cell<bool> = const { Cell::new(false) };
         static FAIL_NEXT_LIVE_INDEX_MOVE: Cell<bool> = const { Cell::new(false) };
         static FAIL_NEXT_QR_RECORD_WRITE: Cell<bool> = const { Cell::new(false) };
@@ -2717,6 +2951,9 @@ pub mod testing {
     }
 
     static PAGE_IMAGE_PAUSE: Mutex<Option<(Arc<PauseGate>, String)>> = Mutex::new(None);
+    static PDF_SAVE_AFTER_PUBLISH_PAUSE: Mutex<Option<(Arc<PauseGate>, String)>> = Mutex::new(None);
+    static PDF_SAVE_BEFORE_SOURCE_CHECK_PAUSE: Mutex<Option<(Arc<PauseGate>, String)>> =
+        Mutex::new(None);
     static IMPORT_PAUSE: Mutex<Option<(Arc<PauseGate>, String)>> = Mutex::new(None);
     static IMPORT_AFTER_PAUSE: Mutex<Option<(Arc<PauseGate>, String, usize)>> = Mutex::new(None);
     static FILING_PAUSE: Mutex<Vec<(Arc<PauseGate>, String)>> = Mutex::new(Vec::new());
@@ -2739,6 +2976,48 @@ pub mod testing {
         let matches = slot
             .as_ref()
             .is_some_and(|(_, marker)| path.to_string_lossy().contains(marker.as_str()));
+        if matches {
+            slot.take().map(|(gate, _)| gate)
+        } else {
+            None
+        }
+    }
+
+    pub fn pause_next_pdf_save_before_source_check(marker: &str) -> Arc<PauseGate> {
+        let gate = Arc::new(PauseGate::new());
+        *PDF_SAVE_BEFORE_SOURCE_CHECK_PAUSE
+            .lock()
+            .unwrap_or_else(|p| p.into_inner()) = Some((Arc::clone(&gate), marker.to_string()));
+        gate
+    }
+
+    pub(crate) fn take_pdf_save_before_source_check_pause_for(
+        job_id: &str,
+    ) -> Option<Arc<PauseGate>> {
+        let mut slot = PDF_SAVE_BEFORE_SOURCE_CHECK_PAUSE
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let matches = slot.as_ref().is_some_and(|(_, marker)| marker == job_id);
+        if matches {
+            slot.take().map(|(gate, _)| gate)
+        } else {
+            None
+        }
+    }
+
+    pub fn pause_next_pdf_save_after_publish(marker: &str) -> Arc<PauseGate> {
+        let gate = Arc::new(PauseGate::new());
+        *PDF_SAVE_AFTER_PUBLISH_PAUSE
+            .lock()
+            .unwrap_or_else(|p| p.into_inner()) = Some((Arc::clone(&gate), marker.to_string()));
+        gate
+    }
+
+    pub(crate) fn take_pdf_save_after_publish_pause_for(job_id: &str) -> Option<Arc<PauseGate>> {
+        let mut slot = PDF_SAVE_AFTER_PUBLISH_PAUSE
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let matches = slot.as_ref().is_some_and(|(_, marker)| marker == job_id);
         if matches {
             slot.take().map(|(gate, _)| gate)
         } else {
@@ -2958,6 +3237,12 @@ pub mod testing {
         FAIL_NEXT_IMPORT_INDEX_INSERT.with(|flag| flag.set(true));
     }
 
+    /// Makes the next `save_pdfs` index insert on this thread fail after the
+    /// new files are placed.
+    pub fn fail_next_pdf_save_index_insert() {
+        FAIL_NEXT_PDF_SAVE_INDEX_INSERT.with(|flag| flag.set(true));
+    }
+
     /// Makes the next Vault switch fail when saving settings on this thread.
     pub fn fail_next_settings_write() {
         FAIL_NEXT_SETTINGS_WRITE.with(|flag| flag.set(true));
@@ -3013,6 +3298,14 @@ pub mod testing {
 
     pub(crate) fn take_fail_next_import_index_insert() -> bool {
         FAIL_NEXT_IMPORT_INDEX_INSERT.with(|flag| {
+            let value = flag.get();
+            flag.set(false);
+            value
+        })
+    }
+
+    pub(crate) fn take_fail_next_pdf_save_index_insert() -> bool {
+        FAIL_NEXT_PDF_SAVE_INDEX_INSERT.with(|flag| {
             let value = flag.get();
             flag.set(false);
             value
@@ -3078,6 +3371,11 @@ pub(crate) fn take_fail_next_import_index_insert() -> bool {
 }
 
 #[cfg(not(debug_assertions))]
+pub(crate) fn take_fail_next_pdf_save_index_insert() -> bool {
+    false
+}
+
+#[cfg(not(debug_assertions))]
 pub(crate) fn take_fail_next_settings_write() -> bool {
     false
 }
@@ -3101,8 +3399,9 @@ pub(crate) fn take_fail_next_update_install() -> bool {
 pub(crate) use testing::{
     take_fail_next_import_index_insert, take_fail_next_index_update,
     take_fail_next_live_index_move, take_fail_next_money_write,
-    take_fail_next_post_move_metadata_write, take_fail_next_post_move_money_write,
-    take_fail_next_qr_record_write, take_fail_next_settings_write, take_fail_next_update_install,
+    take_fail_next_pdf_save_index_insert, take_fail_next_post_move_metadata_write,
+    take_fail_next_post_move_money_write, take_fail_next_qr_record_write,
+    take_fail_next_settings_write, take_fail_next_update_install,
 };
 
 #[cfg(test)]

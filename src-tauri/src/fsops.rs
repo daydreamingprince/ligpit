@@ -400,6 +400,10 @@ pub fn is_cloud_placeholder(path: &Path) -> io::Result<bool> {
     Ok(is_cloud_placeholder_metadata(path, &meta))
 }
 
+/// Called after a destination placeholder is created and before any bytes are
+/// written into it, so the caller can record the placeholder's identity first.
+pub(crate) type ReserveObserver<'a> = dyn FnMut(&Path) -> io::Result<()> + 'a;
+
 /// Fault points used by the debug-only testing hooks. Fault injection is
 /// compiled out of release builds.
 #[doc(hidden)]
@@ -482,6 +486,12 @@ pub enum FsError {
     },
     #[error("verification failed for {}: {}", path.display(), reason)]
     Verify { path: PathBuf, reason: String },
+    #[error("cannot verify {}: {}", path.display(), source)]
+    VerifyIo {
+        path: PathBuf,
+        #[source]
+        source: io::Error,
+    },
     #[error("cannot publish {}: {}", path.display(), source)]
     Publish {
         path: PathBuf,
@@ -548,6 +558,7 @@ impl FsError {
             | FsError::DestinationWrite { path, .. }
             | FsError::Flush { path, .. }
             | FsError::Verify { path, .. }
+            | FsError::VerifyIo { path, .. }
             | FsError::Publish { path, .. }
             | FsError::PartialCleanup { path, .. }
             | FsError::Discard { path, .. }
@@ -582,6 +593,7 @@ impl FsError {
             | FsError::DestinationWrite { source, .. }
             | FsError::Flush { source, .. }
             | FsError::Publish { source, .. }
+            | FsError::VerifyIo { source, .. }
             | FsError::Hash { source, .. } => io_name_too_long(source),
             _ => false,
         }
@@ -598,6 +610,7 @@ impl FsError {
             | FsError::Discard { source, .. }
             | FsError::CaseRenameUnsupported { source, .. }
             | FsError::SyncDirectory { source, .. }
+            | FsError::VerifyIo { source, .. }
             | FsError::Hash { source, .. } => Some(source),
             _ => None,
         }
@@ -685,6 +698,10 @@ pub mod testing {
 
     pub fn set_publish_strategy(strategy: PublishStrategy) {
         STRATEGY.with(|slot| *slot.borrow_mut() = strategy);
+    }
+
+    pub fn current_host_name() -> &'static str {
+        super::current_host_name()
     }
 
     pub fn clear() {
@@ -893,12 +910,12 @@ fn create_private_file(path: &Path) -> io::Result<File> {
 }
 
 #[cfg(debug_assertions)]
-fn note_hash_file() {
+pub(crate) fn note_hash_file() {
     testing::record_hash_file();
 }
 
 #[cfg(not(debug_assertions))]
-fn note_hash_file() {}
+pub(crate) fn note_hash_file() {}
 
 pub fn sha256_file(path: &Path) -> Result<String, FsError> {
     note_hash_file();
@@ -1477,13 +1494,13 @@ fn copy_stream(
 }
 
 fn verify_file(path: &Path, expected_sha: &str, expected_bytes: u64) -> Result<(), FsError> {
-    let mut file = File::open(path).map_err(|source| FsError::Verify {
+    let mut file = File::open(path).map_err(|source| FsError::VerifyIo {
         path: path.to_path_buf(),
-        reason: format!("cannot reopen partial: {source}"),
+        source,
     })?;
-    let result = hash_reader(&mut file).map_err(|source| FsError::Verify {
+    let result = hash_reader(&mut file).map_err(|source| FsError::VerifyIo {
         path: path.to_path_buf(),
-        reason: format!("cannot read partial: {source}"),
+        source,
     })?;
     if result.bytes != expected_bytes || result.sha256 != expected_sha {
         return Err(FsError::Verify {
@@ -1721,6 +1738,7 @@ fn try_reserve_publish(
     expected_bytes: u64,
     source_meta: &Metadata,
     mut journal: Option<&mut MoveJournalGuard>,
+    observer: Option<&mut ReserveObserver<'_>>,
 ) -> Result<ReserveOutcome, FsError> {
     let mut dest_file = match create_private_file(candidate) {
         Ok(file) => file,
@@ -1760,6 +1778,15 @@ fn try_reserve_publish(
             }
         }
     }
+    if let Some(observer) = observer {
+        if let Err(source) = observer(candidate) {
+            cleanup_reserved(dest_file, &mut dest_guard);
+            return Err(FsError::Publish {
+                path: candidate.to_path_buf(),
+                source,
+            });
+        }
+    }
     if let Err(source) = check_fault(FaultPoint::AfterReserveCreate) {
         cleanup_reserved(dest_file, &mut dest_guard);
         return Err(FsError::DestinationWrite {
@@ -1771,9 +1798,9 @@ fn try_reserve_publish(
         Ok(file) => file,
         Err(source) => {
             cleanup_reserved(dest_file, &mut dest_guard);
-            return Err(FsError::Verify {
+            return Err(FsError::VerifyIo {
                 path: partial.to_path_buf(),
-                reason: format!("cannot reopen partial: {source}"),
+                source,
             });
         }
     };
@@ -1786,9 +1813,9 @@ fn try_reserve_publish(
             Ok(read) => read,
             Err(source) => {
                 cleanup_reserved(dest_file, &mut dest_guard);
-                return Err(FsError::Verify {
+                return Err(FsError::VerifyIo {
                     path: partial.to_path_buf(),
-                    reason: format!("cannot read partial: {source}"),
+                    source,
                 });
             }
         };
@@ -1991,6 +2018,7 @@ fn publish_no_clobber(
     source_meta: &Metadata,
     journal_source: Option<&MoveJournalSource>,
     exact: bool,
+    mut observer: Option<&mut ReserveObserver<'_>>,
 ) -> Result<PublishedEntry, FsError> {
     let mut used = existing_collision_keys(dest_dir)?;
 
@@ -2108,6 +2136,7 @@ fn publish_no_clobber(
                 bytes,
                 source_meta,
                 journal.as_mut(),
+                observer.as_deref_mut(),
             )? {
                 ReserveOutcome::Published => {
                     return finish(journal, partial_guard);
@@ -2473,6 +2502,7 @@ fn copy_or_move(
     preferred_name: &str,
     delete_source: bool,
     exact: bool,
+    mut observer: Option<&mut ReserveObserver<'_>>,
 ) -> Result<PublishedFile, FsError> {
     let base = if exact {
         preferred_name.to_string()
@@ -2481,12 +2511,26 @@ fn copy_or_move(
     };
     validate_dest_dir(dest_dir)?;
     if exact {
-        return copy_or_move_attempt(src, dest_dir, &base, delete_source, true);
+        return copy_or_move_attempt(
+            src,
+            dest_dir,
+            &base,
+            delete_source,
+            true,
+            observer.as_deref_mut(),
+        );
     }
     let mut attempt_base = base;
     let mut attempts = 0u8;
     loop {
-        match copy_or_move_attempt(src, dest_dir, &attempt_base, delete_source, false) {
+        match copy_or_move_attempt(
+            src,
+            dest_dir,
+            &attempt_base,
+            delete_source,
+            false,
+            observer.as_deref_mut(),
+        ) {
             Ok(published) => return Ok(published),
             Err(error) if error.is_name_too_long() && attempts < 5 => {
                 match paths::shorten_component(&attempt_base) {
@@ -2508,6 +2552,7 @@ fn copy_or_move_attempt(
     base: &str,
     delete_source: bool,
     exact: bool,
+    observer: Option<&mut ReserveObserver<'_>>,
 ) -> Result<PublishedFile, FsError> {
     let (max_component, base_name) = component_limits(dest_dir, base, exact)?;
     let journal_source = if delete_source {
@@ -2549,9 +2594,9 @@ fn copy_or_move_attempt(
     drop(src_file);
 
     if let Err(source) = check_fault(FaultPoint::BeforeVerify) {
-        return Err(FsError::Verify {
+        return Err(FsError::VerifyIo {
             path: partial_path,
-            reason: format!("verification aborted: {source}"),
+            source,
         });
     }
     verify_file(&partial_path, &sha256, bytes)?;
@@ -2601,6 +2646,7 @@ fn copy_or_move_attempt(
         &source_meta,
         journal_source.as_ref(),
         exact,
+        observer,
     )?;
     let published_path = published_entry.path;
     apply_times_to_path(&published_path, &source_meta);
@@ -2819,7 +2865,7 @@ pub fn copy_into_dir(
     dest_dir: &Path,
     preferred_name: &str,
 ) -> Result<PublishedFile, FsError> {
-    copy_or_move(src, dest_dir, preferred_name, false, false)
+    copy_or_move(src, dest_dir, preferred_name, false, false, None)
 }
 
 pub fn move_into_dir(
@@ -2827,7 +2873,19 @@ pub fn move_into_dir(
     dest_dir: &Path,
     preferred_name: &str,
 ) -> Result<PublishedFile, FsError> {
-    copy_or_move(src, dest_dir, preferred_name, true, false)
+    copy_or_move(src, dest_dir, preferred_name, true, false, None)
+}
+
+/// Copies a file to exactly this name without adding a collision suffix. If the
+/// name is already taken the source is left untouched and `FsError::NameTaken`
+/// is returned.
+pub(crate) fn copy_into_dir_exact(
+    src: &Path,
+    dest_dir: &Path,
+    name: &str,
+    observer: Option<&mut ReserveObserver<'_>>,
+) -> Result<PublishedFile, FsError> {
+    copy_or_move(src, dest_dir, name, false, true, observer)
 }
 
 /// Moves a file to exactly this name without adding a collision suffix. If the
@@ -2838,7 +2896,7 @@ pub fn move_into_dir_exact(
     dest_dir: &Path,
     name: &str,
 ) -> Result<PublishedFile, FsError> {
-    copy_or_move(src, dest_dir, name, true, true)
+    copy_or_move(src, dest_dir, name, true, true, None)
 }
 
 /// Removes a copy that a failed move just published at a brand new destination

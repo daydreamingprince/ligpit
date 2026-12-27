@@ -2476,6 +2476,7 @@ name = "ligpit"
 version = "0.2.1"
 dependencies = [
  "chrono",
+ "httparse",
  "image",
  "kamadak-exif",
  "lopdf",
@@ -2490,6 +2491,7 @@ dependencies = [
  "rand 0.10.5",
  "regex",
  "reqwest",
+ "ring",
  "rqrr",
  "rusqlite",
  "rustls",
@@ -2507,6 +2509,7 @@ dependencies = [
  "tauri-plugin-updater",
  "tempfile",
  "thiserror 2.0.21",
+ "tokio",
  "unicode-normalization",
  "windows 0.101.0",
 ]

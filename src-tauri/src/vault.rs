@@ -577,6 +577,23 @@ pub mod testing {
     static RECONCILE_PAUSE: Mutex<Option<Arc<ReconcilePause>>> = Mutex::new(None);
     static RECONCILE_DURING_SCAN_PAUSE: Mutex<Option<Arc<ReconcilePause>>> = Mutex::new(None);
     static RECONCILE_BEFORE_APPLY_LOCK_PAUSE: Mutex<Option<Arc<ReconcilePause>>> = Mutex::new(None);
+    static REBUILD_AFTER_SCAN_PAUSE: Mutex<Option<Arc<ReconcilePause>>> = Mutex::new(None);
+
+    /// Test hook: pauses a rebuild after its scan and before it changes the index.
+    pub fn pause_next_rebuild_after_scan() -> Arc<ReconcilePause> {
+        let pause = Arc::new(ReconcilePause::new());
+        *REBUILD_AFTER_SCAN_PAUSE
+            .lock()
+            .unwrap_or_else(|p| p.into_inner()) = Some(Arc::clone(&pause));
+        pause
+    }
+
+    pub(crate) fn take_rebuild_after_scan_pause() -> Option<Arc<ReconcilePause>> {
+        REBUILD_AFTER_SCAN_PAUSE
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .take()
+    }
 
     /// Test hook: pauses a reconcile after its scan and before it writes the index.
     pub fn pause_next_reconcile_between_scan_and_write() -> Arc<ReconcilePause> {
@@ -625,6 +642,21 @@ pub mod testing {
             .unwrap_or_else(|p| p.into_inner())
             .take()
     }
+}
+
+#[cfg(debug_assertions)]
+fn pause_rebuild_after_scan() -> Result<(), VaultError> {
+    if let Some(pause) = testing::take_rebuild_after_scan_pause() {
+        if !pause.enter_checking(|| false) {
+            return Err(VaultError::Cancelled);
+        }
+    }
+    Ok(())
+}
+
+#[cfg(not(debug_assertions))]
+fn pause_rebuild_after_scan() -> Result<(), VaultError> {
+    Ok(())
 }
 
 #[cfg(debug_assertions)]
@@ -1472,7 +1504,7 @@ fn extension_for_path(rel_path: &str) -> String {
         .to_lowercase()
 }
 
-fn shelf_and_year_for_path(rel_path: &str) -> (Option<String>, Option<i32>) {
+pub(crate) fn shelf_and_year_for_path(rel_path: &str) -> (Option<String>, Option<i32>) {
     let parts: Vec<&str> = rel_path.split('/').collect();
     if parts.len() >= 2 {
         let first = parts[0];
@@ -3976,11 +4008,39 @@ fn path_proved_gone(
     read_elsewhere && !path_may_exist(root, previous_path)
 }
 
-pub fn rebuild_index(root: impl AsRef<Path>, db: &Db) -> Result<RebuildReport, VaultError> {
+pub(crate) struct RebuildScan {
+    scan: VaultScan,
+    record_stamps: Vec<db::RecordStamp>,
+    code_marks: Vec<db::OcrCodeMark>,
+    qr_stamps: Vec<db::QrRecordStamp>,
+}
+
+pub(crate) fn scan_for_rebuild(root: impl AsRef<Path>, db: &Db) -> Result<RebuildScan, VaultError> {
     let previous_rows_before_scan = db.files()?;
     let predecessors = previous_sha_by_path(&previous_rows_before_scan);
-    let (mut scan, record_stamps, code_marks, qr_stamps) =
+    let (scan, record_stamps, code_marks, qr_stamps) =
         scan_vault_inner(root, None, None, Some(&predecessors))?;
+    pause_rebuild_after_scan()?;
+    Ok(RebuildScan {
+        scan,
+        record_stamps,
+        code_marks,
+        qr_stamps,
+    })
+}
+
+pub fn rebuild_index(root: impl AsRef<Path>, db: &Db) -> Result<RebuildReport, VaultError> {
+    let bundle = scan_for_rebuild(root, db)?;
+    apply_rebuild(db, bundle)
+}
+
+pub(crate) fn apply_rebuild(db: &Db, bundle: RebuildScan) -> Result<RebuildReport, VaultError> {
+    let RebuildScan {
+        mut scan,
+        record_stamps,
+        code_marks,
+        qr_stamps,
+    } = bundle;
     let root = scan.root.clone();
     let conn = db.lock_conn()?;
     let result: Result<(usize, usize), db::DbError> = (|| {

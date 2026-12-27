@@ -44,11 +44,14 @@ unicode-normalization = "=0.1.26"
 kamadak-exif = "=0.6.2"
 regex = "=1.13.2"
 rqrr = "=0.11.0"
+ring = "=0.17.14"
+tokio = { version = "=1.55.0", features = ["rt", "net", "time", "sync", "io-util"] }
+httparse = "=1.10.1"
+qrcode = { version = "=0.15.0", default-features = false, features = ["std"] }
 
 [dev-dependencies]
 tempfile = "=3.27.0"
 tauri = { version = "=2.13.1", features = ["test"] }
-qrcode = { version = "=0.15.0", default-features = false, features = ["std"] }
 
 [target.'cfg(any(target_os = "macos", windows))'.dependencies]
 tauri-plugin-autostart = "=2.7.0"

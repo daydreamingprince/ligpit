@@ -27,6 +27,7 @@ pub mod rules;
 pub mod search;
 pub mod settings;
 pub mod single_instance;
+pub mod snap;
 pub mod sync;
 pub mod trash;
 pub mod updates;
@@ -79,6 +80,26 @@ fn hide_main_window(app: &tauri::AppHandle) {
     let _ = app.emit(login_start::WINDOW_VISIBILITY_EVENT, false);
 }
 
+fn notice_window_visibility<R: tauri::Runtime>(
+    window: &tauri::Window<R>,
+    notice: login_start::WindowNotice,
+) {
+    let minimized = window.is_minimized().unwrap_or(false);
+    let visible = window.is_visible().unwrap_or(true);
+    let Some(shown) = login_start::window_shown_after(notice, minimized, visible) else {
+        return;
+    };
+    let app = window.app_handle();
+    let Some(visibility) = app.try_state::<login_start::WindowVisibility>() else {
+        return;
+    };
+    if visibility.is_shown() == shown {
+        return;
+    }
+    visibility.set_shown(shown);
+    let _ = app.emit(login_start::WINDOW_VISIBILITY_EVENT, shown);
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let start_mode = login_start::StartMode::from_args(std::env::args_os().skip(1));
@@ -107,19 +128,28 @@ pub fn run() {
             if window.label() != "main" {
                 return;
             }
-            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
-                let app = window.app_handle();
-                let Some(login) = app.try_state::<Arc<login_start::LoginStart>>() else {
-                    return;
-                };
-                if !login.should_hide_on_close() {
-                    return;
+            match event {
+                tauri::WindowEvent::CloseRequested { api, .. } => {
+                    let app = window.app_handle();
+                    let Some(login) = app.try_state::<Arc<login_start::LoginStart>>() else {
+                        return;
+                    };
+                    if !login.should_hide_on_close() {
+                        return;
+                    }
+                    api.prevent_close();
+                    hide_main_window(app);
+                    if let Some(state) = app.try_state::<Arc<commands::AppState>>() {
+                        state.first_hide_hint_once();
+                    }
                 }
-                api.prevent_close();
-                hide_main_window(app);
-                if let Some(state) = app.try_state::<Arc<commands::AppState>>() {
-                    state.first_hide_hint_once();
+                tauri::WindowEvent::Focused(focused) => {
+                    notice_window_visibility(window, login_start::WindowNotice::Focused(*focused));
                 }
+                tauri::WindowEvent::Resized(_) => {
+                    notice_window_visibility(window, login_start::WindowNotice::Resized);
+                }
+                _ => {}
             }
         })
         .setup(move |app| {
@@ -132,6 +162,7 @@ pub fn run() {
             )?;
 
             let app_data_dir = app.path().app_data_dir()?;
+            snap::commands::clear_snap_temp(&app_data_dir.join("snap-tmp"));
             #[cfg(target_os = "macos")]
             {
                 intake::start_first_photo_warmup(
@@ -148,6 +179,10 @@ pub fn run() {
             let import_sink: commands::ImportProgressSink = Arc::new(move |payload| {
                 let _ = handle.emit(commands::IMPORT_PROGRESS_EVENT, payload);
             });
+            let handle = app.handle().clone();
+            let pdf_save_sink: commands::PdfSaveProgressSink = Arc::new(move |payload| {
+                let _ = handle.emit(commands::PDF_SAVE_PROGRESS_EVENT, payload);
+            });
             let reminder_system = ReminderNotificationSystem::new(
                 Box::new(DesktopNotifications {
                     app: app.handle().clone(),
@@ -156,11 +191,12 @@ pub fn run() {
                     app: app.handle().clone(),
                 }),
             );
-            let state = commands::AppState::deferred_with_sinks_and_reminder_runtime(
+            let state = commands::AppState::deferred_with_all_sinks_and_reminder_runtime(
                 app_data_dir,
                 ocr::default_engine(),
                 sink,
                 import_sink,
+                pdf_save_sink,
                 reminder_system,
                 Arc::new(reminder_timer::SystemTimerClock),
             );
@@ -192,6 +228,9 @@ pub fn run() {
             commands::vault::set_mute,
             commands::vault::set_text_size,
             commands::files::import_paths,
+            snap::commands::snap_start,
+            snap::commands::snap_report,
+            snap::commands::snap_stop,
             commands::files::list_inbox,
             commands::files::get_file,
             commands::files::suggest_file,
@@ -224,6 +263,15 @@ pub fn run() {
             commands::files::get_preview_text,
             commands::files::get_page_image,
             commands::files::get_page_count,
+            commands::pdftools::list_pdfs,
+            commands::pdftools::get_pdf_paper_states,
+            commands::pdftools::open_pdf,
+            commands::pdftools::get_pdf_page_image,
+            commands::pdftools::close_pdfs,
+            commands::pdf_save::save_pdfs,
+            commands::pdf_save::place_pdf_save,
+            commands::pdf_save::cancel_pdf_job,
+            commands::pdf_save::undo_pdf_save,
             commands::files::shelf_summary,
             commands::files::list_shelf,
             commands::files::recent_filings,

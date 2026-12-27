@@ -3,14 +3,19 @@
 import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
 import App from '../App';
+import { SnapScene } from '../features/snap/scenes';
 import { DESK_PX } from '../features/desk/Paper';
 import { startTextSize } from '../features/shell/textSize';
 import { source } from '../features/whatsnew/source';
+import { Entry } from '../features/pdftools/Entry';
+import { PdfDesk } from '../features/pdftools/PdfDesk';
+import { pretendCore } from '../features/pdftools/pretend';
 import { drawPaper } from './drawPaper';
 import { installFakeCore, type FakeCore } from './fakeCore';
 import { MoneyPageHost } from './MoneyPageHost';
 import { MONEYPAGE_SCENES } from './moneyPageScenes';
 import type { FakePaper } from './papers';
+import { PDF_SCENES } from './pdfScenes';
 import { SCENES } from './scenes';
 
 const query = new URLSearchParams(location.search);
@@ -32,6 +37,8 @@ const root = createRoot(document.getElementById('root')!);
 
 const moneyPage = MONEYPAGE_SCENES[query.get('scene') ?? ''];
 
+const pdfScene = PDF_SCENES[query.get('scene') ?? ''];
+
 if (moneyPage) {
   const { core, pictures } = moneyPage.make();
   const fakes = installFakeCore({
@@ -51,6 +58,15 @@ if (moneyPage) {
       (selector) => document.querySelector<HTMLElement>(selector)?.click(),
     ), 400);
   });
+} else if (pdfScene) {
+  // With &size=150 the scene opens at that text size.
+  if (query.has('size')) document.documentElement.style.fontSize = `${Number(query.get('size'))}%`;
+  const core = pretendCore(pdfScene.core);
+  root.render(
+    <StrictMode>
+      {pdfScene.way ? <Entry core={core} way={pdfScene.way} /> : <PdfDesk core={core} start={pdfScene.start} />}
+    </StrictMode>,
+  );
 } else if (scene) {
   // With &predraw every made-up page is drawn before the desk opens, so that timing runs
   // measure the desk and not the drawing of pretend paper.
@@ -71,6 +87,7 @@ if (moneyPage) {
     root.render(
       <StrictMode>
         <App dev devPlace={scene.place} />
+        {scene.snap && <SnapScene start={scene.snap} />}
       </StrictMode>,
     );
     // Give the window a moment to start listening.
@@ -83,7 +100,7 @@ if (moneyPage) {
       <h1>Ligpit development states</h1>
       <p>Add &amp;theme=light or &amp;theme=dark to force a theme.</p>
       <ul>
-        {Object.entries({ ...SCENES, ...MONEYPAGE_SCENES }).map(([id, s]) => (
+        {Object.entries({ ...SCENES, ...MONEYPAGE_SCENES, ...PDF_SCENES }).map(([id, s]) => (
           <li key={id}>
             <a href={`?scene=${id}`}>{id}</a>: {s.title}
           </li>

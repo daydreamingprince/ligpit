@@ -6,8 +6,9 @@ mod common;
 use ligpit_lib::login_start::{
     entry_is_stale, legacy_agent_enabled, legacy_enable_failure, legacy_status_is_enabled,
     mac_bundle_is_in_applications, plist_program_arguments, run_command_is_stale,
-    show_hide_hint_once, visible_start_args, LoginItemFailure, LoginItemResult, LoginItemSystem,
-    LoginStart, StartMode, WindowVisibility, HIDDEN_START_ARG, HIDE_HINT_SENTENCE, HIDE_HINT_TITLE,
+    show_hide_hint_once, visible_start_args, window_shown_after, LoginItemFailure, LoginItemResult,
+    LoginItemSystem, LoginStart, StartMode, WindowNotice, WindowVisibility, HIDDEN_START_ARG,
+    HIDE_HINT_SENTENCE, HIDE_HINT_TITLE,
 };
 use ligpit_lib::reminder_settings::ReminderPermission;
 use ligpit_lib::reminders::Notice;
@@ -322,6 +323,45 @@ fn hidden_start_is_selected_by_the_start_argument_and_visibility_starts_hidden()
     assert!(visibility.is_shown());
     visibility.set_shown(false);
     assert!(!visibility.is_shown());
+}
+
+#[test]
+fn minimised_or_hidden_windows_are_not_shown_but_losing_focus_does_not_hide() {
+    assert_eq!(
+        window_shown_after(WindowNotice::Focused(false), true, true),
+        Some(false),
+        "minimised"
+    );
+    assert_eq!(
+        window_shown_after(WindowNotice::Resized, true, true),
+        Some(false),
+        "minimised even on a resize"
+    );
+    assert_eq!(
+        window_shown_after(WindowNotice::Focused(false), false, false),
+        Some(false),
+        "hidden, as by Cmd+H"
+    );
+    assert_eq!(
+        window_shown_after(WindowNotice::Resized, false, false),
+        Some(false),
+        "hidden even on a resize"
+    );
+    assert_eq!(
+        window_shown_after(WindowNotice::Focused(false), false, true),
+        None,
+        "another app took the keyboard while the window still shows"
+    );
+    assert_eq!(
+        window_shown_after(WindowNotice::Focused(true), false, true),
+        Some(true),
+        "brought back"
+    );
+    assert_eq!(
+        window_shown_after(WindowNotice::Resized, false, true),
+        Some(true),
+        "shown again"
+    );
 }
 
 #[test]

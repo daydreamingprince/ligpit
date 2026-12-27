@@ -5,6 +5,8 @@ import { formatMoney, formatNumber } from '../features/money/money';
 import { fake, many } from './papers';
 import { reminderScenes } from '../features/reminders/scenes';
 import { updateScenes } from '../features/update/scenes';
+import { SNAP_VIEWS } from '../features/snap/scenes';
+import type { SnapView } from '../features/snap/types';
 import { manyCodes, SAMPLE_POSTER, SAMPLE_QR, sampleCodes, sampleDrop } from './fakeQr';
 import { longVersion, threeVersions } from './whatsNewSamples';
 
@@ -18,7 +20,9 @@ export interface Scene {
   title: string;
   scenario: Scenario;
   /** A hidden screen opened only for the development page; the app has no way in. */
-  place?: 'codes';
+  place?: 'money' | 'codes';
+  /** The Phone Snap window over the desk; the app has no way in yet. */
+  snap?: SnapView;
   /** Events to send once the window is listening. */
   after?: (core: FakeCore) => Promise<unknown> | void;
   /** Replaces the bundled changelog on the What's new screen. */
@@ -83,6 +87,9 @@ export const SCENES: Record<string, Scene> = {
   'filed-amount-ask': filedAmountScene('A filed receipt with an unknown currency', { ...read, currency: null }),
 
   ...reminderScenes(desk('warranty')),
+  ...Object.fromEntries(
+    Object.entries(SNAP_VIEWS).map(([id, [title, snap]]): [string, Scene] => [id, { title: `Snap with phone: ${title}`, scenario: desk('warranty'), snap }]),
+  ),
   'first-run': { title: 'First run', scenario: { status: { state: 'noVault', vault: null } } },
   'first-run-sync': { title: 'First run, synced folder', scenario: { status: { state: 'noVault', vault: null }, syncKind: 'GoogleDrive' } },
   'first-run-blocked': { title: 'First run, folder cannot be written', scenario: { status: { state: 'noVault', vault: null }, folders: { '/made-up/Documents/Ligpit Vault': { writable: false } } } },

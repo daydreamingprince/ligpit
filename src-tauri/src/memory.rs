@@ -8,6 +8,60 @@
 
 use std::alloc::{GlobalAlloc, Layout, System};
 
+/// Debug-only live and high-water heap counters for memory guards in tests.
+#[cfg(debug_assertions)]
+mod heap_stats {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    static LIVE_BYTES: AtomicUsize = AtomicUsize::new(0);
+    static PEAK_BYTES: AtomicUsize = AtomicUsize::new(0);
+
+    pub(super) fn allocated(bytes: usize) {
+        let live = LIVE_BYTES
+            .fetch_add(bytes, Ordering::Relaxed)
+            .wrapping_add(bytes);
+        PEAK_BYTES.fetch_max(live, Ordering::Relaxed);
+    }
+
+    pub(super) fn freed(bytes: usize) {
+        let _ = LIVE_BYTES.fetch_sub(bytes, Ordering::Relaxed);
+    }
+
+    pub(super) fn resized(old: usize, new: usize) {
+        if new >= old {
+            allocated(new - old);
+        } else {
+            freed(old - new);
+        }
+    }
+
+    pub(super) fn live() -> usize {
+        LIVE_BYTES.load(Ordering::Relaxed)
+    }
+
+    pub(super) fn peak() -> usize {
+        PEAK_BYTES.load(Ordering::Relaxed)
+    }
+
+    pub(super) fn reset_peak() -> usize {
+        let live = live();
+        PEAK_BYTES.store(live, Ordering::Relaxed);
+        live
+    }
+}
+
+#[cfg(not(debug_assertions))]
+mod heap_stats {
+    #[inline]
+    pub(super) fn allocated(_bytes: usize) {}
+
+    #[inline]
+    pub(super) fn freed(_bytes: usize) {}
+
+    #[inline]
+    pub(super) fn resized(_old: usize, _new: usize) {}
+}
+
 /// Allocations at least this large are picture buffers, not UI state.
 #[cfg(target_os = "macos")]
 const LARGE_ALLOCATION_BYTES: usize = 1024 * 1024;
@@ -132,9 +186,17 @@ unsafe impl GlobalAlloc for PictureAllocator {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
         #[cfg(target_os = "macos")]
         if large::applies(layout) {
-            return unsafe { large::allocate(layout) };
+            let pointer = unsafe { large::allocate(layout) };
+            if !pointer.is_null() {
+                heap_stats::allocated(layout.size());
+            }
+            return pointer;
         }
-        unsafe { System.alloc(layout) }
+        let pointer = unsafe { System.alloc(layout) };
+        if !pointer.is_null() {
+            heap_stats::allocated(layout.size());
+        }
+        pointer
     }
 
     unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
@@ -142,18 +204,28 @@ unsafe impl GlobalAlloc for PictureAllocator {
         if large::applies(layout) {
             // A fresh anonymous mmap is already zero, so touching every page
             // here would only add faults to buffers that are partly filled.
-            return unsafe { large::allocate(layout) };
+            let pointer = unsafe { large::allocate(layout) };
+            if !pointer.is_null() {
+                heap_stats::allocated(layout.size());
+            }
+            return pointer;
         }
-        unsafe { System.alloc_zeroed(layout) }
+        let pointer = unsafe { System.alloc_zeroed(layout) };
+        if !pointer.is_null() {
+            heap_stats::allocated(layout.size());
+        }
+        pointer
     }
 
     unsafe fn dealloc(&self, pointer: *mut u8, layout: Layout) {
         #[cfg(target_os = "macos")]
         if large::applies(layout) {
             unsafe { large::deallocate(pointer, layout) };
+            heap_stats::freed(layout.size());
             return;
         }
-        unsafe { System.dealloc(pointer, layout) }
+        unsafe { System.dealloc(pointer, layout) };
+        heap_stats::freed(layout.size());
     }
 
     unsafe fn realloc(&self, pointer: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
@@ -165,7 +237,13 @@ unsafe impl GlobalAlloc for PictureAllocator {
             let was_large = large::applies(layout);
             let now_large = large::applies(new_layout);
             match (was_large, now_large) {
-                (false, false) => unsafe { System.realloc(pointer, layout, new_size) },
+                (false, false) => {
+                    let new_pointer = unsafe { System.realloc(pointer, layout, new_size) };
+                    if !new_pointer.is_null() {
+                        heap_stats::resized(layout.size(), new_size);
+                    }
+                    new_pointer
+                }
                 (false, true) => {
                     let new_pointer = unsafe { large::allocate(new_layout) };
                     if new_pointer.is_null() {
@@ -176,6 +254,7 @@ unsafe impl GlobalAlloc for PictureAllocator {
                         std::ptr::copy_nonoverlapping(pointer, new_pointer, copy);
                         System.dealloc(pointer, layout);
                     }
+                    heap_stats::resized(layout.size(), new_size);
                     new_pointer
                 }
                 (true, false) => {
@@ -188,6 +267,7 @@ unsafe impl GlobalAlloc for PictureAllocator {
                         std::ptr::copy_nonoverlapping(pointer, new_pointer, copy);
                         large::deallocate(pointer, layout);
                     }
+                    heap_stats::resized(layout.size(), new_size);
                     new_pointer
                 }
                 (true, true) => {
@@ -200,14 +280,35 @@ unsafe impl GlobalAlloc for PictureAllocator {
                         std::ptr::copy_nonoverlapping(pointer, new_pointer, copy);
                         large::deallocate(pointer, layout);
                     }
+                    heap_stats::resized(layout.size(), new_size);
                     new_pointer
                 }
             }
         }
         #[cfg(not(target_os = "macos"))]
-        unsafe {
-            System.realloc(pointer, layout, new_size)
+        {
+            let new_pointer = unsafe { System.realloc(pointer, layout, new_size) };
+            if !new_pointer.is_null() {
+                heap_stats::resized(layout.size(), new_size);
+            }
+            new_pointer
         }
+    }
+}
+
+/// Debug-only heap counters used by tests with a per-file memory guard.
+#[cfg(debug_assertions)]
+pub mod testing {
+    pub fn heap_live_bytes() -> usize {
+        super::heap_stats::live()
+    }
+
+    pub fn reset_heap_peak() -> usize {
+        super::heap_stats::reset_peak()
+    }
+
+    pub fn heap_peak_bytes() -> usize {
+        super::heap_stats::peak()
     }
 }
 
