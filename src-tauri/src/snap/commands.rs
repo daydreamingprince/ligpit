@@ -45,24 +45,25 @@ pub(crate) struct SnapRuntime {
 
 impl SnapRuntime {
     fn stop(self) {
-        if let Ok(mut session) = self.session.lock() {
-            session.stop();
-        }
+        self.session
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .stop();
         drop(self.server);
     }
 
     fn uploads(&self) -> u32 {
         self.session
             .lock()
-            .map(|session| session.completed_photos() as u32)
-            .unwrap_or(0)
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .completed_photos() as u32
     }
 
     fn active(&self) -> bool {
         self.session
             .lock()
-            .map(|mut session| session.is_active())
-            .unwrap_or(false)
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .is_active()
     }
 }
 
