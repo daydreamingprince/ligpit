@@ -5087,6 +5087,19 @@ fn find_spans_with_ignored(
             {
                 continue;
             }
+            // "Total kg 5" counts goods, but with money on the line it is a total.
+            if matches!(
+                phrase,
+                [
+                    "total",
+                    "weight" | "kg" | "kgs" | "kwh" | "liters" | "litres" | "ltr" | "ltrs"
+                ]
+            ) && tokens.iter().any(|token| {
+                token_is_currency_only(token)
+                    || extract_amount_token(token).is_some_and(|raw| raw.has_currency)
+            }) {
+                continue;
+            }
             if *phrase == ["brutto"] && start > 0 && is_total_word(&filtered[start - 1].1) {
                 continue;
             }
@@ -8020,8 +8033,14 @@ fn balance_beside_other_money(
             words_have_any(
                 &line_words(info),
                 &["withdrawal", "withdraw", "withdrawn", "transfer", "sent"],
-            ) && parsed_line_value(info, code, exponent, style)
-                .is_some_and(|other| other != balance)
+            ) && info.amounts.iter().any(|token| {
+                // A bare "7" or "24" in a footer is not money that was moved.
+                let raw = &token.raw;
+                (raw.has_currency
+                    || raw.had_sep
+                    || raw.numeric.chars().filter(char::is_ascii_digit).count() >= 3)
+                    && value(raw).is_some_and(|other| other != balance)
+            })
         })
 }
 

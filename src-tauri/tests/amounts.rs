@@ -4185,3 +4185,21 @@ fn absurdly_long_figures_never_overflow_the_sums() {
         read_receipt(&text);
     }
 }
+
+#[test]
+fn a_day_count_in_a_footer_about_transfers_does_not_hide_the_balance() {
+    for text in [
+        "Payment by bank transfer within 7 days\nBalance PHP 450.00",
+        "Balance PHP 450.00\nBank transfer accepted 24 7",
+    ] {
+        assert_eq!(read_receipt(text).total_minor, Some(45000), "{text}");
+    }
+}
+
+#[test]
+fn a_total_in_money_is_still_read_when_its_line_also_names_a_unit() {
+    let laundry = read_receipt("Laundry\nTOTAL KG 5 PHP 250.00");
+    assert_eq!(laundry.total_minor, Some(25000));
+    let power = read_receipt("TOTAL KWH CHARGES PHP 2,500.00");
+    assert_eq!(power.total_minor, Some(250000));
+}
