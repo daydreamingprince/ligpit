@@ -28,6 +28,7 @@ pub mod files;
 pub mod links;
 pub mod login_start;
 pub mod money;
+pub mod pdf_save;
 pub mod pdftools;
 pub mod qr;
 pub mod reminders;

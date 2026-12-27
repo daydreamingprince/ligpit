@@ -1362,7 +1362,7 @@ fn money_view_for_row(
     Ok(Some(money_view_from_reading(&reading.reading)))
 }
 
-fn normalize_requested_filename(raw: &str, original_ext: &str) -> String {
+pub(crate) fn normalize_requested_filename(raw: &str, original_ext: &str) -> String {
     let trimmed = raw.trim();
     if original_ext.is_empty() {
         return paths::sanitize_component(trimmed);

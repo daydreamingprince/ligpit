@@ -224,6 +224,7 @@ pub fn run() {
             commands::pdftools::open_pdf,
             commands::pdftools::get_pdf_page_image,
             commands::pdftools::close_pdfs,
+            commands::pdf_save::save_pdfs,
             commands::files::shelf_summary,
             commands::files::list_shelf,
             commands::files::recent_filings,

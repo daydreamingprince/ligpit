@@ -112,11 +112,13 @@ impl Drop for SecretBytes {
     }
 }
 
+pub use super::pdf_save::{NewPdfFile, NewPdfPage};
+
 /// What the file on disk looked like when it was opened. Checking these
 /// fields is cheap; the content hash is only checked on open or when this
 /// stamp changes.
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct FileStamp {
+pub(crate) struct FileStamp {
     identity: Option<String>,
     size: u64,
     #[cfg(unix)]
@@ -137,12 +139,22 @@ struct FileStamp {
 /// helper; only what is needed to check the file again is kept here.
 #[derive(Clone)]
 pub(crate) struct OpenedPdf {
-    rel_path: String,
-    sha256: String,
-    bytes: i64,
-    stamp: FileStamp,
-    pages: usize,
+    pub(crate) rel_path: String,
+    pub(crate) sha256: String,
+    pub(crate) bytes: i64,
+    pub(crate) stamp: FileStamp,
+    pub(crate) pages: usize,
+    pub(crate) damaged: Vec<bool>,
     secret: Arc<SecretBytes>,
+}
+
+impl OpenedPdf {
+    pub(crate) fn password(&self) -> Option<&str> {
+        if self.secret.as_slice().is_empty() {
+            return None;
+        }
+        std::str::from_utf8(self.secret.as_slice()).ok()
+    }
 }
 
 fn wrong_password() -> CommandError {
@@ -252,7 +264,7 @@ fn folder_of(rel_path: &str) -> String {
     }
 }
 
-fn lock_opened(session: &VaultSession) -> MutexGuard<'_, HashMap<i64, OpenedPdf>> {
+pub(crate) fn lock_opened(session: &VaultSession) -> MutexGuard<'_, HashMap<i64, OpenedPdf>> {
     session
         .opened_pdfs
         .lock()
@@ -309,7 +321,7 @@ fn probe_pdf(session: &VaultSession, row: &FileRow) -> (Option<usize>, bool) {
     }
 }
 
-fn open_row(session: &VaultSession, id: i64) -> Result<FileRow, CommandError> {
+pub(crate) fn open_row(session: &VaultSession, id: i64) -> Result<FileRow, CommandError> {
     let row = session
         .db
         .file_by_id(id)
@@ -327,7 +339,7 @@ fn row_file_matches(meta: &fs::Metadata, row: &FileRow) -> bool {
         && mtime_ms(meta) == row.mtime_ms
 }
 
-fn read_unchanged_pdf(
+pub(crate) fn read_unchanged_pdf(
     session: &VaultSession,
     row: &FileRow,
 ) -> Result<(Vec<u8>, FileStamp), CommandError> {
@@ -502,6 +514,7 @@ impl AppState {
                     bytes: row.bytes,
                     stamp,
                     pages: info.pages,
+                    damaged: info.damaged,
                     secret: Arc::new(secret),
                 },
             );
