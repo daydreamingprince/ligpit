@@ -1,0 +1,530 @@
+//! Reading PDFs for the PDF pages screen.
+//!
+//! Papers are looked up by index id only. The file on disk must still be an
+//! ordinary file inside the Vault and unchanged since it was opened: same
+//! path, size, modified time and content hash. Passwords stay in memory and
+//! are wiped when papers are closed, the Vault changes or the app exits.
+
+use super::{AppState, CommandError, PageImage, VaultSession};
+use crate::db::FileRow;
+use crate::metadata;
+use crate::paths;
+use crate::pdf::{self, PdfError, PdfOpen};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::collections::HashMap;
+use std::fs;
+use std::io::Read;
+use std::path::Path;
+use std::sync::{Arc, MutexGuard};
+use tauri::State;
+
+/// Most PDFs that may stay open for the pages screen at once.
+pub const MAX_OPEN_PDFS: usize = 16;
+
+/// Most bytes, in total, of PDFs that may stay open at once.
+pub const MAX_OPEN_BYTES: u64 = 256 * 1024 * 1024;
+
+/// One PDF paper shown in the pages list.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PdfPaper {
+    pub id: String,
+    pub name: String,
+    pub folder: String,
+    pub pages: Option<usize>,
+    pub locked: bool,
+}
+
+/// One page of an opened PDF. Pages PDFium could not load are marked one by
+/// one instead of refusing the whole paper.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PdfPage {
+    pub paper: String,
+    pub index: usize,
+    pub damaged: bool,
+}
+
+/// Parts of a PDF that saving a new copy would lose.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum PdfLoss {
+    Signature,
+    FilledFields,
+    FormFields,
+    Attachments,
+    Notes,
+    Bookmarks,
+    JumpLinks,
+    Tags,
+    Password,
+}
+
+/// Answer from opening a PDF: its pages and what would be lost on save.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OpenPdf {
+    pub pages: Vec<PdfPage>,
+    pub losses: Vec<PdfLoss>,
+}
+
+struct SecretBytes(Vec<u8>);
+
+impl SecretBytes {
+    fn from_str(password: Option<&str>) -> Result<Self, CommandError> {
+        let bytes = password.map(|text| text.as_bytes().to_vec()).unwrap_or_default();
+        Self::from_bytes(bytes)
+    }
+
+    fn from_owned(password: Option<String>) -> Result<Self, CommandError> {
+        let bytes = password.map(String::into_bytes).unwrap_or_default();
+        Self::from_bytes(bytes)
+    }
+
+    fn from_bytes(bytes: Vec<u8>) -> Result<Self, CommandError> {
+        let secret = Self(bytes);
+        if secret.0.len() > crate::pdf::MAX_PASSWORD_BYTES || secret.0.contains(&0) {
+            return Err(wrong_password());
+        }
+        Ok(secret)
+    }
+
+    fn as_slice(&self) -> &[u8] {
+        &self.0
+    }
+}
+
+impl Drop for SecretBytes {
+    fn drop(&mut self) {
+        crate::pdf::wipe_secret(&mut self.0);
+    }
+}
+
+/// One paper opened for the pages screen. The bytes stay in the folder's PDF
+/// helper; only what is needed to check the file again is kept here.
+pub(crate) struct OpenedPdf {
+    rel_path: String,
+    sha256: String,
+    bytes: i64,
+    mtime_ms: i64,
+    pages: usize,
+    secret: SecretBytes,
+}
+
+fn wrong_password() -> CommandError {
+    CommandError::new("wrongPassword", "That password didn't open this PDF.")
+}
+
+fn pdf_unreadable() -> CommandError {
+    CommandError::new("pdfUnreadable", "This PDF couldn't be read.")
+}
+
+fn pdf_too_large() -> CommandError {
+    CommandError::new("pdfTooLarge", "This PDF is too large to open.")
+}
+
+fn file_moved() -> CommandError {
+    CommandError::new("fileMoved", "This PDF has moved or changed since it was listed.")
+}
+
+fn page_out_of_range() -> CommandError {
+    CommandError::new("pageOutOfRange", "This page isn't in the file.")
+}
+
+fn mtime_ms(meta: &fs::Metadata) -> i64 {
+    meta.modified()
+        .ok()
+        .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|duration| duration.as_millis() as i64)
+        .unwrap_or(0)
+}
+
+fn sha256_hex(bytes: &[u8]) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(bytes);
+    let digest = hasher.finalize();
+    let mut text = String::with_capacity(digest.len() * 2);
+    for byte in digest {
+        use std::fmt::Write as _;
+        let _ = write!(&mut text, "{byte:02x}");
+    }
+    text
+}
+
+enum CappedRead {
+    Bytes(Vec<u8>),
+    TooLarge,
+    Failed,
+}
+
+fn read_capped(path: &Path, expected_len: u64) -> CappedRead {
+    let Ok(file) = fs::File::open(path) else {
+        return CappedRead::Failed;
+    };
+    let capacity = expected_len.min(crate::ocr::MAX_INPUT_BYTES) as usize;
+    let mut bytes = Vec::with_capacity(capacity);
+    if file
+        .take(crate::ocr::MAX_INPUT_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .is_err()
+    {
+        return CappedRead::Failed;
+    }
+    if bytes.len() as u64 > crate::ocr::MAX_INPUT_BYTES {
+        return CappedRead::TooLarge;
+    }
+    CappedRead::Bytes(bytes)
+}
+
+fn folder_of(rel_path: &str) -> String {
+    match rel_path.rsplit_once('/') {
+        Some((folder, _)) => paths::display_safe(folder),
+        None => String::new(),
+    }
+}
+
+fn lock_opened(session: &VaultSession) -> MutexGuard<'_, HashMap<i64, OpenedPdf>> {
+    session
+        .opened_pdfs
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+fn within_open_limits(
+    opened: &HashMap<i64, OpenedPdf>,
+    id: i64,
+    new_bytes: u64,
+) -> bool {
+    let mut count = 0usize;
+    let mut total = 0u64;
+    for (key, entry) in opened {
+        if *key == id {
+            continue;
+        }
+        count += 1;
+        total = total.saturating_add(entry.bytes.max(0) as u64);
+    }
+    count < MAX_OPEN_PDFS && total.saturating_add(new_bytes) <= MAX_OPEN_BYTES
+}
+
+fn probe_pdf(session: &VaultSession, row: &FileRow) -> (Option<usize>, bool) {
+    let path = match super::files::existing_vault_file(session, &row.vault_rel_path) {
+        Ok(path) => path,
+        Err(_) => return (None, false),
+    };
+    let meta = match fs::symlink_metadata(&path) {
+        Ok(meta) if meta.is_file() => meta,
+        _ => return (None, false),
+    };
+    if meta.len() > crate::ocr::MAX_INPUT_BYTES {
+        return (None, false);
+    }
+    let bytes = match read_capped(&path, meta.len()) {
+        CappedRead::Bytes(bytes) => bytes,
+        CappedRead::TooLarge | CappedRead::Failed => return (None, false),
+    };
+    match pdf::open_in_folder(&bytes, &session.root) {
+        Ok(PdfOpen::Ok(info)) => (Some(info.pages), false),
+        Ok(PdfOpen::NeedsPassword) => (None, true),
+        Ok(PdfOpen::Invalid) => (None, false),
+        Err(_) => (None, false),
+    }
+}
+
+fn open_row(session: &VaultSession, id: i64) -> Result<FileRow, CommandError> {
+    let row = session
+        .db
+        .file_by_id(id)
+        .map_err(|error| CommandError::from_db(error, "The index couldn't be read."))?
+        .ok_or_else(file_moved)?;
+    if !metadata::is_valid_rel_path(&row.vault_rel_path) {
+        return Err(file_moved());
+    }
+    Ok(row)
+}
+
+fn row_file_matches(meta: &fs::Metadata, row: &FileRow) -> bool {
+    meta.is_file()
+        && i64::try_from(meta.len()).ok() == Some(row.bytes)
+        && mtime_ms(meta) == row.mtime_ms
+}
+
+fn read_unchanged_pdf(session: &VaultSession, row: &FileRow) -> Result<Vec<u8>, CommandError> {
+    let path =
+        super::files::existing_vault_file(session, &row.vault_rel_path).map_err(|_| file_moved())?;
+    let meta = fs::symlink_metadata(&path).map_err(|_| file_moved())?;
+    if !row_file_matches(&meta, row) {
+        return Err(file_moved());
+    }
+    if meta.len() > crate::ocr::MAX_INPUT_BYTES {
+        return Err(pdf_too_large());
+    }
+    let bytes = match read_capped(&path, meta.len()) {
+        CappedRead::Bytes(bytes) => bytes,
+        CappedRead::TooLarge => return Err(pdf_too_large()),
+        CappedRead::Failed => return Err(file_moved()),
+    };
+    if i64::try_from(bytes.len()).ok() != Some(row.bytes) || sha256_hex(&bytes) != row.sha256 {
+        return Err(file_moved());
+    }
+    Ok(bytes)
+}
+
+fn map_open_error(error: PdfError) -> CommandError {
+    match error {
+        PdfError::NeedsPassword => wrong_password(),
+        PdfError::DocumentTooLarge | PdfError::InvalidDpi => pdf_too_large(),
+        PdfError::PageOutOfRange { .. } => page_out_of_range(),
+        PdfError::Invalid
+        | PdfError::RenderFailed
+        | PdfError::TimedOut
+        | PdfError::HelperLost
+        | PdfError::LibraryNotFound(_)
+        | PdfError::LibraryUnavailable(_) => pdf_unreadable(),
+    }
+}
+
+fn map_render_error(error: PdfError) -> CommandError {
+    match error {
+        PdfError::NeedsPassword => wrong_password(),
+        PdfError::DocumentTooLarge | PdfError::InvalidDpi => pdf_too_large(),
+        PdfError::PageOutOfRange { .. } => page_out_of_range(),
+        PdfError::Invalid
+        | PdfError::RenderFailed
+        | PdfError::TimedOut
+        | PdfError::HelperLost
+        | PdfError::LibraryNotFound(_)
+        | PdfError::LibraryUnavailable(_) => pdf_unreadable(),
+    }
+}
+
+impl AppState {
+    pub fn list_pdfs(&self) -> Result<Vec<PdfPaper>, CommandError> {
+        let session = self.session()?;
+        let rows = session
+            .db
+            .files()
+            .map_err(|error| CommandError::from_db(error, "The index couldn't be read."))?;
+        let mut papers = Vec::new();
+        for row in rows {
+            if !row.ext.eq_ignore_ascii_case("pdf") {
+                continue;
+            }
+            if !metadata::is_valid_rel_path(&row.vault_rel_path) {
+                continue;
+            }
+            let (pages, locked) = probe_pdf(&session, &row);
+            papers.push(PdfPaper {
+                id: row.id.to_string(),
+                name: paths::display_safe(super::files::basename(&row.vault_rel_path)),
+                folder: folder_of(&row.vault_rel_path),
+                pages,
+                locked,
+            });
+        }
+        Ok(papers)
+    }
+
+    pub fn open_pdf(&self, id: &str, password: Option<&str>) -> Result<OpenPdf, CommandError> {
+        let secret = SecretBytes::from_str(password)?;
+        self.open_pdf_with_secret(id, secret)
+    }
+
+    fn open_pdf_with_secret(
+        &self,
+        id: &str,
+        secret: SecretBytes,
+    ) -> Result<OpenPdf, CommandError> {
+        let session = self.session()?;
+        let id_num = id.parse::<i64>().map_err(|_| file_moved())?;
+        let row = open_row(&session, id_num)?;
+        if !row.ext.eq_ignore_ascii_case("pdf") {
+            return Err(pdf_unreadable());
+        }
+        let bytes = read_unchanged_pdf(&session, &row)?;
+        {
+            let opened = lock_opened(&session);
+            if !within_open_limits(&opened, id_num, bytes.len() as u64) {
+                return Err(pdf_too_large());
+            }
+        }
+        let info =
+            pdf::read_open_in_folder_with_password(&bytes, secret.as_slice(), &session.root)
+                .map_err(map_open_error)?;
+        if info.damaged.len() != info.pages {
+            return Err(pdf_unreadable());
+        }
+        let paper_id = id_num.to_string();
+        let pages: Vec<PdfPage> = (0..info.pages)
+            .map(|index| PdfPage {
+                paper: paper_id.clone(),
+                index,
+                damaged: info.damaged[index],
+            })
+            .collect();
+        {
+            let mut opened = lock_opened(&session);
+            if !within_open_limits(&opened, id_num, bytes.len() as u64) {
+                return Err(pdf_too_large());
+            }
+            opened.insert(
+                id_num,
+                OpenedPdf {
+                    rel_path: row.vault_rel_path,
+                    sha256: row.sha256,
+                    bytes: row.bytes,
+                    mtime_ms: row.mtime_ms,
+                    pages: info.pages,
+                    secret,
+                },
+            );
+        }
+        Ok(OpenPdf {
+            pages,
+            losses: Vec::new(),
+        })
+    }
+
+    pub fn get_pdf_page_image(
+        &self,
+        id: &str,
+        page: usize,
+        max_px: u32,
+    ) -> Result<PageImage, CommandError> {
+        if max_px == 0 {
+            return Err(CommandError::new(
+                "invalidSize",
+                "Choose a size between 1 and 3500 pixels.",
+            ));
+        }
+        let cap = max_px.min(pdf::MAX_RENDER_EDGE_PX);
+        let session = self.session()?;
+        let id_num = id.parse::<i64>().map_err(|_| CommandError::not_found())?;
+        let opened = lock_opened(&session);
+        let entry = opened.get(&id_num).ok_or_else(CommandError::not_found)?;
+        if page >= entry.pages {
+            return Err(page_out_of_range());
+        }
+        let row = open_row(&session, id_num)?;
+        if row.vault_rel_path != entry.rel_path
+            || row.sha256 != entry.sha256
+            || row.bytes != entry.bytes
+            || row.mtime_ms != entry.mtime_ms
+        {
+            return Err(file_moved());
+        }
+        let path =
+            super::files::existing_vault_file(&session, &row.vault_rel_path).map_err(|_| file_moved())?;
+        let meta = fs::symlink_metadata(&path).map_err(|_| file_moved())?;
+        if !row_file_matches(&meta, &row) {
+            return Err(file_moved());
+        }
+        if meta.len() > crate::ocr::MAX_INPUT_BYTES {
+            return Err(file_moved());
+        }
+        let bytes = match read_capped(&path, meta.len()) {
+            CappedRead::Bytes(bytes) => bytes,
+            CappedRead::TooLarge | CappedRead::Failed => return Err(file_moved()),
+        };
+        if i64::try_from(bytes.len()).ok() != Some(entry.bytes)
+            || sha256_hex(&bytes) != entry.sha256
+        {
+            return Err(file_moved());
+        }
+        let image = pdf::render_page_fitted_in_folder_with_password(
+            &bytes,
+            page,
+            cap,
+            entry.secret.as_slice(),
+            &session.root,
+        )
+        .map_err(map_render_error)?;
+        let image = super::files::capped_image(image, cap);
+        let width = image.width();
+        let height = image.height();
+        let bytes = super::files::encode_png(&image)?;
+        Ok(PageImage {
+            bytes,
+            width,
+            height,
+        })
+    }
+
+    pub fn close_pdfs(&self, ids: &[String]) -> Result<(), CommandError> {
+        let Some(session) = self.session_opt() else {
+            return Ok(());
+        };
+        let mut removed = false;
+        {
+            let mut opened = lock_opened(&session);
+            for id in ids {
+                if let Ok(id_num) = id.parse::<i64>() {
+                    if opened.remove(&id_num).is_some() {
+                        removed = true;
+                    }
+                }
+            }
+        }
+        if removed {
+            crate::pdf::worker::end_cached_document_for_folder(&session.root);
+        }
+        Ok(())
+    }
+}
+
+fn shared(state: &State<'_, Arc<AppState>>) -> Arc<AppState> {
+    Arc::clone(state.inner())
+}
+
+#[tauri::command]
+pub async fn list_pdfs(
+    state: State<'_, Arc<AppState>>,
+) -> Result<Vec<PdfPaper>, CommandError> {
+    let state = shared(&state);
+    tauri::async_runtime::spawn_blocking(move || state.list_pdfs())
+        .await
+        .map_err(|_| CommandError::internal())?
+}
+
+#[tauri::command]
+pub async fn open_pdf(
+    state: State<'_, Arc<AppState>>,
+    id: String,
+    password: Option<String>,
+) -> Result<OpenPdf, CommandError> {
+    let state = shared(&state);
+    tauri::async_runtime::spawn_blocking(move || {
+        let secret = SecretBytes::from_owned(password)?;
+        state.open_pdf_with_secret(&id, secret)
+    })
+    .await
+    .map_err(|_| CommandError::internal())?
+}
+
+#[tauri::command]
+pub async fn get_pdf_page_image(
+    state: State<'_, Arc<AppState>>,
+    id: String,
+    page: usize,
+    max_px: u32,
+) -> Result<tauri::ipc::Response, CommandError> {
+    let state = shared(&state);
+    let image = tauri::async_runtime::spawn_blocking(move || {
+        state.get_pdf_page_image(&id, page, max_px)
+    })
+    .await
+    .map_err(|_| CommandError::internal())??;
+    Ok(tauri::ipc::Response::new(image.bytes))
+}
+
+#[tauri::command]
+pub async fn close_pdfs(
+    state: State<'_, Arc<AppState>>,
+    ids: Vec<String>,
+) -> Result<(), CommandError> {
+    let state = shared(&state);
+    tauri::async_runtime::spawn_blocking(move || state.close_pdfs(&ids))
+        .await
+        .map_err(|_| CommandError::internal())?
+}

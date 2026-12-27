@@ -28,6 +28,7 @@ pub mod files;
 pub mod links;
 pub mod login_start;
 pub mod money;
+pub mod pdftools;
 pub mod qr;
 pub mod reminders;
 pub mod remove;
@@ -40,6 +41,7 @@ pub use files::{
     ReminderView, ShelfSummary, SuggestionView, UndoResult,
 };
 pub use money::MoneyPaperView;
+pub use pdftools::{OpenPdf, PdfLoss, PdfPage, PdfPaper};
 pub use qr::{QrBox, QrFound, QrLinkFlags, QrLinkPreview, QrOpened};
 pub use reminders::ReminderRow;
 pub use remove::{RemovalCheck, RemoveResult};
@@ -224,6 +226,7 @@ pub(crate) struct VaultSession {
     pub(crate) waiting_details: Arc<Mutex<HashMap<String, String>>>,
     pub(crate) choice_cache: Arc<crate::money::ChoiceCache>,
     pub(crate) money_reading_cache: Mutex<crate::commands::files::MoneyReadingCache>,
+    pub(crate) opened_pdfs: Mutex<HashMap<i64, pdftools::OpenedPdf>>,
     progress_thread: Mutex<Option<JoinHandle<()>>>,
     backfill_cancel: Arc<AtomicBool>,
     backfill_token: u64,
@@ -673,6 +676,7 @@ impl VaultSession {
         }
         crate::money::unregister_choice_cache(&self.root, &self.choice_cache);
         self.queue.close();
+        self.clear_opened_pdfs();
         crate::pdf::worker::end_cached_document_for_folder(&self.root);
         let handle = self
             .progress_thread
@@ -695,6 +699,14 @@ impl VaultSession {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .clear();
+    }
+
+    pub(crate) fn clear_opened_pdfs(&self) {
+        let mut opened = self
+            .opened_pdfs
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        opened.clear();
     }
 
     pub(crate) fn wake_reminder_timer(&self) {
@@ -1462,6 +1474,7 @@ impl AppState {
             waiting_details,
             choice_cache,
             money_reading_cache: Mutex::new(crate::commands::files::MoneyReadingCache::new()),
+            opened_pdfs: Mutex::new(HashMap::new()),
             progress_thread: Mutex::new(Some(progress_thread)),
             backfill_cancel,
             backfill_token,

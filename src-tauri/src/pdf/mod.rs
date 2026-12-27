@@ -87,9 +87,19 @@ pub const MAX_EXTRACTED_PAGES: usize = 5_000;
 /// Largest extracted text size accepted before reporting the document as too large.
 pub const MAX_EXTRACTED_TEXT_BYTES: usize = 16 * 1024 * 1024;
 
+/// Largest password, in bytes, passed to PDFium.
+pub(crate) const MAX_PASSWORD_BYTES: usize = 1024;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PdfDocumentInfo {
     pub pages: usize,
+}
+
+/// Page count and which pages PDFium could not load one by one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PdfReadInfo {
+    pub pages: usize,
+    pub damaged: Vec<bool>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -273,6 +283,28 @@ fn lock_operations() -> MutexGuard<'static, ()> {
         .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
+/// Overwrites bytes of a password before their storage is reused or freed.
+pub(crate) fn wipe_secret(secret: &mut [u8]) {
+    for byte in secret.iter_mut() {
+        // SAFETY: `byte` is a valid, aligned mutable reference for this write.
+        unsafe {
+            std::ptr::write_volatile(byte, 0);
+        }
+    }
+    std::sync::atomic::compiler_fence(std::sync::atomic::Ordering::SeqCst);
+}
+
+fn password_from_secret(secret: &[u8]) -> Result<Option<&str>, PdfError> {
+    if secret.is_empty() {
+        return Ok(None);
+    }
+    if secret.len() > MAX_PASSWORD_BYTES || secret.contains(&0) {
+        return Err(PdfError::NeedsPassword);
+    }
+    let password = std::str::from_utf8(secret).map_err(|_| PdfError::NeedsPassword)?;
+    Ok(Some(password))
+}
+
 fn library_file_name() -> &'static str {
     if cfg!(target_os = "windows") {
         "pdfium.dll"
@@ -418,12 +450,20 @@ fn is_password_error(error: &PdfiumError) -> bool {
     )
 }
 
-fn load_document<'a>(pdfium: &'a Pdfium, bytes: &'a [u8]) -> Result<PdfDocument<'a>, PdfError> {
-    match pdfium.load_pdf_from_byte_slice(bytes, None) {
+fn load_document_with_password<'a>(
+    pdfium: &'a Pdfium,
+    bytes: &'a [u8],
+    password: Option<&str>,
+) -> Result<PdfDocument<'a>, PdfError> {
+    match pdfium.load_pdf_from_byte_slice(bytes, password) {
         Ok(document) => Ok(document),
         Err(error) if is_password_error(&error) => Err(PdfError::NeedsPassword),
         Err(_) => Err(PdfError::Invalid),
     }
+}
+
+fn load_document<'a>(pdfium: &'a Pdfium, bytes: &'a [u8]) -> Result<PdfDocument<'a>, PdfError> {
+    load_document_with_password(pdfium, bytes, None)
 }
 
 fn map_page_error(error: PdfiumError) -> PdfError {
@@ -455,6 +495,63 @@ pub(crate) fn direct_open(bytes: &[u8]) -> Result<PdfOpen, PdfError> {
         Err(error) if is_password_error(&error) => PdfOpen::NeedsPassword,
         Err(_) => PdfOpen::Invalid,
     })
+}
+
+/// Opens a PDF with an optional password and reports its page count, password
+/// state or invalid state. Passwords are never logged or returned.
+pub(crate) fn direct_open_with_password(
+    bytes: &[u8],
+    secret: &[u8],
+) -> Result<PdfOpen, PdfError> {
+    let password = password_from_secret(secret)?;
+    let _guard = lock_operations();
+    let pdfium = ensure_pdfium()?;
+    Ok(match pdfium.load_pdf_from_byte_slice(bytes, password) {
+        Ok(document) => {
+            let page_count = document.pages().len();
+            if page_count < 0 {
+                PdfOpen::Invalid
+            } else {
+                PdfOpen::Ok(PdfDocumentInfo {
+                    pages: page_count as usize,
+                })
+            }
+        }
+        Err(error) if is_password_error(&error) => PdfOpen::NeedsPassword,
+        Err(_) => PdfOpen::Invalid,
+    })
+}
+
+/// Opens a PDF and checks each page can be loaded, marking only the pages that
+/// cannot. Refuses documents above the page limit before walking them.
+pub(crate) fn direct_open_reading(bytes: &[u8], secret: &[u8]) -> Result<PdfReadInfo, PdfError> {
+    let password = password_from_secret(secret)?;
+    let _guard = lock_operations();
+    let pdfium = ensure_pdfium()?;
+    let document = load_document_with_password(pdfium, bytes, password)?;
+    let page_count = document.pages().len();
+    if page_count < 0 {
+        return Err(PdfError::Invalid);
+    }
+    let pages = page_count as usize;
+    if pages > MAX_EXTRACTED_PAGES {
+        return Err(PdfError::DocumentTooLarge);
+    }
+    let mut damaged = Vec::with_capacity(pages);
+    for index in 0..pages {
+        let page_index = i32::try_from(index).map_err(|_| PdfError::DocumentTooLarge)?;
+        let broken = match document.pages().get(page_index) {
+            Ok(page) => {
+                let width = page.width().value;
+                let height = page.height().value;
+                !width.is_finite() || !height.is_finite() || width <= 0.0 || height <= 0.0
+            }
+            Err(error) if is_password_error(&error) => return Err(PdfError::NeedsPassword),
+            Err(_) => true,
+        };
+        damaged.push(broken);
+    }
+    Ok(PdfReadInfo { pages, damaged })
 }
 
 /// Extracts the embedded text layer, page by page in document order.
@@ -1241,7 +1338,7 @@ pub(crate) fn direct_render_page(
     }
     let _guard = lock_operations();
     let pdfium = ensure_pdfium()?;
-    render_page_with_locked(pdfium, bytes, page, RenderSize::Dpi(dpi))
+    render_page_with_locked(pdfium, bytes, page, RenderSize::Dpi(dpi), None)
 }
 
 pub(crate) fn direct_render_page_fitted(
@@ -1254,7 +1351,22 @@ pub(crate) fn direct_render_page_fitted(
     }
     let _guard = lock_operations();
     let pdfium = ensure_pdfium()?;
-    render_page_with_locked(pdfium, bytes, page, RenderSize::Fit(max_px))
+    render_page_with_locked(pdfium, bytes, page, RenderSize::Fit(max_px), None)
+}
+
+pub(crate) fn direct_render_page_fitted_with_password(
+    bytes: &[u8],
+    page: usize,
+    max_px: u32,
+    secret: &[u8],
+) -> Result<DynamicImage, PdfError> {
+    if max_px == 0 {
+        return Err(PdfError::InvalidDpi);
+    }
+    let password = password_from_secret(secret)?;
+    let _guard = lock_operations();
+    let pdfium = ensure_pdfium()?;
+    render_page_with_locked(pdfium, bytes, page, RenderSize::Fit(max_px), password)
 }
 
 fn open_for_extraction(session: &mut PdfSession, bytes: &[u8]) -> Result<(), PdfError> {
@@ -1274,6 +1386,16 @@ pub fn open(bytes: &[u8]) -> Result<PdfOpen, PdfError> {
 /// Opens a PDF whose helper and cache belong to `folder`.
 pub(crate) fn open_in_folder(bytes: &[u8], folder: &Path) -> Result<PdfOpen, PdfError> {
     worker::open_cached_in_folder(bytes, folder)
+}
+
+/// Opens a PDF for the pages screen with an optional password, reusing the
+/// folder's cached helper document when it is the same file.
+pub(crate) fn read_open_in_folder_with_password(
+    bytes: &[u8],
+    secret: &[u8],
+    folder: &Path,
+) -> Result<PdfReadInfo, PdfError> {
+    worker::read_open_cached_in_folder(bytes, secret, folder)
 }
 
 /// Extracts the embedded text layer in the timed reader process.
@@ -1324,6 +1446,18 @@ pub(crate) fn render_page_fitted_in_folder(
     worker::render_page_fitted_cached_in_folder(bytes, page, max_px, folder)
 }
 
+/// Renders a page of an optionally locked PDF with a helper and cache that
+/// belong to `folder`.
+pub(crate) fn render_page_fitted_in_folder_with_password(
+    bytes: &[u8],
+    page: usize,
+    max_px: u32,
+    secret: &[u8],
+    folder: &Path,
+) -> Result<DynamicImage, PdfError> {
+    worker::render_page_fitted_cached_in_folder_with_password(bytes, page, max_px, secret, folder)
+}
+
 /// Renders with an already loaded PDFium while serializing against the app's calls.
 pub(crate) fn render_page_with(
     pdfium: &Pdfium,
@@ -1335,7 +1469,7 @@ pub(crate) fn render_page_with(
         return Err(PdfError::InvalidDpi);
     }
     let _guard = lock_operations();
-    render_page_with_locked(pdfium, bytes, page, RenderSize::Dpi(dpi))
+    render_page_with_locked(pdfium, bytes, page, RenderSize::Dpi(dpi), None)
 }
 
 #[derive(Clone, Copy)]
@@ -1349,8 +1483,9 @@ fn render_page_with_locked(
     bytes: &[u8],
     page: usize,
     size: RenderSize,
+    password: Option<&str>,
 ) -> Result<DynamicImage, PdfError> {
-    let document = load_document(pdfium, bytes)?;
+    let document = load_document_with_password(pdfium, bytes, password)?;
     let page_count = document.pages().len();
     if page_count < 0 {
         return Err(PdfError::Invalid);
@@ -1403,8 +1538,8 @@ fn render_page_with_locked(
         RenderSize::Fit(max_px) => {
             let edge = f64::from(max_px.min(MAX_RENDER_EDGE_PX)).max(1.0);
             let longest = width_points.max(height_points);
-            let mut width = width_points * edge / longest;
-            let mut height = height_points * edge / longest;
+            let mut width = (width_points / longest) * edge;
+            let mut height = (height_points / longest) * edge;
             let pixels = width * height;
             let max_pixels = MAX_RENDER_PIXELS as f64;
             if !pixels.is_finite() || pixels <= 0.0 {

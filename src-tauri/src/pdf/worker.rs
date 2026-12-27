@@ -9,9 +9,10 @@
 //! runs in its own process.
 
 use super::{
-    direct_extract_pages, direct_extract_text, direct_open, direct_page_image_coverage,
-    direct_page_picture_rects, direct_render_page, direct_render_page_fitted,
-    direct_render_picture_rect, PdfError, PdfOpen, PdfPictureRect, PdfText, MAX_PICTURE_RECTS,
+    direct_extract_pages, direct_extract_text, direct_open_reading, direct_open_with_password,
+    direct_page_image_coverage, direct_page_picture_rects, direct_render_page,
+    direct_render_page_fitted_with_password, direct_render_picture_rect, wipe_secret, PdfError,
+    PdfOpen, PdfPictureRect, PdfReadInfo, PdfText, MAX_EXTRACTED_PAGES, MAX_PICTURE_RECTS,
 };
 use crate::clock::{self, Clock, WaitError};
 use image::{DynamicImage, RgbaImage};
@@ -34,9 +35,10 @@ const PARENT_PID_ARG: &str = "--pdf-helper-parent-pid=";
 const READY_DELAY_ARG: &str = "--pdf-helper-ready-delay-ms=";
 const REQUEST_MAGIC: [u8; 4] = *b"LGPQ";
 const RESPONSE_MAGIC: [u8; 4] = *b"LGPR";
-const REQUEST_HEADER_LEN: usize = 4 + 1 + 4 + 4 + 8;
+const REQUEST_HEADER_LEN: usize = 4 + 1 + 4 + 4 + 8 + 4;
 const RESPONSE_HEADER_LEN: usize = 4 + 8;
 const MAX_INPUT_BYTES: u64 = 128 * 1024 * 1024;
+const MAX_SECRET_BYTES: usize = 4096;
 // Main caps a rendered page at 12,250,000 pixels (49,000,000 raw bytes).
 // Keep ample room above that so no page that main can render is refused.
 const MAX_RESPONSE_BYTES: usize = 128 * 1024 * 1024;
@@ -53,6 +55,7 @@ const KIND_RENDER: u8 = 4;
 const KIND_RENDER_FIT: u8 = 5;
 const KIND_PICTURES: u8 = 6;
 const KIND_RENDER_RECT: u8 = 7;
+const KIND_READ_OPEN: u8 = 8;
 
 const CODE_OK: u8 = 0;
 const CODE_NEEDS_PASSWORD: u8 = 1;
@@ -236,12 +239,12 @@ pub mod testing {
     }
 }
 
-#[derive(Debug)]
 struct Request {
     kind: u8,
     arg1: u32,
     arg2: u32,
     payload: Vec<u8>,
+    secret: Vec<u8>,
 }
 
 struct BodyReader<'a> {
@@ -333,13 +336,13 @@ fn render_body(result: Result<DynamicImage, PdfError>) -> Vec<u8> {
     }
 }
 
-fn handle_request(cached: &mut Option<Vec<u8>>, request: Request) -> Vec<u8> {
+fn handle_request(cached: &mut Option<Vec<u8>>, request: &mut Request) -> Vec<u8> {
     if request.kind == KIND_OPEN {
-        *cached = Some(request.payload);
+        *cached = Some(std::mem::take(&mut request.payload));
         let Some(bytes) = cached.as_deref() else {
             return vec![CODE_INVALID];
         };
-        return match direct_open(bytes) {
+        return match direct_open_with_password(bytes, &request.secret) {
             Ok(PdfOpen::Ok(info)) => {
                 let mut body = vec![CODE_OK];
                 push_u32(&mut body, u32::try_from(info.pages).unwrap_or(u32::MAX));
@@ -347,6 +350,28 @@ fn handle_request(cached: &mut Option<Vec<u8>>, request: Request) -> Vec<u8> {
             }
             Ok(PdfOpen::NeedsPassword) => vec![CODE_NEEDS_PASSWORD],
             Ok(PdfOpen::Invalid) => vec![CODE_INVALID],
+            Err(error) => error_body(error),
+        };
+    }
+    if request.kind == KIND_READ_OPEN {
+        *cached = Some(std::mem::take(&mut request.payload));
+        let Some(bytes) = cached.as_deref() else {
+            return vec![CODE_INVALID];
+        };
+        return match direct_open_reading(bytes, &request.secret) {
+            Ok(info) => {
+                let Ok(pages) = u32::try_from(info.pages) else {
+                    return vec![CODE_DOCUMENT_TOO_LARGE];
+                };
+                if info.damaged.len() != info.pages {
+                    return vec![CODE_INVALID];
+                }
+                let mut body = Vec::with_capacity(1 + 4 + info.damaged.len());
+                body.push(CODE_OK);
+                push_u32(&mut body, pages);
+                body.extend(info.damaged.iter().map(|damaged| u8::from(*damaged)));
+                body
+            }
             Err(error) => error_body(error),
         };
     }
@@ -398,10 +423,11 @@ fn handle_request(cached: &mut Option<Vec<u8>>, request: Request) -> Vec<u8> {
             request.arg1 as usize,
             request.arg2,
         )),
-        KIND_RENDER_FIT => render_body(direct_render_page_fitted(
+        KIND_RENDER_FIT => render_body(direct_render_page_fitted_with_password(
             bytes,
             request.arg1 as usize,
             request.arg2,
+            &request.secret,
         )),
         KIND_PICTURES => match direct_page_picture_rects(bytes, request.arg1 as usize) {
             Ok(rects) => {
@@ -457,13 +483,23 @@ fn read_request(reader: &mut impl Read) -> io::Result<Request> {
             "request too large",
         ));
     }
+    let secret_len = u32::from_le_bytes(header[21..25].try_into().expect("header secret length"));
+    if secret_len as usize > MAX_SECRET_BYTES {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "secret too large",
+        ));
+    }
     let mut payload = vec![0u8; payload_len as usize];
     reader.read_exact(&mut payload)?;
+    let mut secret = vec![0u8; secret_len as usize];
+    reader.read_exact(&mut secret)?;
     Ok(Request {
         kind,
         arg1,
         arg2,
         payload,
+        secret,
     })
 }
 
@@ -473,15 +509,24 @@ fn write_request(
     arg1: u32,
     arg2: u32,
     payload: &[u8],
+    secret: &[u8],
 ) -> io::Result<()> {
+    if secret.len() > MAX_SECRET_BYTES {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "secret too large",
+        ));
+    }
     let mut header = [0u8; REQUEST_HEADER_LEN];
     header[..4].copy_from_slice(&REQUEST_MAGIC);
     header[4] = kind;
     header[5..9].copy_from_slice(&arg1.to_le_bytes());
     header[9..13].copy_from_slice(&arg2.to_le_bytes());
     header[13..21].copy_from_slice(&(payload.len() as u64).to_le_bytes());
+    header[21..25].copy_from_slice(&(secret.len() as u32).to_le_bytes());
     writer.write_all(&header)?;
     writer.write_all(payload)?;
+    writer.write_all(secret)?;
     writer.flush()
 }
 
@@ -580,10 +625,11 @@ fn run_server(ready_delay_ms: u64) -> ! {
     }
     let mut cached = None;
     loop {
-        let Ok(request) = read_request(&mut input) else {
+        let Ok(mut request) = read_request(&mut input) else {
             std::process::exit(0);
         };
-        let body = handle_request(&mut cached, request);
+        let body = handle_request(&mut cached, &mut request);
+        wipe_secret(&mut request.secret);
         if write_response(&mut output, &body).is_err() {
             std::process::exit(0);
         }
@@ -905,6 +951,102 @@ fn open_cached_in_folder_or_default(
     outcome
 }
 
+pub(crate) fn read_open_cached_in_folder(
+    bytes: &[u8],
+    secret: &[u8],
+    folder: &Path,
+) -> Result<PdfReadInfo, PdfError> {
+    ensure_cache_watcher();
+    let epoch = folder_epoch(Some(folder));
+    let request_epoch = epoch.load(Ordering::SeqCst);
+    let folder_key = Some(folder.to_path_buf());
+    let preview = lock_preview();
+    let mut discarded: Vec<CachedDocument> = Vec::new();
+    let mut stray = None;
+    let outcome = (|| {
+        let cached = {
+            let mut cache = lock_cache();
+            if cache
+                .as_ref()
+                .is_some_and(|entry| entry.folder == folder_key && entry.bytes.as_slice() == bytes)
+            {
+                cache.take()
+            } else {
+                let old = cache.take();
+                if let Some(old) = old {
+                    discarded.push(old);
+                }
+                None
+            }
+        };
+        let mut entry = match cached {
+            Some(entry) => entry,
+            None => {
+                let mut session = match PdfSession::start_for_picture(Some(folder)) {
+                    Ok(session) => session,
+                    Err(error) => return Err(error),
+                };
+                let info = match session.read_open(bytes, secret) {
+                    Ok(info) => info,
+                    Err(error) => {
+                        stray = Some(session);
+                        return Err(error);
+                    }
+                };
+                let entry = CachedDocument {
+                    bytes: bytes.to_vec(),
+                    pages: info.pages,
+                    session,
+                    folder: folder_key.clone(),
+                    last_used: current_clock().now(),
+                };
+                store_cached_document(entry, epoch.as_ref(), request_epoch, &mut discarded);
+                return Ok(info);
+            }
+        };
+        entry.last_used = current_clock().now();
+        match entry.session.read_open(bytes, secret) {
+            Ok(info) => {
+                entry.pages = info.pages;
+                store_cached_document(entry, epoch.as_ref(), request_epoch, &mut discarded);
+                Ok(info)
+            }
+            Err(PdfError::NeedsPassword) => {
+                store_cached_document(entry, epoch.as_ref(), request_epoch, &mut discarded);
+                Err(PdfError::NeedsPassword)
+            }
+            Err(error) => {
+                discarded.push(entry);
+                Err(error)
+            }
+        }
+    })();
+    drop(discarded);
+    drop(stray);
+    drop(preview);
+    signal_cache_watcher();
+    outcome
+}
+
+fn store_cached_document(
+    entry: CachedDocument,
+    epoch: &AtomicU64,
+    request_epoch: u64,
+    discarded: &mut Vec<CachedDocument>,
+) {
+    let mut cache = lock_cache();
+    if epoch.load(Ordering::SeqCst) == request_epoch {
+        if let Some(other) = cache.take() {
+            discarded.push(other);
+        }
+        *cache = Some(entry);
+    } else {
+        discarded.push(entry);
+        return;
+    }
+    drop(cache);
+}
+
 pub(crate) fn render_page_cached(
     bytes: &[u8],
     page: usize,
@@ -913,7 +1055,7 @@ pub(crate) fn render_page_cached(
     if dpi == 0 {
         return Err(PdfError::InvalidDpi);
     }
-    render_cached(bytes, page, RenderRequest::Dpi(dpi), None)
+    render_cached(bytes, page, RenderRequest::Dpi(dpi), None, &[])
 }
 
 pub(crate) fn render_page_fitted_cached(
@@ -924,7 +1066,7 @@ pub(crate) fn render_page_fitted_cached(
     if max_px == 0 {
         return Err(PdfError::InvalidDpi);
     }
-    render_cached(bytes, page, RenderRequest::Fit(max_px), None)
+    render_cached(bytes, page, RenderRequest::Fit(max_px), None, &[])
 }
 
 pub(crate) fn render_page_fitted_cached_in_folder(
@@ -936,7 +1078,26 @@ pub(crate) fn render_page_fitted_cached_in_folder(
     if max_px == 0 {
         return Err(PdfError::InvalidDpi);
     }
-    render_cached(bytes, page, RenderRequest::Fit(max_px), Some(folder))
+    render_cached(bytes, page, RenderRequest::Fit(max_px), Some(folder), &[])
+}
+
+pub(crate) fn render_page_fitted_cached_in_folder_with_password(
+    bytes: &[u8],
+    page: usize,
+    max_px: u32,
+    secret: &[u8],
+    folder: &Path,
+) -> Result<DynamicImage, PdfError> {
+    if max_px == 0 {
+        return Err(PdfError::InvalidDpi);
+    }
+    render_cached(
+        bytes,
+        page,
+        RenderRequest::Fit(max_px),
+        Some(folder),
+        secret,
+    )
 }
 
 #[derive(Clone, Copy)]
@@ -950,13 +1111,14 @@ fn render_cached(
     page: usize,
     request: RenderRequest,
     folder: Option<&Path>,
+    secret: &[u8],
 ) -> Result<DynamicImage, PdfError> {
     ensure_cache_watcher();
     let epoch = folder_epoch(folder);
     let request_epoch = epoch.load(Ordering::SeqCst);
-    match render_page_cached_once(bytes, page, request, request_epoch, folder, &epoch) {
+    match render_page_cached_once(bytes, page, request, request_epoch, folder, &epoch, secret) {
         Err(PdfError::HelperLost) if epoch.load(Ordering::SeqCst) == request_epoch => {
-            render_page_cached_once(bytes, page, request, request_epoch, folder, &epoch)
+            render_page_cached_once(bytes, page, request, request_epoch, folder, &epoch, secret)
         }
         Err(PdfError::HelperLost) => Err(PdfError::TimedOut),
         result => result,
@@ -970,6 +1132,7 @@ fn render_page_cached_once(
     request_epoch: u64,
     folder: Option<&Path>,
     epoch: &Arc<AtomicU64>,
+    secret: &[u8],
 ) -> Result<DynamicImage, PdfError> {
     let preview = lock_preview();
     let folder_key = folder.map(Path::to_path_buf);
@@ -998,7 +1161,7 @@ fn render_page_cached_once(
                     Ok(session) => session,
                     Err(error) => return Err(error),
                 };
-                let pages = match session.open(bytes) {
+                let pages = match session.open_with_password(bytes, secret) {
                     Ok(PdfOpen::Ok(info)) => info.pages,
                     Ok(PdfOpen::NeedsPassword) => {
                         stray = Some(session);
@@ -1025,7 +1188,9 @@ fn render_page_cached_once(
         entry.last_used = current_clock().now();
         let result = match request {
             RenderRequest::Dpi(dpi) => entry.session.render_page(page, dpi),
-            RenderRequest::Fit(max_px) => entry.session.render_page_fitted(page, max_px),
+            RenderRequest::Fit(max_px) => entry
+                .session
+                .render_page_fitted_with_password(page, max_px, secret),
         };
         if matches!(
             result,
@@ -1207,6 +1372,17 @@ impl PdfSession {
         arg2: u32,
         payload: &[u8],
     ) -> Result<Vec<u8>, PdfError> {
+        self.request_with_secret(kind, arg1, arg2, payload, &[])
+    }
+
+    fn request_with_secret(
+        &mut self,
+        kind: u8,
+        arg1: u32,
+        arg2: u32,
+        payload: &[u8],
+        secret: &[u8],
+    ) -> Result<Vec<u8>, PdfError> {
         if let Some(error) = &self.dead {
             return Err(error.clone());
         }
@@ -1222,13 +1398,18 @@ impl PdfSession {
         let (sender, receiver) = mpsc::channel();
         let outcome = thread::scope(|scope| {
             let worker = scope.spawn(move || {
-                let result = write_request(stdin, kind, arg1, arg2, payload)
+                let result = write_request(stdin, kind, arg1, arg2, payload, secret)
                     .and_then(|()| read_response(stdout))
                     .map_err(|_| PdfError::HelperLost);
                 let _ = sender.send(result);
             });
             let outcome =
-                if self.preview && matches!(kind, KIND_OPEN | KIND_RENDER | KIND_RENDER_FIT) {
+                if self.preview
+                    && matches!(
+                        kind,
+                        KIND_OPEN | KIND_READ_OPEN | KIND_RENDER | KIND_RENDER_FIT
+                    )
+                {
                     let request_epoch = self.epoch.load(Ordering::SeqCst);
                     let deadline = self.clock.now().saturating_add(timeout);
                     loop {
@@ -1300,7 +1481,15 @@ impl PdfSession {
     }
 
     pub(crate) fn open(&mut self, bytes: &[u8]) -> Result<PdfOpen, PdfError> {
-        let body = self.request(KIND_OPEN, 0, 0, bytes)?;
+        self.open_with_password(bytes, &[])
+    }
+
+    pub(crate) fn open_with_password(
+        &mut self,
+        bytes: &[u8],
+        secret: &[u8],
+    ) -> Result<PdfOpen, PdfError> {
+        let body = self.request_with_secret(KIND_OPEN, 0, 0, bytes, secret)?;
         match body.first().copied().unwrap_or(CODE_INVALID) {
             CODE_OK => {
                 let mut reader = BodyReader::new(&body, CODE_OK).ok_or(PdfError::Invalid)?;
@@ -1311,6 +1500,28 @@ impl PdfSession {
             CODE_INVALID => Ok(PdfOpen::Invalid),
             _ => Err(self.response_error(&body)),
         }
+    }
+
+    pub(crate) fn read_open(
+        &mut self,
+        bytes: &[u8],
+        secret: &[u8],
+    ) -> Result<PdfReadInfo, PdfError> {
+        let body = self.request_with_secret(KIND_READ_OPEN, 0, 0, bytes, secret)?;
+        if body.first().copied() != Some(CODE_OK) {
+            return Err(self.response_error(&body));
+        }
+        let mut reader = BodyReader::new(&body, CODE_OK).ok_or(PdfError::Invalid)?;
+        let pages = reader.u32().ok_or(PdfError::Invalid)? as usize;
+        if pages > MAX_EXTRACTED_PAGES {
+            return Err(PdfError::DocumentTooLarge);
+        }
+        let flags = reader.take(pages).ok_or(PdfError::Invalid)?;
+        if !reader.finished() || flags.iter().any(|flag| *flag > 1) {
+            return Err(PdfError::Invalid);
+        }
+        let damaged = flags.iter().map(|flag| *flag == 1).collect();
+        Ok(PdfReadInfo { pages, damaged })
     }
 
     pub(crate) fn extract_text(&mut self) -> Result<PdfText, PdfError> {
@@ -1379,15 +1590,16 @@ impl PdfSession {
         self.render_request(KIND_RENDER, page, dpi)
     }
 
-    pub(crate) fn render_page_fitted(
+    pub(crate) fn render_page_fitted_with_password(
         &mut self,
         page: usize,
         max_px: u32,
+        secret: &[u8],
     ) -> Result<DynamicImage, PdfError> {
         if max_px == 0 {
             return Err(PdfError::InvalidDpi);
         }
-        self.render_request(KIND_RENDER_FIT, page, max_px)
+        self.render_request_with_secret(KIND_RENDER_FIT, page, max_px, secret)
     }
 
     pub(crate) fn page_picture_rects(
@@ -1468,9 +1680,19 @@ impl PdfSession {
         page: usize,
         amount: u32,
     ) -> Result<DynamicImage, PdfError> {
+        self.render_request_with_secret(kind, page, amount, &[])
+    }
+
+    fn render_request_with_secret(
+        &mut self,
+        kind: u8,
+        page: usize,
+        amount: u32,
+        secret: &[u8],
+    ) -> Result<DynamicImage, PdfError> {
         let page_u32 =
             u32::try_from(page).map_err(|_| PdfError::PageOutOfRange { page, pages: 0 })?;
-        let body = self.request(kind, page_u32, amount, &[])?;
+        let body = self.request_with_secret(kind, page_u32, amount, &[], secret)?;
         self.parse_render_body(&body)
     }
 
