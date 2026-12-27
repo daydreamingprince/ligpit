@@ -703,6 +703,66 @@ fn int(d: &Dictionary, key: &[u8]) -> Option<i64> {
     d.get(key).ok().and_then(|v| v.as_i64().ok())
 }
 
+fn is_plain_number(object: &Object) -> bool {
+    matches!(object, Object::Integer(_) | Object::Real(_))
+}
+
+pub(super) fn valid_number_array(object: &Object, len: Option<usize>) -> bool {
+    let Object::Array(items) = object else {
+        return false;
+    };
+    if len.is_some_and(|wanted| items.len() != wanted) {
+        return false;
+    }
+    items.iter().all(is_plain_number)
+}
+
+pub(super) fn valid_user_unit(object: &Object) -> bool {
+    match object {
+        Object::Integer(value) => *value > 0,
+        Object::Real(value) => value.is_finite() && *value > 0.0,
+        _ => false,
+    }
+}
+
+pub(super) fn clean_group_dict(dict: &Dictionary) -> Res<Dictionary> {
+    need!(
+        UnsupportedStructure,
+        nm(dict, b"S") == Some(b"Transparency".as_slice()),
+        "Group S is not Transparency"
+    );
+    let mut fresh = Dictionary::new();
+    if let Ok(kind) = dict.get(b"Type") {
+        need!(
+            UnsupportedStructure,
+            kind.as_name().ok() == Some(b"Group".as_slice()),
+            "Group Type is not Group"
+        );
+        fresh.set("Type", Object::Name(b"Group".to_vec()));
+    }
+    fresh.set("S", Object::Name(b"Transparency".to_vec()));
+    if let Ok(value) = dict.get(b"CS") {
+        let name = value
+            .as_name()
+            .map_err(|_| refusal(C::UnsupportedStructure, "Group CS is not a name"))?;
+        need!(
+            UnsupportedStructure,
+            matches!(name, b"DeviceGray" | b"DeviceRGB" | b"DeviceCMYK"),
+            "Group CS is not a device colour space"
+        );
+        fresh.set("CS", Object::Name(name.to_vec()));
+    }
+    for key in [b"I".as_slice(), b"K"] {
+        if let Ok(value) = dict.get(key) {
+            let flag = value
+                .as_bool()
+                .map_err(|_| refusal(C::UnsupportedStructure, "Group flag is not boolean"))?;
+            fresh.set(key.to_vec(), Object::Boolean(flag));
+        }
+    }
+    Ok(fresh)
+}
+
 mod build;
 mod check;
 mod content;

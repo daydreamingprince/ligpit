@@ -21,15 +21,33 @@ impl Cleaner<'_, '_> {
         };
         need!(
             UnsupportedStructure,
-            matches!(media, Object::Array(_)),
-            "MediaBox is not an array"
+            valid_number_array(&media, Some(4)),
+            "MediaBox is not four numbers"
         );
         let crop = self.inherited(page_id, b"CropBox")?;
         need!(
             UnsupportedStructure,
-            crop.as_ref().is_none_or(|v| matches!(v, Object::Array(_))),
-            "CropBox is not an array"
+            crop.as_ref().is_none_or(|v| valid_number_array(v, Some(4))),
+            "CropBox is not four numbers"
         );
+        let user_unit = match page_dict.get(b"UserUnit") {
+            Ok(value) => Some(self.deref_id(value)?.1),
+            Err(_) => None,
+        };
+        if let Some(value) = &user_unit {
+            need!(
+                UnsupportedStructure,
+                valid_user_unit(value),
+                "UserUnit is not a positive number"
+            );
+        }
+        let group = match page_dict.get(b"Group") {
+            Ok(value) => match self.deref_id(value)?.1 {
+                Object::Dictionary(dict) => Some(Object::Dictionary(clean_group_dict(&dict)?)),
+                _ => return fail(C::UnsupportedStructure, "page Group is not a dictionary"),
+            },
+            Err(_) => None,
+        };
         let rotate = self.inherited(page_id, b"Rotate")?;
         need!(
             UnsupportedStructure,
@@ -53,6 +71,12 @@ impl Cleaner<'_, '_> {
         }
         if let Some(value) = rotated_rotate(rotate.as_ref(), turn)? {
             fresh.set("Rotate", value);
+        }
+        if let Some(value) = user_unit {
+            fresh.set("UserUnit", value);
+        }
+        if let Some(value) = group {
+            fresh.set("Group", value);
         }
         if let Some(resources) = built.into_dictionary() {
             fresh.set("Resources", Object::Dictionary(resources));

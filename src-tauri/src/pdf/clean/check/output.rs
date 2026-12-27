@@ -119,6 +119,8 @@ impl<'a> BOutputChecker<'a> {
                 "MediaBox",
                 "CropBox",
                 "Rotate",
+                "UserUnit",
+                "Group",
                 "Resources",
                 "Contents",
                 "Annots",
@@ -150,6 +152,12 @@ impl<'a> BOutputChecker<'a> {
                 C::Verification,
                 "page Rotate differs from the source page and requested turn",
             );
+        }
+        if page.get(b"UserUnit").ok() != expected.user_unit.as_ref() {
+            return fail(C::Verification, "page UserUnit differs from the source page");
+        }
+        if page.get(b"Group").ok() != expected.group.as_ref() {
+            return fail(C::Verification, "page Group differs from the source page");
         }
         if expected.parts.is_empty() {
             need!(

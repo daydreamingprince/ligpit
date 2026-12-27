@@ -31,6 +31,8 @@ pub(super) struct BSourcePage {
     pub(super) media: Object,
     pub(super) crop: Option<Object>,
     pub(super) rotate: Option<Object>,
+    pub(super) user_unit: Option<Object>,
+    pub(super) group: Option<Object>,
     pub(super) parts: Vec<Vec<u8>>,
     pub(super) usage: BUsage,
     pub(super) expected_annots: Vec<BExpectedAnnot>,
@@ -637,14 +639,14 @@ pub(super) fn b_scan_source_page(doc: &Document, page_id: ObjectId) -> Res<BSour
     };
     need!(
         UnsupportedStructure,
-        matches!(media, Object::Array(_)),
-        "MediaBox is not an array"
+        valid_number_array(&media, Some(4)),
+        "MediaBox is not four numbers"
     );
     let crop = b_inherited(doc, page_id, b"CropBox")?.cloned();
     need!(
         UnsupportedStructure,
-        crop.as_ref().is_none_or(|v| matches!(v, Object::Array(_))),
-        "CropBox is not an array"
+        crop.as_ref().is_none_or(|v| valid_number_array(v, Some(4))),
+        "CropBox is not four numbers"
     );
     let rotate = b_inherited(doc, page_id, b"Rotate")?.cloned();
     need!(
@@ -652,6 +654,24 @@ pub(super) fn b_scan_source_page(doc: &Document, page_id: ObjectId) -> Res<BSour
         rotate.as_ref().is_none_or(|v| v.as_i64().is_ok()),
         "Rotate is not an integer"
     );
+    let user_unit = match page.get(b"UserUnit") {
+        Ok(value) => Some(b_obj(doc, value)?.clone()),
+        Err(_) => None,
+    };
+    if let Some(value) = &user_unit {
+        need!(
+            UnsupportedStructure,
+            valid_user_unit(value),
+            "UserUnit is not a positive number"
+        );
+    }
+    let group = match page.get(b"Group") {
+        Ok(value) => match b_obj(doc, value)? {
+            Object::Dictionary(dict) => Some(Object::Dictionary(clean_group_dict(dict)?)),
+            _ => return fail(C::UnsupportedStructure, "page Group is not a dictionary"),
+        },
+        Err(_) => None,
+    };
     let res = match b_inherited(doc, page_id, b"Resources")? {
         Some(value) => Some(b_dict(b_obj(doc, value)?)?),
         None => None,
@@ -691,6 +711,8 @@ pub(super) fn b_scan_source_page(doc: &Document, page_id: ObjectId) -> Res<BSour
         media,
         crop,
         rotate,
+        user_unit,
+        group,
         parts,
         usage: scan.usage,
         expected_annots,

@@ -1,6 +1,7 @@
 //! Shared helpers for filesystem integration tests. All data is synthetic.
 #![allow(dead_code)]
 
+pub mod pdf_clean_break_search;
 pub mod pdf_clean_fixtures;
 pub mod pdf_clean_fixtures_more;
 pub mod pdf_clean_fixtures_ui;
