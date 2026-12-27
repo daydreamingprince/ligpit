@@ -5,6 +5,41 @@ use lopdf::content::Operation;
 use lopdf::Object;
 
 impl Cleaner<'_, '_> {
+    fn refuse_hidden_optional_content(
+        &self,
+        res: Option<&Dictionary>,
+        property: &Object,
+    ) -> Res<()> {
+        let has_config = self
+            .src
+            .catalog()
+            .ok()
+            .is_some_and(|catalog| catalog.get(b"OCProperties").is_ok());
+        need!(
+            UnsupportedStructure,
+            !has_config,
+            "optional content configuration on kept pages is not supported"
+        );
+        let value = match property {
+            Object::Name(name) => self.resource(res, b"Properties", name)?,
+            other => other.clone(),
+        };
+        let (_, resolved) = self.deref_id(&value)?;
+        if let Object::Dictionary(dict) = resolved {
+            for (key, _) in dict.iter() {
+                need!(
+                    UnsupportedStructure,
+                    matches!(
+                        key.as_slice(),
+                        b"Type" | b"Name" | b"MCID" | b"ActualText" | b"Alt" | b"E" | b"Lang"
+                    ),
+                    "optional content fields on kept pages are not supported"
+                );
+            }
+        }
+        Ok(())
+    }
+
     fn use_res<F>(
         &mut self,
         resources: Option<&Dictionary>,
@@ -77,6 +112,12 @@ impl Cleaner<'_, '_> {
                 }
                 "BDC" | "DP" => {
                     if op.operands.len() >= 2 {
+                        if matches!(
+                            op.operands.first(),
+                            Some(Object::Name(tag)) if tag == b"OC"
+                        ) {
+                            self.refuse_hidden_optional_content(res, &op.operands[1])?;
+                        }
                         if let Some(Object::Name(name)) = op.operands.last() {
                             let dst = &mut built.properties;
                             self.use_res(res, b"Properties", name, dst, |s, v, _| {

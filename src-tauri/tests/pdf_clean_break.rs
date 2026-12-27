@@ -2495,3 +2495,77 @@ fn break_malformed_marked_content_properties_are_refused() {
     }
 }
 
+
+fn hidden_optional_content_fixture(hidden: bool) -> Vec<u8> {
+    let mut doc = Document::with_version("1.7");
+    let pages_id = doc.new_object_id();
+    let font = add_helvetica(&mut doc);
+    let ocg = doc.add_object(dictionary! {
+        "Type" => "OCG",
+        "Name" => Object::string_literal("HIDDEN-OC-NAME-MARK"),
+    });
+    let resources = doc.add_object(dictionary! {
+        "Font" => dictionary! { "F1" => font },
+        "Properties" => dictionary! {
+            "POpt" => ocg,
+        },
+    });
+    let kept_content = doc.add_object(stream_text(
+        "BT /F1 12 Tf 40 700 Td (KEEP-OC-PAGE-MARK) Tj ET\n\
+         /OC /POpt BDC 1 0 0 rg 60 560 200 120 re f EMC",
+    ));
+    let removed_content = doc.add_object(stream_text(
+        "BT /F1 12 Tf 40 700 Td (REMOVED-OC-PAGE-MARK) Tj ET",
+    ));
+    let kept = doc.add_object(page_object(
+        pages_id,
+        Some(resources.into()),
+        Object::Reference(kept_content),
+        None,
+    ));
+    let removed = doc.add_object(page_object(
+        pages_id,
+        Some(resources.into()),
+        Object::Reference(removed_content),
+        None,
+    ));
+    doc.objects.insert(
+        pages_id,
+        dictionary! {
+            "Type" => "Pages",
+            "Kids" => vec![Object::Reference(kept), Object::Reference(removed)],
+            "Count" => 2,
+        }
+        .into(),
+    );
+    let mut catalog = dictionary! {
+        "Type" => "Catalog",
+        "Pages" => pages_id,
+    };
+    if hidden {
+        catalog.set(
+            "OCProperties",
+            dictionary! {
+                "OCGs" => vec![Object::Reference(ocg)],
+                "D" => dictionary! {
+                    "OFF" => vec![Object::Reference(ocg)],
+                },
+            },
+        );
+    }
+    let catalog = doc.add_object(catalog);
+    doc.trailer.set("Root", catalog);
+    save(&mut doc)
+}
+
+#[test]
+fn break_hidden_optional_content_on_kept_page_is_refused() {
+    let source = hidden_optional_content_fixture(true);
+    match clean_pdf(&source, &[0]) {
+        Ok(output) => {
+            assert_kept_pages_render_same(&source, &[0], &output, "hidden optional content");
+            panic!("hidden optional content on a kept page must be refused");
+        }
+        Err(error) => assert_eq!(error.code, CleanRefusalCode::UnsupportedStructure),
+    }
+}
