@@ -74,7 +74,7 @@ describe('the keys card matches the code', () => {
       // Their own screens, with Esc and Tab only, where the card does not open. UpdateSlip handles
       // Escape only when the key comes from inside its own slip, so it never takes the key from Search,
       // an open drawer, the remove question or the desk.
-      'AboutScreen.tsx', 'WhatsNew.tsx', 'FolderNotices.tsx', 'UpdateSlip.tsx',
+      'AboutScreen.tsx', 'WhatsNew.tsx', 'FolderNotices.tsx', 'UpdateSlip.tsx', 'SnapDialog.tsx',
       // The three places move about their own lists and menus; the card lists what works everywhere.
       'ComingUp.tsx', 'MoneyMenu.tsx', 'MoneyPage.tsx', 'QrView.tsx', 'ReminderEditor.tsx', 'ReminderTimes.tsx',
       // Only stops a held key from acting twice.
