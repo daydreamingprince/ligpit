@@ -162,7 +162,8 @@
 
 .pdf-losses { font-size: var(--text-sm); border-left: 3px solid var(--color-accent); padding-left: var(--space-3); }
 .pdf-losses h3, .pdf-refused h3 { font-size: var(--text-sm); font-weight: var(--weight-semibold); }
-.pdf-losses ul { margin-top: var(--space-1); display: flex; flex-direction: column; gap: 2px; }
+.pdf-losses ul { list-style: disc; margin-top: var(--space-1); padding-left: 1.1em; line-height: 1.35; }
+.pdf-losses li + li { margin-top: 2px; }
 .pdf-refused { display: flex; flex-direction: column; align-items: stretch; gap: var(--space-3); font-size: var(--text-sm); }
 .pdf-refused h3 { margin-top: var(--space-2); }
 .pdf-refused .primary, .pdf-refused .secondary { height: auto; min-height: var(--control-height-primary); white-space: normal; text-align: center; }

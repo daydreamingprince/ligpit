@@ -92,7 +92,7 @@ test('2,000 pages draw only the first screenful, and End reaches the last', asyn
   expect(document.querySelectorAll('[data-at]').length).toBeLessThan(100);
   const first = document.querySelector<HTMLElement>('[data-at="0"]')!;
   fireEvent.keyDown(first, { key: 'End' });
-  expect(await screen.findByText('Page 2000', { selector: 'strong' })).toBeTruthy();
+  expect(await screen.findByText('Page 2,000', { selector: 'strong' })).toBeTruthy();
 });
 
 test('unknown codes are read as the fallback', () => {

@@ -105,7 +105,7 @@ export function PdfDesk({ core, start = [], onExit = () => {} }: { core: PdfCore
                       {paper.locked && !opened[paper.id] ? <span className="pdf-locked">Locked</span> : why === 'pdfUnreadable' ? <span className="pdf-locked">Damaged</span> : <PageImage core={core} page={{ paper: paper.id, index: 0, damaged: false }} />}
                     </span>
                     <span className="pdf-paper-name">{breakable(stemOf(paper.name))}</span>
-                    <span className="pdf-note">{count ? pagesText(count) : 'Needs a password'}</span>
+                    <span className="pdf-note">{why === 'pdfUnreadable' ? 'Cannot be opened' : count ? pagesText(count) : 'Needs a password'}</span>
                     {at >= 0 && <span className="pdf-order">{at + 1}</span>}
                   </button>
                   {why && <p className="pdf-refusal" role="alert">{REFUSALS[why]}</p>}
@@ -480,7 +480,7 @@ function Table({ core, papers, opened, layout, send, onBack, onExit, onAgain }: 
             ))}
           </div>
           <div className="pdf-hand" role="group" aria-label="Chosen pages">
-            <strong>{from === to ? `Page ${from + 1}` : `Pages ${from + 1} to ${to + 1}`}</strong>
+            <strong>{from === to ? `Page ${(from + 1).toLocaleString('en')}` : `Pages ${(from + 1).toLocaleString('en')} to ${(to + 1).toLocaleString('en')}`}</strong>
             {!one && <>
               <button type="button" className="secondary" disabled={busy || from === 0} onClick={() => move(from - 1)}>Move back</button>
               <button type="button" className="secondary" disabled={busy || to === sheets.length - 1} onClick={() => move(from + 1)}>Move on</button>

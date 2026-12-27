@@ -38,13 +38,13 @@ export interface PdfPage {
 /** What a paper has that a new file made from it will not. Web links are kept. */
 export const LOSSES = {
   signature: 'The signature will not count.',
-  filledFields: 'Words typed into the form may be missing.',
-  formFields: 'Boxes for filling in will stop working.',
-  attachments: 'Files attached inside will be left behind.',
-  notes: 'Notes added on the pages will be gone.',
-  bookmarks: 'The bookmarks will be gone.',
-  jumpLinks: 'Links to other pages will stop working.',
-  tags: 'Screen readers will get less help reading it.',
+  filledFields: 'Typed form answers may be missing.',
+  formFields: 'Fill-in boxes will stop working.',
+  attachments: 'Attached files will be left behind.',
+  notes: 'Notes on the pages will be gone.',
+  bookmarks: 'Bookmarks will be gone.',
+  jumpLinks: 'Links to other pages will not work.',
+  tags: 'Screen readers will get less help.',
   password: 'It will have no password, so anyone with your folder can open it.',
 } as const;
 export type Loss = keyof typeof LOSSES;
