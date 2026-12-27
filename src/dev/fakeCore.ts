@@ -50,6 +50,10 @@ export interface Scenario {
   documents?: string;
   /** Simulates a slow copy: one file lands every this many milliseconds, with progress events. */
   importDelayMs?: number;
+  /** Simulates a slow PDF save: one page lands every this many milliseconds, with progress events. */
+  pdfSaveDelayMs?: number;
+  /** Every PDF save finds letter shapes left from pages left out and asks first. */
+  pdfSaveWarning?: boolean;
   /** Papers Ligpit found in the folder instead of copying in. */
   onlyCopy?: number[];
   /** The drive has no Trash or Recycle Bin. */
@@ -115,6 +119,13 @@ export const FAILURE_MESSAGES: Record<string, string> = {
   pdfTooLarge: 'This PDF is too large to open.',
   fileMoved: 'This PDF has moved or changed since it was listed.',
   pageOutOfRange: "This page isn't in the file.",
+  needsFontWarning: 'Some letter shapes stay in the file.',
+  removedContentRemains: 'Part of a page you left out may still be inside the new file, so Ligpit did not hand it over.',
+  cannotRemoveSafely: 'Ligpit cannot remove pages from this PDF safely. Nothing was saved. Your PDF has not changed.',
+  pageDamaged: 'A damaged page could not be copied. Nothing was saved. Remove that page and save again.',
+  diskFull: 'The disk is full, so nothing was saved. Free some space, then save again.',
+  cancelled: 'Cancelled. No new file was saved.',
+  saveFailed: 'It could not be saved. No new file was made.',
   invalidSize: 'Choose a size between 1 and 3500 pixels.',
   unsupported: "Ligpit can't read this type of file.",
   noTrash: 'There’s no Trash on this drive, so nothing was removed. The file is where it was.',
@@ -136,6 +147,8 @@ const COMMAND_FAILURE_MESSAGES: Record<string, Record<string, string>> = {
     moveFailed: 'Ligpit couldn’t remove this. Your file is unchanged.',
   },
   restore_removed: { moveFailed: 'Ligpit couldn’t put it back. Look for it in the Trash.' },
+  save_pdfs: { fileMoved: 'A file was moved or changed since you chose it. Nothing was saved. Choose the papers again.' },
+  undo_pdf_save: { moveFailed: 'Ligpit couldn’t remove this. Your file is unchanged.' },
 };
 const failureMessage = (cmd: string, code: string): string =>
   COMMAND_FAILURE_MESSAGES[cmd]?.[code] ?? FAILURE_MESSAGES[code] ?? 'Fake failure.';
@@ -490,6 +503,52 @@ export function installFakeCore(scenario: Scenario = {}): FakeCore {
     if (view.filename) return view.filename;
     const at = Math.max(view.path.lastIndexOf('/'), view.path.lastIndexOf('\\'));
     return at < 0 ? view.path : view.path.slice(at + 1);
+  };
+  // New PDF files saved in this fake core, kept per job for placement and Undo.
+  interface PdfSaveJobState { cancelled: boolean; wake?: () => void }
+  interface PdfSaveItem { folder: string; name: string }
+  const pdfStashed = new Map<string, { files: { name: string; folder: string }[] }>();
+  const pdfPlaced = new Map<string, { items: PdfSaveItem[] }>();
+  const pdfCancelled = new Set<string>();
+  const pdfActive = new Map<string, PdfSaveJobState>();
+  const pdfFolderKey = (folder: string) => folder.replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();
+  const pdfRefusal = (code: string) => ({ code, message: failureMessage('save_pdfs', code) });
+  const pdfExistingNames = (folder: string): Set<string> => {
+    const key = pdfFolderKey(folder);
+    const names = new Set<string>();
+    for (const { view } of pdfRows()) {
+      if (pdfFolderKey(pdfFolder(view.path)) === key) names.add(collisionKey(pdfName(view)));
+    }
+    for (const job of pdfPlaced.values()) {
+      for (const item of job.items) {
+        if (pdfFolderKey(item.folder) === key) names.add(collisionKey(item.name));
+      }
+    }
+    for (const raw of taken) {
+      const at = raw.lastIndexOf('/');
+      if (at >= 0 && pdfFolderKey(raw.slice(0, at)) === key) names.add(raw.slice(at + 1));
+    }
+    return names;
+  };
+  const placePdfRequests = (files: { name: string; folder: string }[]): PdfSaveItem[] => {
+    const byFolder = new Map<string, Set<string>>();
+    return files.map((file) => {
+      const key = pdfFolderKey(file.folder);
+      let used = byFolder.get(key);
+      if (!used) {
+        used = pdfExistingNames(file.folder);
+        byFolder.set(key, used);
+      }
+      const preferred = normalizeRequestedFilename(file.name, 'pdf');
+      let name = preferred;
+      for (let sequence = 2; used.has(collisionKey(name)); sequence += 1) {
+        const next = numberedComponent(preferred, sequence);
+        if (!next) break;
+        name = next;
+      }
+      used.add(collisionKey(name));
+      return { folder: file.folder, name };
+    });
   };
   const textOf = (id: number) => {
     const p = paperFor(id)!;
@@ -1098,6 +1157,97 @@ export function installFakeCore(scenario: Scenario = {}): FakeCore {
         if (id !== null) openedPdfs.delete(id);
       }
       return null;
+    },
+    save_pdfs: (a) => {
+      const jobId = typeof a.jobId === 'string' ? a.jobId : '';
+      const rawFiles = Array.isArray(a.files) ? a.files as { name?: unknown; folder?: unknown; pages?: unknown }[] : [];
+      if (!jobId || pdfActive.has(jobId)) return failure('saveFailed');
+      if (pdfCancelled.delete(jobId)) return failure('cancelled');
+      pdfStashed.delete(jobId);
+      if (!rawFiles.length) return failure('saveFailed');
+      const files = rawFiles.map((file) => ({
+        name: typeof file.name === 'string' ? file.name : '',
+        folder: typeof file.folder === 'string' ? file.folder : '',
+        pages: Array.isArray(file.pages) ? file.pages : [],
+      }));
+      const total = files.reduce((n, file) => n + file.pages.length, 0);
+      if (!total) return failure('saveFailed');
+      const state: PdfSaveJobState = { cancelled: false };
+      pdfActive.set(jobId, state);
+      const delay = scenario.pdfSaveDelayMs ?? 0;
+      const settle = () => {
+        pdfActive.delete(jobId);
+        if (state.cancelled || pdfCancelled.has(jobId)) {
+          pdfCancelled.delete(jobId);
+          throw pdfRefusal('cancelled');
+        }
+        if (scenario.pdfSaveWarning) {
+          pdfStashed.set(jobId, { files: files.map(({ name, folder }) => ({ name, folder })) });
+          throw pdfRefusal('needsFontWarning');
+        }
+        const items = placePdfRequests(files);
+        pdfPlaced.set(jobId, { items });
+        return items.map((item) => item.name);
+      };
+      const waitStep = () => new Promise<void>((resolve, reject) => {
+        const timer = setTimeout(() => { state.wake = undefined; resolve(); }, delay);
+        state.wake = () => {
+          clearTimeout(timer);
+          state.wake = undefined;
+          reject(pdfRefusal('cancelled'));
+        };
+      });
+      const run = async () => {
+        try {
+          await emit('pdf-save-progress', { jobId, done: 0, total }).catch(() => undefined);
+          if (state.cancelled) throw pdfRefusal('cancelled');
+          for (let done = 1; done <= total; done += 1) {
+            if (state.cancelled) throw pdfRefusal('cancelled');
+            if (delay > 0) await waitStep();
+            if (state.cancelled) throw pdfRefusal('cancelled');
+            await emit('pdf-save-progress', { jobId, done, total }).catch(() => undefined);
+          }
+          return settle();
+        } catch (error) {
+          pdfActive.delete(jobId);
+          throw error;
+        }
+      };
+      return run();
+    },
+    place_pdf_save: (a) => {
+      const jobId = typeof a.jobId === 'string' ? a.jobId : '';
+      if (!jobId || pdfActive.has(jobId)) return failure('saveFailed');
+      const wasCancelled = pdfCancelled.delete(jobId);
+      const pending = pdfStashed.get(jobId);
+      pdfStashed.delete(jobId);
+      if (wasCancelled) return failure('cancelled');
+      if (!pending) return failure('saveFailed');
+      const items = placePdfRequests(pending.files);
+      pdfPlaced.set(jobId, { items });
+      return items.map((item) => item.name);
+    },
+    cancel_pdf_job: (a) => {
+      const jobId = typeof a.jobId === 'string' ? a.jobId : '';
+      if (!jobId) return null;
+      const active = pdfActive.get(jobId);
+      if (active) {
+        active.cancelled = true;
+        active.wake?.();
+        return null;
+      }
+      pdfStashed.delete(jobId);
+      pdfCancelled.add(jobId);
+      return null;
+    },
+    undo_pdf_save: (a) => {
+      const jobId = typeof a.jobId === 'string' ? a.jobId : '';
+      if (!jobId) return failure('undoUnavailable');
+      if (scenario.noTrash) return failure('noTrash');
+      const placed = pdfPlaced.get(jobId);
+      if (!placed) return failure('undoUnavailable');
+      pdfPlaced.delete(jobId);
+      return placed.items.map((item) => item.name);
     },
     shelf_summary: () => shelves.map((s) => ({ ...s })),
     suggest_file: (a) => {
@@ -1998,7 +2148,8 @@ export function installFakeCore(scenario: Scenario = {}): FakeCore {
   const needsSession = new Set([
     'list_inbox', 'get_file', 'suggest_file', 'describe_files', 'file_file', 'move_file', 'rename_file',
     'rotate_file', 'read_again', 'show_in_folder', 'undo_filing', 'undo_import', 'removal_check', 'remove_file',
-    'restore_removed', 'get_preview_text', 'get_page_image', 'get_page_count', 'list_pdfs', 'get_pdf_paper_states', 'open_pdf', 'get_pdf_page_image', 'shelf_summary',
+    'restore_removed', 'get_preview_text', 'get_page_image', 'get_page_count', 'list_pdfs', 'get_pdf_paper_states', 'open_pdf', 'get_pdf_page_image',
+    'save_pdfs', 'place_pdf_save', 'undo_pdf_save', 'shelf_summary',
     'list_shelf', 'recent_filings', 'search', 'money_get', 'money_set', 'money_undo',
     'qr_list', 'qr_open', 'qr_image', 'qr_open_link', 'qr_set_labels', 'qr_keep', 'qr_not_code',
   ]);

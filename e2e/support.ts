@@ -33,6 +33,8 @@ export interface Setup {
   stores?: Scenario['stores'];
   documents?: Scenario['documents'];
   importDelayMs?: Scenario['importDelayMs'];
+  pdfSaveDelayMs?: Scenario['pdfSaveDelayMs'];
+  pdfSaveWarning?: Scenario['pdfSaveWarning'];
   onlyCopy?: Scenario['onlyCopy'];
   noTrash?: Scenario['noTrash'];
   whatsNew?: 'real' | 'three' | 'long' | 'empty' | 'unreadable';
