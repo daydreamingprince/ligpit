@@ -525,8 +525,6 @@ export interface MoneyData {
   doubles: PossibleDouble[];
 }
 
-export const moneyList = () => invoke<MoneyData>('money_list');
-export const moneySetCurrency = (id: number, currency: string | null) => invoke<void>('money_set_currency', { id, currency });
 /** The paper's kind and the money it carries, read without changing the paper. */
 export const moneyGet = (id: number) => invoke<MoneyPaperView>('money_get', { id });
 /** Changes only the parts given. Answering a currency remembers it for the shop; an amount alone does not. */

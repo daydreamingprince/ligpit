@@ -1914,7 +1914,6 @@ export function installFakeCore(scenario: Scenario = {}): FakeCore {
   const money = scenario.money ?? moneyDemo([]);
   for (const paper of money.papers) papers.set(paper.view.id, paper);
   const amounts = structuredClone(money.data);
-  const unasked = new Map<number, string | null>();
 
   // The 0.4 Money page's commands, as `commands/money_book.rs` answers them.
   const pageKind = (kind: string): BookPaper['docKind'] =>
@@ -1989,7 +1988,6 @@ export function installFakeCore(scenario: Scenario = {}): FakeCore {
     return { docKind: kind, money: preview.view };
   };
   Object.assign(handlers, {
-    money_list: () => structuredClone(amounts),
     money_book: () => bookNow(),
     money_save_csv: (a: Record<string, unknown>) =>
       scenario.cancelSave ? null : joinPath([documents, sanitizeFullComponent(a.suggestedName as string)]),
@@ -2061,46 +2059,6 @@ export function installFakeCore(scenario: Scenario = {}): FakeCore {
       else moneyRecords.delete(view.sha256);
       moneySetUndo.delete(id);
       return moneyViewFor(id);
-    },
-    money_set_currency: (a: Record<string, unknown>) => {
-      const demoPaper = amounts.papers.find((p) => p.id === a.id);
-      if (demoPaper) {
-        if (!unasked.has(demoPaper.id)) unasked.set(demoPaper.id, demoPaper.currency);
-        demoPaper.currency = (a.currency as string | null) ?? unasked.get(demoPaper.id)!;
-        return null;
-      }
-      const id = a.id as number;
-      const raw = a.currency === undefined || a.currency === null
-        ? null
-        : String(a.currency);
-      if (raw !== null && (raw.length !== 3 || !/^[A-Za-z]{3}$/.test(raw) || !isCurrency(raw.toUpperCase()))) {
-        return failure('invalidAmount', "That currency isn't valid.");
-      }
-      const wanted = raw === null ? null : raw.toUpperCase();
-      if (binned.has(id)) return failure('notFound');
-      const view = moved.get(id)?.current ?? findDrawn(id)?.view ?? papers.get(id)?.view;
-      if (!view) return failure('notFound');
-      const sha = view.sha256;
-      const existing = moneyRecords.get(sha);
-      const filed = moved.has(id) || !!findDrawn(id) || view.shelf !== null;
-      if (!existing && !filed && view.shelf === null) {
-        return failure('notFiled', 'File this paper first, then change its amount.');
-      }
-      if (!existing && wanted === null) return null;
-      const sourcePaper = paperFor(id);
-      const kind = sourcePaper?.suggestion.docKind ?? 'receipt';
-      const store = view.store ?? sourcePaper?.suggestion.store ?? null;
-      let record = existing ? cloneRecord(existing) : (() => {
-        const reading = readingWithChoices(readingForSha(sha), kind, store);
-        return reading ? recordFromReading(reading, kind) : newMoneyRecord(kind);
-      })();
-      const error = setCurrencyOnRecord(record, wanted, true);
-      if (error) return failure(error.error.code, error.error.message);
-      if (wanted !== null && record.source === 'typed' && record.currency !== null) {
-        record.typedAt = ++typedClock;
-      }
-      if (!existing || JSON.stringify(record) !== JSON.stringify(existing)) moneyRecords.set(sha, record);
-      return null;
     },
     money_decide_double: (a: Record<string, unknown>) => {
       const ids = a.ids as number[];

@@ -5025,18 +5025,6 @@ pub async fn rename_file(
 }
 
 #[tauri::command]
-pub async fn money_set_currency(
-    state: State<'_, Arc<AppState>>,
-    id: i64,
-    currency: Option<String>,
-) -> Result<(), CommandError> {
-    let state = shared(&state);
-    tauri::async_runtime::spawn_blocking(move || state.money_set_currency(id, currency.as_deref()))
-        .await
-        .map_err(|_| CommandError::internal())?
-}
-
-#[tauri::command]
 pub async fn rotate_file(
     state: State<'_, Arc<AppState>>,
     id: i64,

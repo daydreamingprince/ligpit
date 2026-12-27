@@ -199,7 +199,6 @@ pub fn run() {
             commands::files::file_file,
             commands::files::move_file,
             commands::files::rename_file,
-            commands::files::money_set_currency,
             commands::money::money_get,
             commands::money::money_set,
             commands::money::money_undo,

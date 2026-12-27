@@ -6,7 +6,7 @@ import { FAILURE_MESSAGES, installFakeCore, normalizeRequestedFilename, sanitize
 import { SAMPLE_QR } from './fakeQr';
 import { fake } from './papers';
 import {
-  comingUp, doneReminder, fileFile, getFile, getLoginStart, getReminderSettings, getPreviewText, listInbox, listReminders, listShelf, moneyGet, moneySet, moneySetCurrency, moneyUndo, moveFile, onOcrProgress, readAgain, recentFilings,
+  comingUp, doneReminder, fileFile, getFile, getLoginStart, getReminderSettings, getPreviewText, listInbox, listReminders, listShelf, moneyGet, moneySet, moneyUndo, moveFile, onOcrProgress, readAgain, recentFilings,
   qrImage, qrKeep, qrList, qrNotCode, qrOpen, qrOpenLink, qrSetLabels,
   removalCheck, removeFile, removeReminder, renameFile, requestNotificationPermission, restoreRemoved, rotateFile, search, setLoginStart, setReminder, setReminderNotices, setReminderTimes, shelfSummary, snoozeReminder, suggestFile, undoDone, undoSnooze, undoFiling, vaultUseExisting,
 } from '../lib/ipc';
@@ -543,7 +543,7 @@ const steps: { rust: string; run: () => Promise<void> }[] = [
       const core = installFakeCore({ inbox: [paper] });
       const before = await suggestFile(1);
       expect(before.money).toEqual({ totalMinor: '125000', currency: 'PHP', moneyDirection: 'out', amountNeedsCheck: false, currencyIsGuess: false });
-      expect(core.called('money_set_currency')).toHaveLength(0);
+      expect(core.called('money_set')).toHaveLength(0);
       await fileFile(1, { shelf: 'Receipts' });
       expect((await suggestFile(1)).money?.currency).toBe('PHP');
       await fileFile(1, { shelf: 'Receipts' });
@@ -597,7 +597,7 @@ const steps: { rust: string; run: () => Promise<void> }[] = [
       await undoFiling(1);
       expect((await suggestFile(1)).money).toBeNull();
       await fileFile(2, { shelf: 'Receipts', totalMinor: '800', currency: 'PHP', moneyDirection: 'out' });
-      await moneySetCurrency(2, 'JPY');
+      await moneySet(2, { currency: 'JPY' });
       const changed = (await suggestFile(2)).money!;
       await undoFiling(2);
       expect((await suggestFile(2)).money).toEqual(changed);
@@ -609,20 +609,17 @@ const steps: { rust: string; run: () => Promise<void> }[] = [
       const paper = fake(1, 'receipt', { date: '2026-04-21' });
       const inbox = fake(2, 'receipt', { date: '2026-04-21' });
       installFakeCore({ inbox: [paper, inbox] });
-      expect((await refusal(moneySetCurrency(2, 'PHP'))).code).toBe('notFiled');
+      expect((await refusal(moneySet(2, { totalMinor: '100' }))).code).toBe('notFiled');
       await fileFile(1, { shelf: 'Receipts', totalMinor: '198000', currency: 'PHP', moneyDirection: 'out' });
-      await moneySetCurrency(1, 'JPY');
+      await moneySet(1, { currency: 'JPY' });
       expect((await suggestFile(1)).money).toMatchObject({ totalMinor: '1980', currency: 'JPY' });
-      await moneySetCurrency(1, null);
-      expect((await suggestFile(1)).money).toMatchObject({ totalMinor: '198000', currency: null });
       for (const bad of ['ZZZ', '', 'ph', 'PHP ']) {
-        expect(await refusal(moneySetCurrency(1, bad))).toMatchObject({ code: 'invalidAmount', message: "That currency isn't valid." });
+        expect(await refusal(moneySet(1, { currency: bad }))).toMatchObject({ code: 'invalidAmount', message: "That currency isn't valid." });
       }
-      expect((await suggestFile(1)).money).toMatchObject({ totalMinor: '198000', currency: null });
-      // Shrinking with a remainder keeps the number and asks for a check.
-      await moneySetCurrency(1, 'PHP');
+      expect((await suggestFile(1)).money).toMatchObject({ totalMinor: '1980', currency: 'JPY' });
+      await moneySet(1, { currency: 'PHP' });
       await fileFile(1, { shelf: 'Receipts' });
-      await moneySetCurrency(1, 'KWD');
+      await moneySet(1, { currency: 'KWD' });
       expect((await suggestFile(1)).money).toMatchObject({ totalMinor: '1980000', currency: 'KWD' });
     },
   },
@@ -688,7 +685,7 @@ const steps: { rust: string; run: () => Promise<void> }[] = [
       expect((await suggestFile(1)).money).toMatchObject({ totalMinor: '98000', currency: null, amountNeedsCheck: false });
       await fileFile(1, { shelf: 'Receipts' });
       expect((await suggestFile(1)).money).toMatchObject({ totalMinor: '98000', currency: null, amountNeedsCheck: false });
-      await moneySetCurrency(1, 'JPY');
+      await moneySet(1, { currency: 'JPY' });
       expect((await suggestFile(1)).money).toMatchObject({ totalMinor: '980', currency: 'JPY', amountNeedsCheck: false });
       await fileFile(2, { shelf: 'Receipts' });
       expect((await suggestFile(2)).money).toMatchObject({ totalMinor: '1234', currency: 'KWD', currencyIsGuess: true, amountNeedsCheck: true });
