@@ -890,4 +890,18 @@ describe('taking changes back', () => {
     await screen.findByText('Taken back.');
     expect(core.called('undo_filing')).toHaveLength(1);
   });
+
+  it('keeps what is being typed when a new code arrives that sorts first', async () => {
+    const all = records();
+    const list = vi.spyOn(ipc, 'qrList').mockResolvedValue(all);
+    const { core } = open();
+    fireEvent.click(await change());
+    const input = await screen.findByRole('textbox', { name: 'Name' });
+    fireEvent.change(input, { target: { value: 'Half a na' } });
+    list.mockResolvedValue([{ ...all[0]!, sha256: 'newest', person_label: 'Ana Sample' }, ...all]);
+    await act(async () => core.progress({}));
+    await act(async () => {});
+    expect((screen.queryByRole('textbox', { name: 'Name' }) as HTMLInputElement | null)?.value).toBe('Half a na');
+    list.mockRestore();
+  });
 });

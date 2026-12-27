@@ -726,6 +726,8 @@ export function QrView({ onClose, onAddFiles, initialSha }: Props) {
                       onEdit={(button) => {
                         editOrigin.current = captureFocus(button) ?? captureFocus(document.activeElement);
                         editFromChange.current = true;
+                        // The code being named stays in front, whatever the list reads next.
+                        setChosen(chosen.sha256);
                         setEditing(chosen.sha256);
                         focusAfterDraw(['.qr-edit input']);
                       }}
