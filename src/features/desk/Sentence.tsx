@@ -64,7 +64,7 @@ export function Editable({ field, value, placeholder, doubtful, onInput, onCommi
   return (
     <span
       ref={element}
-      className={`ed${doubtful ? ' doubt' : ''}${field === 'date' || field === 'remind' || field === 'amount' ? ' nw' : ''}`}
+      className={`ed${doubtful ? ' doubt' : ''}${field === 'date' || field === 'remind' || field === 'amount' ? ' nw' : ''}${field === 'amount' ? ' sum' : ''}`}
       contentEditable="plaintext-only"
       suppressContentEditableWarning
       role="textbox"

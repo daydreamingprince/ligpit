@@ -109,3 +109,107 @@ fn join_refuses_empty_or_out_of_range_choices() {
         CleanRefusalCode::PageOutOfRange
     );
 }
+
+fn build_join_picture_link_fixture(prefix: &str) -> Vec<u8> {
+    use common::pdf_clean_fixtures::{add_helvetica, marker_image, page_object, save, stream_text};
+    use lopdf::{dictionary, Document, Object};
+    let mut doc = Document::with_version("1.7");
+    let pages_id = doc.new_object_id();
+    let font = add_helvetica(&mut doc);
+    let mut kids = Vec::new();
+    for index in 0..3 {
+        let text_marker = format!("{prefix}-PAGE-{index}-TEXT-MARK");
+        let image_marker = format!("{prefix}-IMG-{index}-MARK");
+        let uri = format!("https://example.invalid/{prefix}-LINK-{index}-MARK");
+        let image = doc.add_object(marker_image(&image_marker, 24, 24));
+        let resources = doc.add_object(dictionary! {
+            "Font" => dictionary! { "F1" => font },
+            "XObject" => dictionary! { "Im0" => image },
+        });
+        let content = doc.add_object(stream_text(&format!(
+            "BT /F1 14 Tf 48 735 Td ({text_marker}) Tj ET\nq 80 0 0 80 100 300 cm /Im0 Do Q"
+        )));
+        let link = doc.add_object(dictionary! {
+            "Type" => "Annot",
+            "Subtype" => "Link",
+            "Rect" => vec![50.into(), 700.into(), 240.into(), 720.into()],
+            "A" => dictionary! {
+                "S" => "URI",
+                "URI" => Object::string_literal(uri),
+            },
+        });
+        let page = doc.add_object(page_object(
+            pages_id,
+            Some(Object::Reference(resources)),
+            Object::Reference(content),
+            Some(vec![Object::Reference(link)]),
+        ));
+        kids.push(Object::Reference(page));
+    }
+    doc.objects.insert(
+        pages_id,
+        dictionary! {
+            "Type" => "Pages",
+            "Kids" => kids,
+            "Count" => 3,
+        }
+        .into(),
+    );
+    let catalog = doc.add_object(dictionary! { "Type" => "Catalog", "Pages" => pages_id });
+    doc.trailer.set("Root", catalog);
+    save(&mut doc)
+}
+
+#[test]
+fn join_repeats_one_source_with_different_pages_without_mixing_object_numbers() {
+    use common::pdf_clean_break_search::{assert_absent, assert_present};
+    let left = build_join_picture_link_fixture("JOINPIC-LEFT");
+    let right = build_join_picture_link_fixture("JOINPIC-RIGHT");
+    let sources = [
+        PdfSource::new(&left),
+        PdfSource::new(&left),
+        PdfSource::new(&right),
+        PdfSource::new(&right),
+    ];
+    let pages = [
+        JoinPage::new(0, 0),
+        JoinPage::new(1, 2),
+        JoinPage::new(2, 0),
+        JoinPage::new(3, 1),
+    ];
+    let output = clean_pdf_join(&sources, &pages).expect("repeated picture/link source joins");
+    assert_absent(
+        &output.bytes,
+        &[
+            "JOINPIC-LEFT-PAGE-1-TEXT-MARK",
+            "JOINPIC-LEFT-IMG-1-MARK",
+            "JOINPIC-LEFT-LINK-1-MARK",
+            "JOINPIC-RIGHT-PAGE-2-TEXT-MARK",
+            "JOINPIC-RIGHT-IMG-2-MARK",
+            "JOINPIC-RIGHT-LINK-2-MARK",
+        ],
+        "repeated join removed",
+    );
+    assert_present(
+        &output.bytes,
+        &[
+            "JOINPIC-LEFT-PAGE-0-TEXT-MARK",
+            "JOINPIC-LEFT-PAGE-2-TEXT-MARK",
+            "JOINPIC-LEFT-IMG-0-MARK",
+            "JOINPIC-LEFT-IMG-2-MARK",
+            "JOINPIC-LEFT-LINK-0-MARK",
+            "JOINPIC-LEFT-LINK-2-MARK",
+            "JOINPIC-RIGHT-PAGE-0-TEXT-MARK",
+            "JOINPIC-RIGHT-PAGE-1-TEXT-MARK",
+            "JOINPIC-RIGHT-IMG-0-MARK",
+            "JOINPIC-RIGHT-IMG-1-MARK",
+            "JOINPIC-RIGHT-LINK-0-MARK",
+            "JOINPIC-RIGHT-LINK-1-MARK",
+        ],
+        "repeated join kept",
+    );
+    assert_page_same(&left, 0, &output.bytes, 0, "repeated left page zero");
+    assert_page_same(&left, 2, &output.bytes, 1, "repeated left page two");
+    assert_page_same(&right, 0, &output.bytes, 2, "colliding right page zero");
+    assert_page_same(&right, 1, &output.bytes, 3, "colliding right page one");
+}

@@ -859,9 +859,16 @@ fn read_capped_once(path: &Path, limit: u64) -> Result<Option<Vec<u8>>, Metadata
     Ok(Some(bytes))
 }
 
+#[cfg(all(test, unix))]
+thread_local! {
+    static FOLDER_FLUSHES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 fn sync_parent_dir(parent: &Path) -> io::Result<()> {
     #[cfg(unix)]
     {
+        #[cfg(test)]
+        FOLDER_FLUSHES.set(FOLDER_FLUSHES.get() + 1);
         let dir = File::open(parent)?;
         match dir.sync_all() {
             Ok(()) => Ok(()),
@@ -1047,6 +1054,13 @@ pub(crate) fn atomic_replace_file_if_unchanged(
 }
 
 fn atomic_replace_file_locked(path: &Path, bytes: &[u8]) -> Result<(), MetadataError> {
+    replace_file_locked(path, bytes, true)
+}
+
+/// The new file is always flushed before it takes the old one's place, so a
+/// power cut leaves one whole file or the other. Without `flush_folder` it may
+/// leave the old one: only for a change that is simply made again.
+fn replace_file_locked(path: &Path, bytes: &[u8], flush_folder: bool) -> Result<(), MetadataError> {
     let parent = path.parent().ok_or_else(|| MetadataError::Io {
         path: path.to_path_buf(),
         source: io::Error::new(io::ErrorKind::InvalidInput, "path has no parent"),
@@ -1074,7 +1088,9 @@ fn atomic_replace_file_locked(path: &Path, bytes: &[u8]) -> Result<(), MetadataE
                 replace_fault(path)?;
                 replace_file(&temp, path)
             })?;
-            sync_parent_dir(parent)?;
+            if flush_folder {
+                sync_parent_dir(parent)?;
+            }
             Ok(())
         })();
         match write_result {
@@ -1830,7 +1846,7 @@ pub fn write_ocr_record_with_rotation(
     record: &OcrRecord,
     rotation: Option<i32>,
 ) -> Result<(), MetadataError> {
-    write_ocr_record_full(vault, sha256, record, rotation, None, None)
+    write_ocr_record_full(vault, sha256, record, rotation, None, None, true)
 }
 
 /// Writes an OCR record together with the version of the page code check
@@ -1843,7 +1859,7 @@ pub fn write_ocr_record_checked_with_rotation(
     rotation: Option<i32>,
     code_check: Option<u32>,
 ) -> Result<(), MetadataError> {
-    write_ocr_record_full(vault, sha256, record, rotation, code_check, None)
+    write_ocr_record_full(vault, sha256, record, rotation, code_check, None, true)
 }
 
 /// Writes an OCR record with its code-check version and whether a readable
@@ -1856,7 +1872,20 @@ pub fn write_ocr_record_checked_with_qr(
     code_check: Option<u32>,
     has_code: Option<bool>,
 ) -> Result<(), MetadataError> {
-    write_ocr_record_full(vault, sha256, record, rotation, code_check, has_code)
+    write_ocr_record_full(vault, sha256, record, rotation, code_check, has_code, true)
+}
+
+/// Saves a reading whose words did not change, only to note that it was
+/// checked for codes. If a power cut loses this, the check runs again.
+pub(crate) fn write_ocr_record_check_mark(
+    vault: &Path,
+    sha256: &str,
+    record: &OcrRecord,
+    rotation: Option<i32>,
+    code_check: Option<u32>,
+    has_code: Option<bool>,
+) -> Result<(), MetadataError> {
+    write_ocr_record_full(vault, sha256, record, rotation, code_check, has_code, false)
 }
 
 fn write_ocr_record_full(
@@ -1866,6 +1895,7 @@ fn write_ocr_record_full(
     rotation: Option<i32>,
     code_check: Option<u32>,
     has_code: Option<bool>,
+    flush_folder: bool,
 ) -> Result<(), MetadataError> {
     if !is_valid_sha256(sha256) {
         return Err(MetadataError::InvalidHash);
@@ -1936,8 +1966,7 @@ fn write_ocr_record_full(
             limit: MAX_OCR_BYTES,
         });
     }
-    atomic_replace_file_locked(&path, out.as_bytes())?;
-    Ok(())
+    replace_file_locked(&path, out.as_bytes(), flush_folder)
 }
 
 pub fn write_ocr_text(vault: &Path, sha256: &str, text: &str) -> Result<(), MetadataError> {
@@ -2161,6 +2190,31 @@ pub fn read_ocr_text(vault: &Path, sha256: &str) -> Result<Option<String>, Metad
 
 #[cfg(test)]
 mod tests {
+    #[cfg(unix)]
+    #[test]
+    fn a_check_mark_save_flushes_the_file_and_not_the_folder() {
+        use super::*;
+        let dir = tempfile::tempdir().expect("temp");
+        let vault = dir.path();
+        std::fs::create_dir_all(vault.join(".ligpit")).expect("folder");
+        let hash = "a".repeat(64);
+        let record = OcrRecord {
+            engine: Some("mock".to_string()),
+            state: "done".to_string(),
+            text: "Invented line".to_string(),
+        };
+        let start = FOLDER_FLUSHES.get();
+        write_ocr_record(vault, &hash, &record).expect("first save");
+        assert_eq!(FOLDER_FLUSHES.get(), start + 1);
+        write_ocr_record_check_mark(vault, &hash, &record, None, Some(1), Some(false))
+            .expect("mark save");
+        assert_eq!(FOLDER_FLUSHES.get(), start + 1);
+        let (saved, _, mark) = read_ocr_record_full(vault, &hash)
+            .expect("read")
+            .expect("record");
+        assert_eq!((saved.text.as_str(), mark), ("Invented line", Some(1)));
+    }
+
     use super::*;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::{Arc, Barrier, Mutex, MutexGuard};

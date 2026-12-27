@@ -331,3 +331,16 @@ it('keeps a guessed yen total whole when the currency is chosen on the desk and 
   fireEvent.click(await screen.findByRole('button', { name: /^Open Receipts/ }));
   await waitFor(() => expect(document.querySelector('.filed .sentence')!.textContent).toContain('for ¥1,500.'));
 });
+
+it('never shows 12.50 as 1,250 once it is called yen', async () => {
+  const paper = fake(1, 'receipt', { date: '2026-04-17', store: 'Corner Shop' });
+  paper.suggestion.money = read({ totalMinor: '1250', currency: null });
+  await openFiled(paper, 'Receipts');
+  const filed = () => document.querySelector('.filed .sentence')!.textContent!;
+  await waitFor(() => expect(filed()).toContain('for 12.50 which currency?.'));
+  fireEvent.click(screen.getByRole('button', { name: 'Which currency? Choose' }));
+  fireEvent.click(await screen.findByRole('button', { name: /^JPY/ }));
+  await waitFor(() => expect(filed()).toContain('for ¥12.'));
+  expect(filed()).not.toContain('1,250');
+  expect(screen.getByText('Check the underlined amount. It was hard to read.')).toBeInTheDocument();
+});

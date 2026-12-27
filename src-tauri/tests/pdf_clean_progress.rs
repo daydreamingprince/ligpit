@@ -163,3 +163,82 @@ fn stopping_between_pages_cancels_and_leaves_no_file() {
         "last-page stop must leave no file"
     );
 }
+
+fn build_picture_link_pages(prefix: &str) -> Vec<u8> {
+    use common::pdf_clean_fixtures::{add_helvetica, marker_image, page_object, save, stream_text};
+    use lopdf::{dictionary, Document, Object};
+    let mut doc = Document::with_version("1.7");
+    let pages_id = doc.new_object_id();
+    let font = add_helvetica(&mut doc);
+    let mut kids = Vec::new();
+    for index in 0..2 {
+        let image = doc.add_object(marker_image(&format!("{prefix}-IMG-{index}-MARK"), 24, 24));
+        let resources = doc.add_object(dictionary! {
+            "Font" => dictionary! { "F1" => font },
+            "XObject" => dictionary! { "Im0" => image },
+        });
+        let content = doc.add_object(stream_text(&format!(
+            "BT /F1 14 Tf 48 735 Td ({prefix}-TEXT-{index}-MARK) Tj ET\nq 80 0 0 80 100 300 cm /Im0 Do Q"
+        )));
+        let link = doc.add_object(dictionary! {
+            "Type" => "Annot",
+            "Subtype" => "Link",
+            "Rect" => vec![50.into(), 700.into(), 240.into(), 720.into()],
+            "A" => dictionary! {
+                "S" => "URI",
+                "URI" => Object::string_literal(format!("https://example.invalid/{prefix}-LINK-{index}-MARK")),
+            },
+        });
+        let page = doc.add_object(page_object(
+            pages_id,
+            Some(Object::Reference(resources)),
+            Object::Reference(content),
+            Some(vec![Object::Reference(link)]),
+        ));
+        kids.push(Object::Reference(page));
+    }
+    doc.objects.insert(
+        pages_id,
+        dictionary! {
+            "Type" => "Pages",
+            "Kids" => kids,
+            "Count" => 2,
+        }
+        .into(),
+    );
+    let catalog = doc.add_object(dictionary! { "Type" => "Catalog", "Pages" => pages_id });
+    doc.trailer.set("Root", catalog);
+    save(&mut doc)
+}
+
+#[test]
+fn stopping_a_picture_and_link_job_halfway_leaves_no_file_or_temp_file() {
+    let source = build_picture_link_pages("PROGRESSPIC");
+    let sources = [PdfSource::new(&source)];
+    let pages = [JoinPage::new(0, 0), JoinPage::new(0, 1)];
+    let directory = temp_dir("ligpit-q103-progress-picture-link-stop");
+    let destination = directory.path().join("made-up-picture-stop.pdf");
+    let mut seen = Vec::new();
+    let refusal = clean_pdf_join_to_file(&sources, &pages, &destination, &mut |done, total| {
+        seen.push((done, total));
+        if done == 1 {
+            JobControl::Stop
+        } else {
+            JobControl::Continue
+        }
+    })
+    .expect_err("stopped picture/link file job");
+    assert_eq!(refusal.code, CleanRefusalCode::Cancelled);
+    assert_eq!(seen, vec![(0, 2), (1, 2)]);
+    assert!(
+        !destination.exists(),
+        "stopped job must leave no output file"
+    );
+    assert_eq!(
+        fs::read_dir(directory.path())
+            .expect("temp dir readable")
+            .count(),
+        0,
+        "stopped job must leave no temporary file"
+    );
+}

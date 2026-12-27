@@ -699,8 +699,386 @@ pub(super) fn is_web_uri(bytes: &[u8]) -> bool {
     !rest.is_empty()
 }
 
-fn int(d: &Dictionary, key: &[u8]) -> Option<i64> {
-    d.get(key).ok().and_then(|v| v.as_i64().ok())
+fn is_plain_number(object: &Object) -> bool {
+    matches!(object, Object::Integer(_) | Object::Real(_))
+}
+
+pub(super) fn valid_number_array(object: &Object, len: Option<usize>) -> bool {
+    let Object::Array(items) = object else {
+        return false;
+    };
+    if len.is_some_and(|wanted| items.len() != wanted) {
+        return false;
+    }
+    items.iter().all(is_plain_number)
+}
+
+pub(super) fn valid_user_unit(object: &Object) -> bool {
+    match object {
+        Object::Integer(value) => *value > 0,
+        Object::Real(value) => value.is_finite() && *value > 0.0,
+        _ => false,
+    }
+}
+
+pub(super) fn non_zero_number(object: &Object) -> bool {
+    match object {
+        Object::Integer(value) => *value != 0,
+        Object::Real(value) => value.is_finite() && *value != 0.0,
+        _ => false,
+    }
+}
+
+pub(super) fn plain_int(object: &Object) -> Option<i64> {
+    match object {
+        Object::Integer(value) => Some(*value),
+        _ => None,
+    }
+}
+
+pub(super) fn plain_number(object: &Object) -> bool {
+    matches!(object, Object::Integer(_) | Object::Real(_))
+}
+
+pub(super) fn valid_even_number_array(object: &Object) -> bool {
+    let Object::Array(items) = object else {
+        return false;
+    };
+    !items.is_empty() && items.len() % 2 == 0 && items.iter().all(is_plain_number)
+}
+
+pub(super) fn decode_parm_key_allowed(key: &[u8]) -> bool {
+    matches!(
+        key,
+        b"Predictor"
+            | b"Colors"
+            | b"BitsPerComponent"
+            | b"Columns"
+            | b"EarlyChange"
+            | b"K"
+            | b"EndOfLine"
+            | b"EncodedByteAlign"
+            | b"Rows"
+            | b"EndOfBlock"
+            | b"BlackIs1"
+            | b"DamagedRowsBeforeError"
+            | b"DamageRowsBeforeError"
+            | b"ColorTransform"
+    )
+}
+
+pub(super) fn valid_decode_parm(key: &[u8], value: &Object) -> bool {
+    match key {
+        b"Predictor" => plain_int(value).is_some_and(|number| (1..=15).contains(&number)),
+        b"Colors" | b"Columns" | b"Rows" => plain_int(value).is_some_and(|number| number > 0),
+        b"BitsPerComponent" => {
+            plain_int(value).is_some_and(|number| matches!(number, 1 | 2 | 4 | 8 | 16))
+        }
+        b"EarlyChange" => plain_int(value).is_some_and(|number| matches!(number, 0 | 1)),
+        b"K" | b"ColorTransform" | b"DamagedRowsBeforeError" | b"DamageRowsBeforeError" => {
+            plain_int(value).is_some()
+        }
+        b"EndOfLine" | b"EncodedByteAlign" | b"EndOfBlock" | b"BlackIs1" => {
+            matches!(value, Object::Boolean(_))
+        }
+        _ => false,
+    }
+}
+
+pub(super) fn positive_number(object: &Object) -> bool {
+    match object {
+        Object::Integer(value) => *value > 0,
+        Object::Real(value) => value.is_finite() && *value > 0.0,
+        _ => false,
+    }
+}
+
+pub(super) fn simple_encoding_name(name: &[u8]) -> bool {
+    matches!(
+        name,
+        b"WinAnsiEncoding" | b"MacRomanEncoding" | b"MacExpertEncoding" | b"StandardEncoding"
+    )
+}
+
+pub(super) fn valid_font_program_subtype(name: &[u8]) -> bool {
+    matches!(name, b"Type1C" | b"CIDFontType0C" | b"OpenType")
+}
+
+pub(super) fn standard_stream_filter(name: &[u8]) -> bool {
+    matches!(
+        name,
+        b"FlateDecode"
+            | b"LZWDecode"
+            | b"ASCII85Decode"
+            | b"ASCIIHexDecode"
+            | b"RunLengthDecode"
+            | b"CCITTFaxDecode"
+            | b"JBIG2Decode"
+            | b"DCTDecode"
+            | b"JPXDecode"
+    )
+}
+
+pub(super) fn predefined_cmap_name(name: &[u8]) -> bool {
+    matches!(
+        name,
+        b"Identity-H"
+            | b"Identity-V"
+            | b"GB-EUC-H"
+            | b"GB-EUC-V"
+            | b"GBpc-EUC-H"
+            | b"GBpc-EUC-V"
+            | b"GBK-EUC-H"
+            | b"GBK-EUC-V"
+            | b"GBKp-EUC-H"
+            | b"GBKp-EUC-V"
+            | b"GBK2K-H"
+            | b"GBK2K-V"
+            | b"UniGB-UCS2-H"
+            | b"UniGB-UCS2-V"
+            | b"UniGB-UTF16-H"
+            | b"UniGB-UTF16-V"
+            | b"B5pc-H"
+            | b"B5pc-V"
+            | b"HKscs-B5-H"
+            | b"HKscs-B5-V"
+            | b"ETen-B5-H"
+            | b"ETen-B5-V"
+            | b"ETenms-B5-H"
+            | b"ETenms-B5-V"
+            | b"CNS-EUC-H"
+            | b"CNS-EUC-V"
+            | b"UniCNS-UCS2-H"
+            | b"UniCNS-UCS2-V"
+            | b"UniCNS-UTF16-H"
+            | b"UniCNS-UTF16-V"
+            | b"83pv-RKSJ-H"
+            | b"90ms-RKSJ-H"
+            | b"90ms-RKSJ-V"
+            | b"90msp-RKSJ-H"
+            | b"90msp-RKSJ-V"
+            | b"90pv-RKSJ-H"
+            | b"Add-RKSJ-H"
+            | b"Add-RKSJ-V"
+            | b"EUC-H"
+            | b"EUC-V"
+            | b"Ext-RKSJ-H"
+            | b"Ext-RKSJ-V"
+            | b"H"
+            | b"V"
+            | b"UniJIS-UCS2-H"
+            | b"UniJIS-UCS2-V"
+            | b"UniJIS-UCS2-HW-H"
+            | b"UniJIS-UCS2-HW-V"
+            | b"UniJIS-UTF16-H"
+            | b"UniJIS-UTF16-V"
+            | b"KSC-EUC-H"
+            | b"KSC-EUC-V"
+            | b"KSCms-UHC-H"
+            | b"KSCms-UHC-V"
+            | b"KSCms-UHC-HW-H"
+            | b"KSCms-UHC-HW-V"
+            | b"KSCpc-EUC-H"
+            | b"UniKS-UCS2-H"
+            | b"UniKS-UCS2-V"
+            | b"UniKS-UTF16-H"
+            | b"UniKS-UTF16-V"
+    )
+}
+
+pub(super) fn valid_font_differences(object: &Object) -> bool {
+    let Object::Array(items) = object else {
+        return false;
+    };
+    if items.is_empty() {
+        return false;
+    }
+    let mut index = 0;
+    while index < items.len() {
+        let Object::Integer(code) = items[index] else {
+            return false;
+        };
+        if !(0..=255).contains(&code) {
+            return false;
+        }
+        index += 1;
+        let start = index;
+        while index < items.len() {
+            match &items[index] {
+                Object::Name(name) if !name.is_empty() => index += 1,
+                _ => break,
+            }
+        }
+        if index == start {
+            return false;
+        }
+    }
+    true
+}
+
+pub(super) fn valid_font_widths(first: &Object, last: &Object, widths: &Object) -> bool {
+    let (Some(first), Some(last)) = (plain_int(first), plain_int(last)) else {
+        return false;
+    };
+    if !(0..=255).contains(&first) || !(0..=255).contains(&last) || last < first {
+        return false;
+    }
+    let Object::Array(items) = widths else {
+        return false;
+    };
+    items.len() == (last - first + 1) as usize && items.iter().all(plain_number)
+}
+
+pub(super) fn valid_font_widths_dict(dict: &Dictionary, required: bool) -> bool {
+    let present = [b"FirstChar".as_slice(), b"LastChar", b"Widths"]
+        .into_iter()
+        .filter(|key| dict.get(key).is_ok())
+        .count();
+    if !required && present == 0 {
+        return true;
+    }
+    if present != 3 {
+        return false;
+    }
+    let (Ok(first), Ok(last), Ok(widths)) = (
+        dict.get(b"FirstChar"),
+        dict.get(b"LastChar"),
+        dict.get(b"Widths"),
+    ) else {
+        return false;
+    };
+    valid_font_widths(first, last, widths)
+}
+
+pub(super) fn valid_cid_w_array(object: &Object) -> bool {
+    let Object::Array(items) = object else {
+        return false;
+    };
+    if items.is_empty() {
+        return false;
+    }
+    let mut index = 0;
+    while index < items.len() {
+        let Some(first) = plain_int(&items[index]).filter(|cid| *cid >= 0) else {
+            return false;
+        };
+        index += 1;
+        let Some(entry) = items.get(index) else {
+            return false;
+        };
+        match entry {
+            Object::Array(widths) => {
+                if widths.is_empty() || !widths.iter().all(plain_number) {
+                    return false;
+                }
+                index += 1;
+            }
+            other => {
+                let Some(last) = plain_int(other).filter(|cid| *cid >= first) else {
+                    return false;
+                };
+                let _ = last;
+                index += 1;
+                let Some(width) = items.get(index) else {
+                    return false;
+                };
+                if !plain_number(width) {
+                    return false;
+                }
+                index += 1;
+            }
+        }
+    }
+    true
+}
+
+pub(super) fn valid_cid_w2_array(object: &Object) -> bool {
+    let Object::Array(items) = object else {
+        return false;
+    };
+    if items.is_empty() {
+        return false;
+    }
+    let mut index = 0;
+    while index < items.len() {
+        let Some(first) = plain_int(&items[index]).filter(|cid| *cid >= 0) else {
+            return false;
+        };
+        index += 1;
+        let Some(entry) = items.get(index) else {
+            return false;
+        };
+        match entry {
+            Object::Array(entries) => {
+                if entries.is_empty() || entries.len() % 3 != 0 || !entries.iter().all(plain_number)
+                {
+                    return false;
+                }
+                index += 1;
+            }
+            other => {
+                let Some(last) = plain_int(other).filter(|cid| *cid >= first) else {
+                    return false;
+                };
+                let _ = last;
+                index += 1;
+                for _ in 0..3 {
+                    let Some(number) = items.get(index) else {
+                        return false;
+                    };
+                    if !plain_number(number) {
+                        return false;
+                    }
+                    index += 1;
+                }
+            }
+        }
+    }
+    true
+}
+
+pub(super) fn valid_cid_system_info(dict: &Dictionary) -> bool {
+    matches!(dict.get(b"Registry"), Ok(Object::String(_, _)))
+        && matches!(dict.get(b"Ordering"), Ok(Object::String(_, _)))
+        && dict.get(b"Supplement").ok().and_then(plain_int).is_some()
+}
+
+pub(super) fn clean_group_dict(dict: &Dictionary) -> Res<Dictionary> {
+    need!(
+        UnsupportedStructure,
+        nm(dict, b"S") == Some(b"Transparency".as_slice()),
+        "Group S is not Transparency"
+    );
+    let mut fresh = Dictionary::new();
+    if let Ok(kind) = dict.get(b"Type") {
+        need!(
+            UnsupportedStructure,
+            kind.as_name().ok() == Some(b"Group".as_slice()),
+            "Group Type is not Group"
+        );
+        fresh.set("Type", Object::Name(b"Group".to_vec()));
+    }
+    fresh.set("S", Object::Name(b"Transparency".to_vec()));
+    if let Ok(value) = dict.get(b"CS") {
+        let name = value
+            .as_name()
+            .map_err(|_| refusal(C::UnsupportedStructure, "Group CS is not a name"))?;
+        need!(
+            UnsupportedStructure,
+            matches!(name, b"DeviceGray" | b"DeviceRGB" | b"DeviceCMYK"),
+            "Group CS is not a device colour space"
+        );
+        fresh.set("CS", Object::Name(name.to_vec()));
+    }
+    for key in [b"I".as_slice(), b"K"] {
+        if let Ok(value) = dict.get(key) {
+            let flag = value
+                .as_bool()
+                .map_err(|_| refusal(C::UnsupportedStructure, "Group flag is not boolean"))?;
+            fresh.set(key.to_vec(), Object::Boolean(flag));
+        }
+    }
+    Ok(fresh)
 }
 
 mod build;
@@ -746,9 +1124,6 @@ impl BuiltResources {
 struct Cleaner<'s, 'o> {
     src: &'s Document,
     out: &'o mut Document,
-    plain_cache: BTreeMap<ObjectId, ObjectId>,
-    plain_active: BTreeSet<ObjectId>,
-    plain_depth: usize,
     font_cache: BTreeMap<ObjectId, ObjectId>,
     active_fonts: BTreeSet<ObjectId>,
     active_content: BTreeSet<ObjectId>,
@@ -760,20 +1135,11 @@ impl<'s, 'o> Cleaner<'s, 'o> {
         Self {
             src,
             out,
-            plain_cache: BTreeMap::new(),
-            plain_active: BTreeSet::new(),
-            plain_depth: 0,
             font_cache: BTreeMap::new(),
             active_fonts: BTreeSet::new(),
             active_content: BTreeSet::new(),
             content_depth: 0,
         }
-    }
-
-    fn out_id(&mut self) -> Res<ObjectId> {
-        self.out
-            .try_new_object_id()
-            .map_err(|_| refusal(C::OutputUnreadable, "could not make an output object id"))
     }
 
     fn out_add(&mut self, object: impl Into<Object>) -> Res<ObjectId> {
@@ -840,81 +1206,6 @@ impl<'s, 'o> Cleaner<'s, 'o> {
         if let Some(id) = id {
             self.active_content.remove(&id);
         }
-    }
-
-    fn plain_ref(&mut self, id: ObjectId) -> Res<ObjectId> {
-        if let Some(&new_id) = self.plain_cache.get(&id) {
-            return Ok(new_id);
-        }
-        need!(
-            TooDeepOrCyclic,
-            self.plain_active.insert(id),
-            "object references form a loop"
-        );
-        if self.plain_depth >= MAX_DEPTH {
-            self.plain_active.remove(&id);
-            return fail(C::TooDeepOrCyclic, "object references are too deep");
-        }
-        self.plain_depth += 1;
-        let result = (|| {
-            let source = self
-                .src
-                .get_object(id)
-                .cloned()
-                .map_err(|_| refusal(C::MissingResource, "missing source object"))?;
-            let new_id = self.out_id()?;
-            let imported = self.plain(&source)?;
-            self.out.objects.insert(new_id, imported);
-            self.plain_cache.insert(id, new_id);
-            Ok(new_id)
-        })();
-        self.plain_depth -= 1;
-        self.plain_active.remove(&id);
-        result
-    }
-
-    fn plain(&mut self, object: &Object) -> Res<Object> {
-        match object {
-            Object::Reference(id) => Ok(Object::Reference(self.plain_ref(*id)?)),
-            Object::Array(items) => Ok(Object::Array(
-                items
-                    .iter()
-                    .map(|item| self.plain(item))
-                    .collect::<Res<Vec<_>>>()?,
-            )),
-            Object::Dictionary(dict) => Ok(Object::Dictionary(self.plain_dict(dict)?)),
-            Object::Stream(stream) => {
-                let dict = self.plain_dict(&stream.dict)?;
-                Ok(Object::Stream(Stream::new(dict, stream.content.clone())))
-            }
-            other => Ok(other.clone()),
-        }
-    }
-
-    fn plain_dict(&mut self, dict: &Dictionary) -> Res<Dictionary> {
-        dict.iter()
-            .map(|(key, value)| Ok((key.clone(), self.plain(value)?)))
-            .collect()
-    }
-
-    fn plain_to_id(&mut self, object: &Object) -> Res<ObjectId> {
-        match object {
-            Object::Reference(id) => self.plain_ref(*id),
-            other => {
-                let imported = self.plain(other)?;
-                self.out_add(imported)
-            }
-        }
-    }
-
-    fn copy_keys(&mut self, dst: &mut Dictionary, src: &Dictionary, keys: &[&str]) -> Res<()> {
-        for key in keys {
-            if let Ok(value) = src.get(key.as_bytes()) {
-                let value = self.plain(value)?;
-                dst.set(*key, value);
-            }
-        }
-        Ok(())
     }
 
     fn deref_id(&self, object: &Object) -> Res<(Option<ObjectId>, Object)> {
@@ -1050,23 +1341,17 @@ fn build_joined(
     let total = pages.len();
     let mut page_dicts: Vec<Option<Dictionary>> = Vec::with_capacity(total);
     page_dicts.resize_with(total, || None);
-    let mut caches: Vec<(BTreeMap<ObjectId, ObjectId>, BTreeMap<ObjectId, ObjectId>)> =
-        vec![(BTreeMap::new(), BTreeMap::new()); docs.len()];
+    let mut caches: Vec<BTreeMap<ObjectId, ObjectId>> = vec![BTreeMap::new(); docs.len()];
     for (position, page) in pages.iter().enumerate() {
         let doc = docs
             .get(page.source)
             .ok_or_else(|| refusal(C::PageOutOfRange, "source index is outside the join"))?;
         let mut cleaner = Cleaner::new(doc, &mut out);
-        let (plain_cache, font_cache) = std::mem::take(&mut caches[page.source]);
-        cleaner.plain_cache = plain_cache;
-        cleaner.font_cache = font_cache;
+        cleaner.font_cache = std::mem::take(&mut caches[page.source]);
         let result = cleaner.import_page(ids[position], pages_id, page.turn);
-        let caches_after = (
-            std::mem::take(&mut cleaner.plain_cache),
-            std::mem::take(&mut cleaner.font_cache),
-        );
+        let cache_after = std::mem::take(&mut cleaner.font_cache);
         drop(cleaner);
-        caches[page.source] = caches_after;
+        caches[page.source] = cache_after;
         page_dicts[position] = Some(result?);
         if progress(position + 1, total) == JobControl::Stop {
             return fail(C::Cancelled, "the page job was stopped between pages");

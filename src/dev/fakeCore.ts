@@ -845,11 +845,13 @@ export function installFakeCore(scenario: Scenario = {}): FakeCore {
     const guess = record.currency === null && record.source !== 'typed' && reading?.currencyIsGuess
       ? reading.currency
       : null;
+    // As the core: in the sure currency's places, or hundredths; the record is not touched.
+    const shown = rescaleTotal(record.totalMinor, record.places, record.currency ? placesOf(record.currency) : 2);
     return {
-      totalMinor: record.totalMinor,
+      totalMinor: shown.totalMinor,
       currency: record.currency ?? guess,
       moneyDirection: record.direction,
-      amountNeedsCheck: record.amountNeedsCheck,
+      amountNeedsCheck: record.amountNeedsCheck || shown.changed,
       currencyIsGuess: guess !== null,
     };
   };
