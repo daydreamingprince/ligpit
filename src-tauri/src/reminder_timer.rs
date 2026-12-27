@@ -9,7 +9,7 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::{self, JoinHandle};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 /// The timer never sleeps more than an hour without checking the clock again,
 /// so a computer sleep or a changed clock is noticed soon after waking.
@@ -154,11 +154,51 @@ pub trait TimerClock: Send + Sync {
     }
 }
 
+/// The longest single sleep before the wall clock is looked at again. A wait
+/// does not count the time the computer is asleep, so one long wait would run
+/// on after waking.
+const WALL_CHECK_SLICE: Duration = Duration::from_secs(30);
+
+/// Waits for a wake-up, or until `timeout` has passed on the wall clock.
+fn wait_by_wall_clock(
+    signal: &TimerSignal,
+    observed: u64,
+    timeout: Duration,
+    slice: Duration,
+    wall: impl Fn() -> SystemTime,
+) -> u64 {
+    let started = wall();
+    loop {
+        // A clock turned back also ends the wait, so the moment is worked out
+        // again from the new time.
+        let Ok(passed) = wall().duration_since(started) else {
+            return signal.generation();
+        };
+        let left = timeout.saturating_sub(passed);
+        if left.is_zero() {
+            return signal.generation();
+        }
+        let generation = signal.wait(observed, Some(left.min(slice)));
+        if signal.is_stopped() || generation != observed {
+            return generation;
+        }
+    }
+}
+
 pub struct SystemTimerClock;
 
 impl TimerClock for SystemTimerClock {
     fn now(&self) -> DateTime<FixedOffset> {
         Local::now().fixed_offset()
+    }
+
+    fn wait(&self, signal: &TimerSignal, observed: u64, timeout: Option<Duration>) -> u64 {
+        match timeout {
+            Some(timeout) => {
+                wait_by_wall_clock(signal, observed, timeout, WALL_CHECK_SLICE, SystemTime::now)
+            }
+            None => signal.wait(observed, None),
+        }
     }
 }
 
@@ -453,5 +493,36 @@ pub mod testing {
             }
             generation
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::mpsc;
+
+    #[test]
+    fn a_wait_ends_soon_after_a_sleep_carried_the_wall_clock_past_it() {
+        let (sender, receiver) = mpsc::channel();
+        let signal = Arc::new(TimerSignal::new());
+        let thread_signal = Arc::clone(&signal);
+        thread::spawn(move || {
+            let start = SystemTime::now();
+            let reads = AtomicUsize::new(0);
+            // The computer slept for two hours during the first slice.
+            let wall = || {
+                if reads.fetch_add(1, Ordering::SeqCst) < 2 {
+                    start
+                } else {
+                    start + Duration::from_secs(7200)
+                }
+            };
+            let hour = Duration::from_secs(3600);
+            wait_by_wall_clock(&thread_signal, 0, hour, Duration::from_millis(50), wall);
+            let _ = sender.send(());
+        });
+        let ended = receiver.recv_timeout(Duration::from_secs(90));
+        signal.stop();
+        assert!(ended.is_ok(), "the hour was still being slept out");
     }
 }
