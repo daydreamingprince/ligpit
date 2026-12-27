@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { Book, BookPaper } from './core';
-import { compare, csvRows, groups, monthBook } from './ledger';
+import { compare, csvRows, groups, monthBook, monthsUsed } from './ledger';
 import { monthSheet, yearSheet, type SheetRow } from './sheet';
 
 let next = 1;
@@ -33,6 +33,22 @@ describe('adding up', () => {
     expect(totals(b)).toEqual([['PHP', 1000n]]);
     expect(monthBook(b, '2026-12', 'out').waiting).toHaveLength(4);
     expect(text(monthSheet(b, '2026-12', 'out', 'list', false))).toContain('4 papers are not counted');
+  });
+
+  it('keeps a paper with no direction on both sides, counted in neither', () => {
+    const b = book([paper(), paper({ moneyDirection: null, store: 'Which Way' }), paper({ moneyDirection: null, date: '2026-11-02', totalMinor: null })]);
+    for (const way of ['out', 'in'] as const) {
+      const of = monthBook(b, '2026-12', way);
+      expect(of.waiting.map((p) => p.store)).toEqual(['Which Way']);
+      expect(of.totals.map((t) => t.minor)).toEqual(way === 'out' ? [1000n] : []);
+      const said = text(monthSheet(b, '2026-12', way, 'list', false));
+      expect(said).toContain('1 paper is not counted');
+      expect(said).toContain('Out or in not known');
+      expect(csvRows(of).at(-1)!.slice(-2)).toEqual(['no', 'money out or in not known']);
+    }
+    expect(text(yearSheet(b, '2026', 'in', false))).toContain('2 papers are not counted');
+    // Its month can be reached from an empty one.
+    expect(monthsUsed(b, 'in')).toEqual(['2026-11', '2026-12']);
   });
 
   it('counts a possible double each time until the person answers, then once', () => {

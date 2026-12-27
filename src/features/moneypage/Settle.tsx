@@ -8,6 +8,7 @@ import { amountOf, dayOf, Picture } from './Paper';
 import { WHY } from './sheet';
 
 const ASK = {
+  noDirection: 'Ligpit can’t tell if this money was paid or received. Which is it?',
   noAmount: 'Ligpit found no amount. Type the total you see on it.',
   noCurrency: 'It names no currency. Which one is it?',
   unsure: 'The amount was hard to read. Check it against the paper.',
@@ -41,16 +42,17 @@ export function Settle({ paper, at, of, used, covered, onAnswer, onSkip, onLook,
   const form = useRef<HTMLFormElement>(null);
   const codes = [...new Set([...used, ...COMMON])].slice(0, 5);
   const fixed = reason === 'noDate';
+  const wayOnly = reason === 'noDirection';
 
   useEffect(() => {
     // The first thing still missing gets the keyboard.
-    const want = reason === 'noCurrency' ? '.mp-code' : reason === 'noDate' ? '.mp-open' : 'input[name="amount"]';
+    const want = reason === 'noCurrency' ? '.mp-code' : reason === 'noDate' ? '.mp-open' : reason === 'noDirection' ? '.mp-way' : 'input[name="amount"]';
     form.current?.querySelector<HTMLElement>(want)?.focus({ preventScroll: true });
   }, [reason, covered]);
 
   const save = async (event: FormEvent) => {
     event.preventDefault();
-    if (busy) return;
+    if (busy || wayOnly) return;
     const currency = code.trim().toUpperCase();
     if (!currency) return setWrong('Choose the currency.');
     const places = placesOf(currency);
@@ -81,7 +83,7 @@ export function Settle({ paper, at, of, used, covered, onAnswer, onSkip, onLook,
       <p>{dayOf(paper)} · {paper.drawer ?? 'No drawer'}{paper.totalMinor !== null && ` · reads ${amountOf(paper, covered)}`}</p>
       <p className="mp-ask">{ASK[reason]}</p>
       <form ref={form} onSubmit={(e) => void save(e)} noValidate>
-        {!fixed && !covered && (
+        {!fixed && !wayOnly && !covered && (
           <>
             <label className="mp-amount">
               Amount
@@ -100,10 +102,15 @@ export function Settle({ paper, at, of, used, covered, onAnswer, onSkip, onLook,
             </div>
           </>
         )}
-        {!fixed && covered && <p className="mp-ask">Amounts are covered. Press H to answer.</p>}
+        {!fixed && !wayOnly && covered && <p className="mp-ask">Amounts are covered. Press H to answer.</p>}
         {wrong && <p className="mp-wrong" role="alert">{wrong}</p>}
         <div className="ask-row">
-          {fixed ? (
+          {wayOnly ? (
+            <>
+              <button type="button" className="secondary mp-way" onClick={() => void onAnswer({ moneyDirection: 'out' })}>I paid this</button>
+              <button type="button" className="secondary" onClick={() => void onAnswer({ moneyDirection: 'in' })}>I was paid</button>
+            </>
+          ) : fixed ? (
             <button type="button" className="secondary mp-open" onClick={() => onLook(paper.id)}>Open the paper</button>
           ) : (
             <button type="submit" className="secondary mp-save" disabled={busy || covered}>{reason === 'unsure' ? 'That’s right' : 'Save'}</button>

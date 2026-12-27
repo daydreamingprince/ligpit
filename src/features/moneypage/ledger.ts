@@ -5,9 +5,10 @@ import type { Book, BookPaper } from './core';
 
 export type Way = 'out' | 'in';
 /** Why a paper is in no total. */
-export type Why = 'noAmount' | 'noCurrency' | 'unsure' | 'noDate';
+export type Why = 'noDirection' | 'noAmount' | 'noCurrency' | 'unsure' | 'noDate';
 
 export function why(p: BookPaper): Why | null {
+  if (!p.moneyDirection) return 'noDirection';
   if (p.totalMinor === null) return 'noAmount';
   if (!p.currency) return 'noCurrency';
   if (p.amountNeedsCheck) return 'unsure';
@@ -49,6 +50,9 @@ function merged(book: Book) {
   return into;
 }
 
+/** A paper with no direction shows on both sides, waiting, so it cannot go missing. */
+export const onSide = (p: BookPaper, way: Way) => p.moneyDirection === way || !p.moneyDirection;
+
 const byDate = (a: BookPaper, b: BookPaper) => (a.date ?? '').localeCompare(b.date ?? '') || a.id - b.id;
 
 export function totalsOf(lines: BookPaper[], doubtful: ReadonlySet<number> = new Set()): Total[] {
@@ -69,7 +73,7 @@ export const openDoubtful = (book: Book) => new Set(book.doubles.filter((d) => !
 
 export function monthBook(book: Book, month: string, way: Way): MonthBook {
   const into = merged(book);
-  const mine = book.papers.filter((p) => p.moneyDirection === way && (!p.date || p.date.startsWith(month)));
+  const mine = book.papers.filter((p) => onSide(p, way) && (!p.date || p.date.startsWith(month)));
   const here = mine.filter((p) => !into.has(p.id)).sort(byDate);
   const lines = here.filter((p) => !why(p));
   const folded = new Map<number, BookPaper[]>();
@@ -143,9 +147,9 @@ export function compare(book: Book, month: string, way: Way): { changes: Change[
 
 /** The months with a paper in this direction, oldest first. */
 export const monthsUsed = (book: Book, way: Way) =>
-  [...new Set(book.papers.flatMap((p) => (p.moneyDirection === way && p.date ? [p.date.slice(0, 7)] : [])))].sort();
+  [...new Set(book.papers.flatMap((p) => (onSide(p, way) && p.date ? [p.date.slice(0, 7)] : [])))].sort();
 
-const REASONS: Record<Why, string> = { noAmount: 'no amount', noCurrency: 'no currency', unsure: 'amount not checked', noDate: 'no date' };
+const REASONS: Record<Why, string> = { noDirection: 'money out or in not known', noAmount: 'no amount', noCurrency: 'no currency', unsure: 'amount not checked', noDate: 'no date' };
 
 /** Every paper behind the receipt, the uncounted ones too. The core writes the file and stops names running as formulas. */
 export function csvRows(of: MonthBook): string[][] {

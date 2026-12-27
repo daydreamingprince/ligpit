@@ -49,8 +49,12 @@ export function MoneyBook({ onLook, onBack, onAnnounce, covered: under, revision
         (found) => {
           setBook(found);
           setProblem(null);
+          return found;
         },
-        () => setProblem(PROBLEM),
+        () => {
+          setProblem(PROBLEM);
+          return null;
+        },
       ),
     [core],
   );
@@ -139,8 +143,9 @@ export function MoneyBook({ onLook, onBack, onAnnounce, covered: under, revision
     try {
       await core.set(settling.id, changes);
       undos.current.push(() => core.undo(settling.id));
-      await load();
-      tell(changes.moneyDirection ? `${shopOf(settling)} is left out as not a payment.` : `${shopOf(settling)} is counted.`, true);
+      const after = (await load())?.papers.find((p) => p.id === settling.id);
+      const said = changes.moneyDirection === 'notPayment' ? 'is left out as not a payment.' : after && why(after) ? 'is saved. It is not counted yet.' : 'is counted.';
+      tell(`${shopOf(settling)} ${said}`, true);
       next();
       return true;
     } catch {

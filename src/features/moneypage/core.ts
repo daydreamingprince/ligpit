@@ -21,10 +21,12 @@
  *   the page leaves only the receipt on the paper. `window.print()` alone does nothing on macOS.
  */
 import { invoke } from '@tauri-apps/api/core';
-import { moneyDecideDouble, moneySet, moneyUndo, type MoneyPaper, type MoneySetChanges, type PossibleDouble, type Shelf } from '../../lib/ipc';
+import { moneyDecideDouble, moneySet, moneyUndo, type MoneyDirection, type MoneyPaper, type MoneySetChanges, type PossibleDouble, type Shelf } from '../../lib/ipc';
 import type { SheetRow } from './sheet';
 
-export interface BookPaper extends Omit<MoneyPaper, 'totalMinor'> {
+export interface BookPaper extends Omit<MoneyPaper, 'totalMinor' | 'moneyDirection'> {
+  /** Null when the saved record does not say whether it was paid or received. */
+  moneyDirection: MoneyDirection | null;
   /** Whole smallest units as text, or null when the paper has no amount. */
   totalMinor: string | null;
   drawer: Shelf | null;

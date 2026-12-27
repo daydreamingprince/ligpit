@@ -2,7 +2,7 @@
 // so what is saved is what was read.
 import { currencyName, formatMoney, formatNumber } from '../money/money';
 import type { Book, BookPaper } from './core';
-import { addMonths, compare, groups, monthBook, monthName, monthWord, MONTHS, monthsUsed, openDoubtful, shopOf, totalsOf, why, type By, type Why, type Way } from './ledger';
+import { addMonths, compare, groups, monthBook, monthName, monthWord, MONTHS, monthsUsed, onSide, openDoubtful, shopOf, totalsOf, why, type By, type Why, type Way } from './ledger';
 
 export const COVERED = '•••';
 
@@ -19,6 +19,7 @@ export type SheetRow =
 const HEADLINE = 6;
 
 export const WHY: Record<Why, string> = {
+  noDirection: 'Out or in not known',
   noAmount: 'No amount',
   noCurrency: 'No currency',
   unsure: 'Amount hard to read',
@@ -171,7 +172,7 @@ export function yearSheet(book: Book, year: string, way: Way, covered: boolean):
     if ([...sums.values()].some((s) => s.doubtful)) rows.push({ kind: 'note', text: '* A payment may be in this twice.' });
     if (sums.size > 1) rows.push({ kind: 'note', text: 'Currencies are never added together.' });
   }
-  const undated = book.papers.filter((p) => !p.date && p.moneyDirection === way).length;
+  const undated = book.papers.filter((p) => !p.date && onSide(p, way)).length;
   if (waiting) rows.push({ kind: 'note', text: `${notCounted(waiting)}. Open a month to settle them.` });
   if (undated) rows.push({ kind: 'note', text: `${plural(undated, 'paper has', 'papers have')} no date, so no month.` });
   rows.push({ kind: 'rule' }, { kind: 'total', label: 'Ligpit', amount: '0.00' });
