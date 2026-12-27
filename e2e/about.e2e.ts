@@ -48,8 +48,8 @@ test('About and What’s new show their words, links, focus loops and return foc
   await expect(news).toContainText('You have version 0.2.1');
   const back = news.getByRole('button', { name: /About/ });
   await expect(back).toBeFocused();
-  const newest = news.getByRole('button', { name: /Version 0\.3\.0/ });
-  const older = news.getByRole('button', { name: /Version 0\.2\.1/ });
+  const newest = news.getByRole('button', { name: /Version 9\.3\.0/ });
+  const older = news.getByRole('button', { name: /Version 9\.2\.0/ });
   await expect(newest).toHaveAttribute('aria-expanded', 'true');
   await expect(older).toHaveAttribute('aria-expanded', 'false');
   await older.click();
