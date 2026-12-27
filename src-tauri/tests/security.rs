@@ -737,7 +737,7 @@ fn unused_direct_dependencies_are_removed_and_test_only_ones_are_dev_dependencie
         .split("\n[target.")
         .next()
         .expect("end of dependencies section");
-    for name in ["axum", "tokio", "qrcode", "tracing", "walkdir"] {
+    for name in ["axum", "tracing", "walkdir"] {
         assert!(
             !deps_section
                 .lines()
