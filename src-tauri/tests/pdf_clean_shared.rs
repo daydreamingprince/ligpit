@@ -116,7 +116,8 @@ fn a_shared_picture_shown_whole_on_the_kept_page_is_allowed() {
 
 #[test]
 fn pages_that_are_exact_copies_can_be_removed() {
-    let same: &[&str] = &["BT /F1 12 Tf 48 700 Td (SAMEWORDS) Tj ET q 612 0 0 900 0 -50 cm /Im0 Do Q"];
+    let same: &[&str] =
+        &["BT /F1 12 Tf 48 700 Td (SAMEWORDS) Tj ET q 612 0 0 900 0 -50 cm /Im0 Do Q"];
     clean_pdf(&two_pages([(same, FULL), (same, FULL)]), &[0]).expect("exact copy cleans");
 }
 
@@ -129,11 +130,9 @@ fn a_shared_see_through_picture_shown_whole_is_allowed() {
     let mask = doc.add_object(marker_image("SEE-THROUGH-MASK", 20, 20));
     for object in doc.objects.values_mut() {
         if let Object::Stream(stream) = object {
-            let image = stream.dict.get(b"Subtype").and_then(Object::as_name).ok();
-            if image == Some(b"Image".as_slice()) && !stream.dict.has(b"SMask") {
-                if stream.content.len() > 0 {
-                    stream.dict.set("SMask", mask);
-                }
+            let kind = stream.dict.get(b"Subtype").and_then(Object::as_name).ok();
+            if kind == Some(b"Image".as_slice()) {
+                stream.dict.set("SMask", mask);
             }
         }
     }

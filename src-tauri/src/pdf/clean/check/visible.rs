@@ -45,7 +45,12 @@ fn bounds(points: [(f64, f64); 4]) -> Rect {
 }
 
 fn meet(a: Rect, b: Rect) -> Rect {
-    [a[0].max(b[0]), a[1].max(b[1]), a[2].min(b[2]), a[3].min(b[3])]
+    [
+        a[0].max(b[0]),
+        a[1].max(b[1]),
+        a[2].min(b[2]),
+        a[3].min(b[3]),
+    ]
 }
 
 fn empty(r: Rect) -> bool {
@@ -107,7 +112,7 @@ fn narrow(clip: Option<Rect>, m: Matrix, local: Rect) -> Option<Rect> {
 fn number(doc: &Document, object: &Object) -> Option<f64> {
     match b_obj(doc, object).ok()? {
         Object::Integer(v) => Some(*v as f64),
-        Object::Real(v) => Some(f64::from(*v)),
+        Object::Real(v) => Some(*v),
         _ => None,
     }
 }
@@ -125,7 +130,12 @@ fn numbers<const N: usize>(doc: &Document, items: &[Object]) -> Option<[f64; N]>
 
 fn rect(doc: &Document, object: &Object) -> Option<Rect> {
     let r: [f64; 4] = numbers(doc, b_obj(doc, object).ok()?.as_array().ok()?)?;
-    Some([r[0].min(r[2]), r[1].min(r[3]), r[0].max(r[2]), r[1].max(r[3])])
+    Some([
+        r[0].min(r[2]),
+        r[1].min(r[3]),
+        r[0].max(r[2]),
+        r[1].max(r[3]),
+    ])
 }
 
 fn matrix_of(doc: &Document, dict: &Dictionary) -> Matrix {
@@ -335,7 +345,14 @@ impl<'a> Walker<'a> {
             }
             let sx = (target[2] - target[0]) / (drawn[2] - drawn[0]);
             let sy = (target[3] - target[1]) / (drawn[3] - drawn[1]);
-            let ctm = [sx, 0.0, 0.0, sy, target[0] - drawn[0] * sx, target[1] - drawn[1] * sy];
+            let ctm = [
+                sx,
+                0.0,
+                0.0,
+                sy,
+                target[0] - drawn[0] * sx,
+                target[1] - drawn[1] * sy,
+            ];
             let state = State {
                 ctm,
                 clip: Some(area),
@@ -457,7 +474,8 @@ pub(super) fn check_shared_view(
         if !gone.text.is_empty() && kept.iter().any(|(k, _)| k.text == gone.text) {
             need!(
                 SharedHiddenContent,
-                kept.iter().any(|(k, _)| k.text == gone.text && k.covers(gone)),
+                kept.iter()
+                    .any(|(k, _)| k.text == gone.text && k.covers(gone)),
                 "a kept page holds the same text as a removed page but shows it differently"
             );
         }
