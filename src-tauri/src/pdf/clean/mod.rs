@@ -132,11 +132,87 @@ fn open_source(source: &[u8]) -> Res<Document> {
     }
 }
 
+/// One source PDF for a join. The bytes are never changed.
+#[derive(Debug, Clone, Copy)]
+pub struct PdfSource<'a> {
+    pub bytes: &'a [u8],
+    pub password: Option<&'a str>,
+}
+
+impl<'a> PdfSource<'a> {
+    pub fn new(bytes: &'a [u8]) -> Self {
+        Self {
+            bytes,
+            password: None,
+        }
+    }
+}
+
+/// One chosen page from a source PDF, zero-based, in the order pages appear.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct JoinPage {
+    pub source: usize,
+    pub index: usize,
+}
+
+impl JoinPage {
+    pub fn new(source: usize, index: usize) -> Self {
+        Self { source, index }
+    }
+}
+
 /// The fresh PDF bytes and what stayed with them.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CleanOutput {
     pub bytes: Vec<u8>,
     pub kept_shared_font: bool,
+}
+
+/// Joins chosen pages from several sources into one fresh PDF.
+pub fn clean_pdf_join(
+    sources: &[PdfSource<'_>],
+    pages: &[JoinPage],
+) -> Result<CleanOutput, CleanRefusal> {
+    if pages.is_empty() {
+        return Err(refusal(C::EmptySelection, "no pages were listed to keep"));
+    }
+    let mut docs = Vec::with_capacity(sources.len());
+    for source in sources {
+        docs.push(open_source(source.bytes)?);
+    }
+    let mut page_maps = Vec::with_capacity(docs.len());
+    for doc in &docs {
+        page_maps.push(doc.get_pages());
+    }
+    let mut ids = Vec::with_capacity(pages.len());
+    for page in pages {
+        let Some(source_pages) = page_maps.get(page.source) else {
+            return fail(
+                C::PageOutOfRange,
+                format!("source index {} is outside the join", page.source),
+            );
+        };
+        let number = page
+            .index
+            .checked_add(1)
+            .and_then(|value| u32::try_from(value).ok());
+        let Some(number) = number else {
+            return fail(C::PageOutOfRange, "page index is too large");
+        };
+        let Some(&id) = source_pages.get(&number) else {
+            return fail(
+                C::PageOutOfRange,
+                format!("page index {} is outside the source", page.index),
+            );
+        };
+        ids.push(id);
+    }
+    let output = build_joined(&docs, pages, &ids)?;
+    let findings = check::check_finished(sources, &output, pages)?;
+    Ok(CleanOutput {
+        bytes: output,
+        kept_shared_font: findings.kept_shared_font,
+    })
 }
 
 /// Removes every page not listed in `pages_to_keep` (zero-based, in the order
@@ -145,33 +221,11 @@ pub fn clean_pdf_detailed(
     source: &[u8],
     pages_to_keep: &[usize],
 ) -> Result<CleanOutput, CleanRefusal> {
-    if pages_to_keep.is_empty() {
-        return Err(refusal(C::EmptySelection, "no pages were listed to keep"));
-    }
-    let doc = open_source(source)?;
-    let pages = doc.get_pages();
-    let mut ids = Vec::with_capacity(pages_to_keep.len());
-    for &index in pages_to_keep {
-        let number = index.checked_add(1).and_then(|v| u32::try_from(v).ok());
-        let Some(number) = number else {
-            return fail(C::PageOutOfRange, "page index is too large");
-        };
-        let Some(&id) = pages.get(&number) else {
-            return fail(
-                C::PageOutOfRange,
-                format!("page index {index} is outside the source"),
-            );
-        };
-        ids.push(id);
-    }
-    let mut cleaner = Cleaner::new(&doc);
-    let output = cleaner.build(&ids)?;
-    drop(cleaner);
-    let findings = check::check_finished(source, &output, pages_to_keep)?;
-    Ok(CleanOutput {
-        bytes: output,
-        kept_shared_font: findings.kept_shared_font,
-    })
+    let pages: Vec<JoinPage> = pages_to_keep
+        .iter()
+        .map(|&index| JoinPage::new(0, index))
+        .collect();
+    clean_pdf_join(&[PdfSource::new(source)], &pages)
 }
 
 /// Removes every page not listed in `pages_to_keep` and returns only the bytes.
@@ -236,9 +290,9 @@ impl BuiltResources {
     }
 }
 
-struct Cleaner<'a> {
-    src: &'a Document,
-    out: Document,
+struct Cleaner<'s, 'o> {
+    src: &'s Document,
+    out: &'o mut Document,
     plain_cache: BTreeMap<ObjectId, ObjectId>,
     plain_active: BTreeSet<ObjectId>,
     plain_depth: usize,
@@ -248,11 +302,11 @@ struct Cleaner<'a> {
     content_depth: usize,
 }
 
-impl<'a> Cleaner<'a> {
-    fn new(src: &'a Document) -> Self {
+impl<'s, 'o> Cleaner<'s, 'o> {
+    fn new(src: &'s Document, out: &'o mut Document) -> Self {
         Self {
             src,
-            out: Document::with_version("1.7"),
+            out,
             plain_cache: BTreeMap::new(),
             plain_active: BTreeSet::new(),
             plain_depth: 0,
@@ -458,28 +512,6 @@ impl<'a> Cleaner<'a> {
         Ok(())
     }
 
-    fn build(&mut self, page_ids: &[ObjectId]) -> Res<Vec<u8>> {
-        self.refuse_xfa()?;
-        let pages_id = self.out_id()?;
-        let mut kids = Vec::with_capacity(page_ids.len());
-        for &page_id in page_ids {
-            let page = self.import_page(page_id, pages_id)?;
-            kids.push(Object::Reference(self.out_add(Object::Dictionary(page))?));
-        }
-        let pages = dictionary! {
-        "Type" => "Pages", "Kids" => Object::Array(kids), "Count" => Object::Integer(page_ids.len() as i64),};
-        self.out.objects.insert(pages_id, Object::Dictionary(pages));
-        let catalog = self.out_add(dictionary! {
-        "Type" => "Catalog", "Pages" => Object::Reference(pages_id),})?;
-        self.out.trailer.set("Root", Object::Reference(catalog));
-        self.out.reference_table.cross_reference_type = XrefType::CrossReferenceTable;
-        let mut bytes = Vec::new();
-        self.out
-            .save_to(&mut bytes)
-            .map_err(|_| refusal(C::OutputUnreadable, "could not write the finished PDF"))?;
-        Ok(bytes)
-    }
-
     fn inherited(&self, page_id: ObjectId, key: &[u8]) -> Res<Option<Object>> {
         let mut current = Some(page_id);
         for _ in 0..MAX_DEPTH {
@@ -546,4 +578,56 @@ impl<'a> Cleaner<'a> {
         }
         joined
     }
+}
+
+fn build_joined(docs: &[Document], pages: &[JoinPage], ids: &[ObjectId]) -> Res<Vec<u8>> {
+    let mut out = Document::with_version("1.7");
+    let pages_id = out
+        .try_new_object_id()
+        .map_err(|_| refusal(C::OutputUnreadable, "could not make an output object id"))?;
+    for doc in docs {
+        let cleaner = Cleaner::new(doc, &mut out);
+        cleaner.refuse_xfa()?;
+    }
+    let mut page_dicts: Vec<Option<Dictionary>> = Vec::with_capacity(pages.len());
+    page_dicts.resize_with(pages.len(), || None);
+    for (source_index, doc) in docs.iter().enumerate() {
+        if !pages.iter().any(|page| page.source == source_index) {
+            continue;
+        }
+        let mut cleaner = Cleaner::new(doc, &mut out);
+        for (position, page) in pages.iter().enumerate() {
+            if page.source != source_index {
+                continue;
+            }
+            page_dicts[position] = Some(cleaner.import_page(ids[position], pages_id)?);
+        }
+    }
+    let mut kids = Vec::with_capacity(pages.len());
+    for page_dict in page_dicts {
+        let page =
+            page_dict.ok_or_else(|| refusal(C::Verification, "a chosen page was not built"))?;
+        let id = out
+            .try_add_object(Object::Dictionary(page))
+            .map_err(|_| refusal(C::OutputUnreadable, "could not store an output object"))?;
+        kids.push(Object::Reference(id));
+    }
+    let pages_dict = dictionary! {
+        "Type" => "Pages",
+        "Kids" => Object::Array(kids),
+        "Count" => Object::Integer(pages.len() as i64),
+    };
+    out.objects.insert(pages_id, Object::Dictionary(pages_dict));
+    let catalog = out
+        .try_add_object(dictionary! {
+            "Type" => "Catalog",
+            "Pages" => Object::Reference(pages_id),
+        })
+        .map_err(|_| refusal(C::OutputUnreadable, "could not store an output object"))?;
+    out.trailer.set("Root", Object::Reference(catalog));
+    out.reference_table.cross_reference_type = XrefType::CrossReferenceTable;
+    let mut bytes = Vec::new();
+    out.save_to(&mut bytes)
+        .map_err(|_| refusal(C::OutputUnreadable, "could not write the finished PDF"))?;
+    Ok(bytes)
 }

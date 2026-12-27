@@ -3,7 +3,7 @@
 use super::*;
 use lopdf::{dictionary, Dictionary, Object};
 
-impl Cleaner<'_> {
+impl Cleaner<'_, '_> {
     pub(super) fn import_page(
         &mut self,
         page_id: ObjectId,

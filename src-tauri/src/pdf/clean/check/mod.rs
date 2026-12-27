@@ -1,6 +1,6 @@
 //! Part B: independent checking of the finished bytes.
 
-use super::{fail, refusal, Res, C, MAX_DECOMP, MAX_DEPTH};
+use super::{fail, refusal, JoinPage, PdfSource, Res, C, MAX_DECOMP, MAX_DEPTH};
 use lopdf::content::{Content, Operation};
 use lopdf::xref::XrefType;
 use lopdf::{Dictionary, Document, LoadOptions, Object, ObjectId, Stream};
@@ -11,7 +11,7 @@ mod scan;
 mod visible;
 
 use output::BOutputChecker;
-use scan::{b_scan_source_page, BSourcePage};
+use scan::b_scan_source_page;
 
 pub(super) const B_CATS: [&[u8]; 7] = [
     b"Font",
@@ -323,25 +323,38 @@ pub(super) struct BCheckFindings {
     pub(super) kept_shared_font: bool,
 }
 
-pub(super) fn check_finished(source: &[u8], output: &[u8], keep: &[usize]) -> Res<BCheckFindings> {
+pub(super) fn check_finished(
+    sources: &[PdfSource<'_>],
+    output: &[u8],
+    choices: &[JoinPage],
+) -> Res<BCheckFindings> {
     let opts = || LoadOptions {
         strict: true,
         ..LoadOptions::default()
     };
-    let source_doc = Document::load_mem_with_options(source, opts()).map_err(|_| {
-        refusal(
-            C::DamagedSource,
-            "source no longer loads strictly during checking",
-        )
-    })?;
     let encrypted = |doc: &Document| {
         doc.is_encrypted() || doc.was_encrypted() || doc.trailer.get(b"Encrypt").is_ok()
     };
-    if encrypted(&source_doc) {
-        return fail(C::EncryptedSource, "the source is encrypted");
-    }
-    if source_doc.xref_recovery.is_some() {
-        return fail(C::DamagedSource, "the source needed cross-reference repair");
+    let mut loaded = Vec::with_capacity(sources.len());
+    for source in sources {
+        let source_doc = Document::load_mem_with_options(source.bytes, opts()).map_err(|_| {
+            refusal(
+                C::DamagedSource,
+                "source no longer loads strictly during checking",
+            )
+        })?;
+        if encrypted(&source_doc) {
+            return fail(C::EncryptedSource, "the source is encrypted");
+        }
+        if source_doc.xref_recovery.is_some() {
+            return fail(C::DamagedSource, "the source needed cross-reference repair");
+        }
+        let ids: Vec<ObjectId> = source_doc.get_pages().values().copied().collect();
+        let mut infos = Vec::with_capacity(ids.len());
+        for &id in &ids {
+            infos.push(b_scan_source_page(&source_doc, id)?);
+        }
+        loaded.push((source_doc, ids, infos));
     }
     let out = Document::load_mem_with_options(output, opts())
         .map_err(|_| refusal(C::OutputUnreadable, "finished PDF does not load strictly"))?;
@@ -358,67 +371,77 @@ pub(super) fn check_finished(source: &[u8], output: &[u8], keep: &[usize]) -> Re
         fresh,
         "finished PDF is not one fresh plain revision"
     );
-    let source_ids: Vec<ObjectId> = source_doc.get_pages().values().copied().collect();
-    let mut infos = Vec::with_capacity(source_ids.len());
-    for &id in &source_ids {
-        infos.push(b_scan_source_page(&source_doc, id)?);
-    }
-    let mut selected = BTreeSet::new();
-    for &index in keep {
+    let mut selected: Vec<BTreeSet<usize>> = vec![BTreeSet::new(); loaded.len()];
+    for page in choices {
+        let Some((_, ids, _)) = loaded.get(page.source) else {
+            return fail(
+                C::PageOutOfRange,
+                "source index is outside the join during checking",
+            );
+        };
         need!(
             PageOutOfRange,
-            index < source_ids.len(),
+            page.index < ids.len(),
             "page index is outside the source during checking"
         );
-        selected.insert(index);
+        selected[page.source].insert(page.index);
     }
-    visible::check_shared_view(&source_doc, &source_ids, &infos, &selected)?;
+    for (index, (doc, ids, infos)) in loaded.iter().enumerate() {
+        visible::check_shared_view(doc, ids, infos, &selected[index])?;
+    }
     let mut kept_streams = BTreeSet::new();
     let mut kept_strings = BTreeSet::new();
-    let mut kept_fonts = BTreeSet::new();
-    let mut kept_type3_fonts = BTreeSet::new();
     let mut removed_streams = BTreeSet::new();
     let mut removed_strings = BTreeSet::new();
-    let mut removed_fonts = BTreeSet::new();
-    let mut removed_type3_fonts = BTreeSet::new();
-    for (index, info) in infos.iter().enumerate() {
-        let (streams, strings, fonts, type3_fonts) = if selected.contains(&index) {
-            (
-                &mut kept_streams,
-                &mut kept_strings,
-                &mut kept_fonts,
-                &mut kept_type3_fonts,
-            )
-        } else {
-            (
-                &mut removed_streams,
-                &mut removed_strings,
-                &mut removed_fonts,
-                &mut removed_type3_fonts,
-            )
-        };
-        streams.extend(info.usage.streams.iter().cloned());
-        strings.extend(info.usage.strings.iter().cloned());
-        fonts.extend(info.usage.font_keys.iter().cloned());
-        type3_fonts.extend(info.usage.type3_font_keys.iter().cloned());
+    let mut kept_shared_font = false;
+    for (source_index, (_, _, infos)) in loaded.iter().enumerate() {
+        let source_selected = &selected[source_index];
+        let mut kept_fonts = BTreeSet::new();
+        let mut kept_type3_fonts = BTreeSet::new();
+        let mut removed_fonts = BTreeSet::new();
+        let mut removed_type3_fonts = BTreeSet::new();
+        for (index, info) in infos.iter().enumerate() {
+            let choose_kept = source_selected.contains(&index);
+            let (streams, strings, fonts, type3_fonts) = if choose_kept {
+                (
+                    &mut kept_streams,
+                    &mut kept_strings,
+                    &mut kept_fonts,
+                    &mut kept_type3_fonts,
+                )
+            } else {
+                (
+                    &mut removed_streams,
+                    &mut removed_strings,
+                    &mut removed_fonts,
+                    &mut removed_type3_fonts,
+                )
+            };
+            streams.extend(info.usage.streams.iter().cloned());
+            strings.extend(info.usage.strings.iter().cloned());
+            fonts.extend(info.usage.font_keys.iter().cloned());
+            type3_fonts.extend(info.usage.type3_font_keys.iter().cloned());
+        }
+        let shared_fonts: Vec<&Vec<u8>> = kept_fonts.intersection(&removed_fonts).collect();
+        let shared_type3 = shared_fonts
+            .iter()
+            .any(|key| kept_type3_fonts.contains(*key) || removed_type3_fonts.contains(*key));
+        need!(
+            SharedEmbeddedFont,
+            !shared_type3,
+            "a Type 3 font is shared by kept and removed pages"
+        );
+        if shared_fonts
+            .iter()
+            .any(|key| !kept_type3_fonts.contains(*key) && !removed_type3_fonts.contains(*key))
+        {
+            kept_shared_font = true;
+        }
     }
     let removed_only_streams: BTreeSet<Vec<u8>> =
         removed_streams.difference(&kept_streams).cloned().collect();
     let removed_only_strings: BTreeSet<Vec<u8>> =
         removed_strings.difference(&kept_strings).cloned().collect();
-    let shared_fonts: Vec<&Vec<u8>> = kept_fonts.intersection(&removed_fonts).collect();
-    let shared_type3 = shared_fonts
-        .iter()
-        .any(|key| kept_type3_fonts.contains(*key) || removed_type3_fonts.contains(*key));
-    need!(
-        SharedEmbeddedFont,
-        !shared_type3,
-        "a Type 3 font is shared by kept and removed pages"
-    );
-    let kept_shared_font = shared_fonts
-        .iter()
-        .any(|key| !kept_type3_fonts.contains(*key) && !removed_type3_fonts.contains(*key));
-    let selected_infos: Vec<&BSourcePage> = keep.iter().map(|&index| &infos[index]).collect();
     let trailer_keys: BTreeSet<Vec<u8>> = out.trailer.iter().map(|(key, _)| key.clone()).collect();
     let allowed_trailer: BTreeSet<Vec<u8>> =
         [b"Root".to_vec(), b"Size".to_vec()].into_iter().collect();
@@ -461,19 +484,19 @@ pub(super) fn check_finished(source: &[u8], output: &[u8], keep: &[usize]) -> Re
         }
     };
     checker.visited.insert(pages_id);
-    let pages = b_dict(b_out_get(&out, pages_id)?)?;
-    b_allowed(pages, &["Type", "Kids", "Count"])?;
+    let pages_node = b_dict(b_out_get(&out, pages_id)?)?;
+    b_allowed(pages_node, &["Type", "Kids", "Count"])?;
     need!(
         UnexpectedEntry,
-        b_nm(pages, b"Type") == Some(b"Pages".as_slice()),
+        b_nm(pages_node, b"Type") == Some(b"Pages".as_slice()),
         "finished Pages Type is missing or wrong"
     );
     need!(
         Verification,
-        b_int(pages, b"Count") == Some(keep.len() as i64),
+        b_int(pages_node, b"Count") == Some(choices.len() as i64),
         "finished Pages Count does not match the requested pages"
     );
-    let kids = match pages.get(b"Kids").ok() {
+    let kids = match pages_node.get(b"Kids").ok() {
         Some(Object::Array(kids)) => kids,
         _ => {
             return fail(
@@ -484,11 +507,11 @@ pub(super) fn check_finished(source: &[u8], output: &[u8], keep: &[usize]) -> Re
     };
     need!(
         Verification,
-        kids.len() == keep.len(),
+        kids.len() == choices.len(),
         "finished Pages Kids has the wrong length"
     );
     let mut page_ids = Vec::with_capacity(kids.len());
-    for (kid, expected) in kids.iter().zip(selected_infos.iter()) {
+    for (kid, choice) in kids.iter().zip(choices.iter()) {
         let Object::Reference(id) = kid else {
             return fail(
                 C::UnexpectedStructure,
@@ -497,6 +520,7 @@ pub(super) fn check_finished(source: &[u8], output: &[u8], keep: &[usize]) -> Re
         };
         checker.claim_new_ref(kid)?;
         page_ids.push(*id);
+        let expected = &loaded[choice.source].2[choice.index];
         checker.validate_page(*id, expected, pages_id)?;
     }
     let finished_pages: Vec<ObjectId> = out.get_pages().values().copied().collect();

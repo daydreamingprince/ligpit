@@ -4,7 +4,7 @@ use super::*;
 use lopdf::content::Operation;
 use lopdf::Object;
 
-impl Cleaner<'_> {
+impl Cleaner<'_, '_> {
     fn use_res<F>(
         &mut self,
         resources: Option<&Dictionary>,

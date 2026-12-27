@@ -3,7 +3,7 @@
 use super::*;
 use lopdf::{dictionary, Dictionary, Object};
 
-impl Cleaner<'_> {
+impl Cleaner<'_, '_> {
     // Type 3 fonts carry glyph procedures; other fonts are copied until shared font handling runs.
     pub(super) fn import_font(&mut self, value: &Object) -> Res<Object> {
         let (id, resolved) = self.deref_id(value)?;
