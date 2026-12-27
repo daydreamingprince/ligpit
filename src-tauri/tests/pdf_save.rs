@@ -1458,6 +1458,113 @@ fn save_pdfs_rolls_back_when_source_changes_after_publish() {
     assert!(!papers.iter().any(|paper| paper.name == "rolled.pdf"));
 }
 
+fn exited_pid() -> u32 {
+    use std::process::{Command, Stdio};
+    let exe = std::env::current_exe().expect("test executable");
+    let mut child = Command::new(exe)
+        .arg("--list")
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("short test child starts");
+    let pid = child.id();
+    child.wait().expect("short test child exits");
+    pid
+}
+
+#[test]
+fn incomplete_rollback_keeps_journal_and_spares_changed_files() {
+    let _serial = serial();
+    let temp = temp_dir("ligpit-pdf-save-incomplete-rollback");
+    let app_data = temp.path().join("app-data");
+    let vault = temp.path().join("Vault");
+    let state = Arc::new(AppState::new(&app_data, Arc::new(QuietEngine)));
+    state.vault_choose(&vault).expect("choose vault");
+    write_pdfs(
+        &vault,
+        &[("Inbox/source.pdf", build_text_pages(&["BEFORE"]))],
+    );
+    rebuild_and_wait(&state);
+    let source_id = id_named(&state, "source.pdf");
+    open_id(&state, &source_id);
+
+    let gate = ligpit_lib::commands::testing::pause_next_pdf_save_before_source_check(
+        "job-incomplete-rollback",
+    );
+    let files = vec![
+        file("one.pdf", "Rolled/Deep", vec![page(&source_id, 0, 0)]),
+        file("two.pdf", "Rolled/Deep", vec![page(&source_id, 0, 0)]),
+    ];
+    let worker_state = Arc::clone(&state);
+    let worker =
+        std::thread::spawn(move || worker_state.save_pdfs(&files, "job-incomplete-rollback"));
+    assert!(
+        gate.wait_started(WAIT_TIMEOUT),
+        "save did not reach source check"
+    );
+
+    let person_bytes = build_text_pages(&["PERSONS OWN"]);
+    write_file(&vault.join("Rolled/Deep/one.pdf"), &person_bytes);
+    write_file(&vault.join("Rolled/Deep/notes.txt"), b"person's notes");
+    write_file(
+        &vault.join("Inbox/source.pdf"),
+        &build_text_pages(&["AFTER"]),
+    );
+    gate.release();
+    let result = worker.join().expect("save thread finishes");
+    assert_eq!(code_of(result), "fileMoved");
+    assert_eq!(
+        read_file(&vault.join("Rolled/Deep/one.pdf")),
+        person_bytes,
+        "a changed file survives rollback"
+    );
+    assert_eq!(
+        read_file(&vault.join("Rolled/Deep/notes.txt")),
+        b"person's notes"
+    );
+    assert!(
+        !vault.join("Rolled/Deep/two.pdf").exists(),
+        "the untouched file is rolled back"
+    );
+    assert_eq!(
+        journal_names(&vault).len(),
+        1,
+        "an incomplete rollback keeps the journal for the next start"
+    );
+
+    let journal_path = vault.join(".ligpit").join(&journal_names(&vault)[0]);
+    let mut record: serde_json::Value =
+        serde_json::from_slice(&read_file(&journal_path)).expect("journal reads");
+    record["pid"] = serde_json::json!(exited_pid());
+    fs::write(
+        &journal_path,
+        serde_json::to_vec(&record).expect("journal writes"),
+    )
+    .expect("rewrite journal");
+
+    drop(state);
+    let fresh = AppState::new(&app_data, Arc::new(QuietEngine));
+    assert!(fresh.wait_until_ocr_idle(WAIT_TIMEOUT));
+    assert_eq!(
+        read_file(&vault.join("Rolled/Deep/one.pdf")),
+        person_bytes,
+        "recovery never removes a file a person changed"
+    );
+    assert_eq!(
+        read_file(&vault.join("Rolled/Deep/notes.txt")),
+        b"person's notes"
+    );
+    assert!(
+        journal_names(&vault).is_empty(),
+        "recovery finishes and removes the journal"
+    );
+    assert!(
+        leftovers(&vault).is_empty(),
+        "leftovers: {:?}",
+        leftovers(&vault)
+    );
+}
+
 #[cfg(unix)]
 #[test]
 fn pdf_save_crash_child_entry() {

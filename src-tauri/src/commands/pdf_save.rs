@@ -102,9 +102,21 @@ struct PreparedPdfSave {
     sources: Vec<LoadedSource>,
 }
 
+impl PreparedPdfSave {
+    fn rollback(&mut self, published: &[PublishedRecord], created_folders: &[PathBuf]) {
+        if !rollback_placement(&mut self.journal, published, created_folders) {
+            for temp in &mut self.temps {
+                temp.keep = true;
+            }
+        }
+    }
+}
+
 impl Drop for PreparedPdfSave {
     fn drop(&mut self) {
-        let _ = self.journal.remove();
+        if !self.journal.keep {
+            let _ = self.journal.remove();
+        }
     }
 }
 
@@ -532,11 +544,14 @@ struct PreparedFile {
 
 struct TempOutput {
     path: PathBuf,
+    keep: bool,
 }
 
 impl Drop for TempOutput {
     fn drop(&mut self) {
-        let _ = fs::remove_file(&self.path);
+        if !self.keep {
+            let _ = fs::remove_file(&self.path);
+        }
     }
 }
 
@@ -617,6 +632,7 @@ struct SaveJournal {
     path: PathBuf,
     root: PathBuf,
     record: SaveJournalRecord,
+    keep: bool,
 }
 
 impl SaveJournal {
@@ -644,6 +660,7 @@ impl SaveJournal {
                 folders: Vec::new(),
                 files: Vec::new(),
             },
+            keep: false,
         };
         journal.write()?;
         Ok(journal)
@@ -776,7 +793,7 @@ fn remove_owned_file(path: &Path, sha256: &str, identity: Option<&str>) -> Owned
 }
 
 fn rollback_placement(
-    journal: &SaveJournal,
+    journal: &mut SaveJournal,
     published: &[PublishedRecord],
     created_folders: &[PathBuf],
 ) -> bool {
@@ -800,6 +817,9 @@ fn rollback_placement(
     }
     if complete && !journal.remove() {
         complete = false;
+    }
+    if !complete {
+        journal.keep = true;
     }
     complete
 }
@@ -1080,21 +1100,21 @@ impl AppState {
             Ok(names) => {
                 pause_before_source_check(job_id);
                 if cancel.load(Ordering::SeqCst) {
-                    let _ = rollback_placement(&save.journal, &published, &created_folders);
+                    save.rollback(&published, &created_folders);
                     return Err(cancelled());
                 }
                 if let Err(error) = recheck_sources(session, &save.sources) {
-                    let _ = rollback_placement(&save.journal, &published, &created_folders);
+                    save.rollback(&published, &created_folders);
                     return Err(error);
                 }
                 if cancel.load(Ordering::SeqCst) {
-                    let _ = rollback_placement(&save.journal, &published, &created_folders);
+                    save.rollback(&published, &created_folders);
                     return Err(cancelled());
                 }
                 let ids = match index_saved_files(session, &published) {
                     Ok(ids) => ids,
                     Err(error) => {
-                        let _ = rollback_placement(&save.journal, &published, &created_folders);
+                        save.rollback(&published, &created_folders);
                         return Err(error);
                     }
                 };
@@ -1102,14 +1122,14 @@ impl AppState {
                     for id in ids {
                         let _ = session.db.remove_file_row(id);
                     }
-                    let _ = rollback_placement(&save.journal, &published, &created_folders);
+                    save.rollback(&published, &created_folders);
                     return Err(cancelled());
                 }
                 if !save.journal.remove() {
                     for id in ids {
                         let _ = session.db.remove_file_row(id);
                     }
-                    let _ = rollback_placement(&save.journal, &published, &created_folders);
+                    save.rollback(&published, &created_folders);
                     return Err(save_failed());
                 }
                 let undo_files = published
@@ -1139,7 +1159,7 @@ impl AppState {
                 Ok(names)
             }
             Err(error) => {
-                let _ = rollback_placement(&save.journal, &published, &created_folders);
+                save.rollback(&published, &created_folders);
                 Err(error)
             }
         }
@@ -1210,7 +1230,7 @@ impl AppState {
         let temp_paths = allocate_temp_paths(&session, prepared.len())?;
         let temps: Vec<TempOutput> = temp_paths
             .into_iter()
-            .map(|path| TempOutput { path })
+            .map(|path| TempOutput { path, keep: false })
             .collect();
         let mut temp_rels = Vec::with_capacity(temps.len());
         for temp in &temps {
