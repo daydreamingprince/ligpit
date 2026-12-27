@@ -261,7 +261,7 @@ async fn serve_connection(
         ("GET", "/api/hello") => handle_hello_challenge(&session),
         ("POST", "/api/hello") => handle_hello_proof(&session, &body),
         ("POST", "/api/piece") => handle_piece(&session, &body),
-        ("POST", "/api/done") => handle_done(&session, &body),
+        ("POST", "/api/done") => handle_done(&session, &body).await,
         _ => (
             404,
             "application/json",

@@ -2029,3 +2029,105 @@ fn snap_commands_accept_the_apps_managed_state() {
     assert_eq!(status["uploads"], serde_json::json!(0));
     invoke("snap_stop").expect("snap_stop finds the app state");
 }
+
+#[test]
+fn slow_import_releases_the_session_lock() {
+    struct BlockingImporter {
+        started: Arc<(Mutex<bool>, std::sync::Condvar)>,
+        release: Arc<(Mutex<bool>, std::sync::Condvar)>,
+    }
+    impl PhotoImporter for BlockingImporter {
+        fn import(&self, source: &Path) -> Result<UploadedSnap, SnapError> {
+            {
+                let (lock, cvar) = &*self.started;
+                *lock.lock().unwrap() = true;
+                cvar.notify_all();
+            }
+            {
+                let (lock, cvar) = &*self.release;
+                let mut released = lock.lock().unwrap();
+                while !*released {
+                    released = cvar.wait(released).unwrap();
+                }
+            }
+            Ok(UploadedSnap {
+                filename: source
+                    .file_name()
+                    .map(|name| name.to_string_lossy().into_owned())
+                    .unwrap_or_default(),
+                bytes: std::fs::metadata(source)
+                    .map(|meta| meta.len())
+                    .unwrap_or(0),
+                reply: Vec::new(),
+            })
+        }
+    }
+    let started = Arc::new((Mutex::new(false), std::sync::Condvar::new()));
+    let release = Arc::new((Mutex::new(false), std::sync::Condvar::new()));
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .unwrap();
+    rt.block_on(async {
+        let dir = tempfile::tempdir().unwrap();
+        let inbox = dir.path().join("Inbox");
+        let temp = dir.path().join("tmp");
+        std::fs::create_dir_all(&inbox).unwrap();
+        std::fs::create_dir_all(&temp).unwrap();
+        let mut options = SessionOptions::new(inbox.clone(), temp.clone());
+        options.secret = Some(fixed(0x11));
+        options.server_random = Some(fixed(0x22));
+        options.clock = Some(FakeClock::new());
+        options.importer = Some(Arc::new(BlockingImporter {
+            started: started.clone(),
+            release: release.clone(),
+        }));
+        let session = Arc::new(Mutex::new(Session::with_options(options).unwrap()));
+        let id = fixed_id(0x5a);
+        let data = jpeg_fake(20, 20, 120);
+        {
+            let mut guard = session.lock().unwrap();
+            pair(&mut guard, &fixed(0x33));
+            start_upload(&mut guard, &id, "slow.jpg", "image/jpeg", &data).unwrap();
+            send_data_pieces(&mut guard, &id, &data).unwrap();
+        }
+        let server = bind(
+            session.clone(),
+            Ipv4Addr::new(127, 0, 0, 1),
+            ServerConfig::default(),
+        )
+        .await
+        .unwrap();
+        let addr = server.address;
+        let host = addr.to_string();
+        let origin = format!("http://{host}");
+        let body = serde_json::to_vec(
+            &serde_json::json!({"upload": ligpit_lib::snap::crypto::hex_encode(&id)}),
+        )
+        .unwrap();
+        let raw = request_bytes("POST", "/api/done", &host, Some(&body), Some(&origin));
+        let done = tokio::spawn(async move { send_raw(addr, &raw).await });
+        let start = Instant::now();
+        while !*started.0.lock().unwrap() {
+            assert!(
+                start.elapsed() < Duration::from_secs(5),
+                "import never started"
+            );
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        let lock_free = session.try_lock().is_ok();
+        {
+            let (lock, cvar) = &*release;
+            *lock.lock().unwrap() = true;
+            cvar.notify_all();
+        }
+        let response = tokio::time::timeout(Duration::from_secs(5), done)
+            .await
+            .expect("done finishes")
+            .unwrap();
+        assert!(lock_free, "import must not hold the session lock");
+        assert_eq!(parse_response(&response).0, 200);
+        server.shutdown().await;
+    });
+}

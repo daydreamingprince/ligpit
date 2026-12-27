@@ -117,15 +117,30 @@ struct DoneRequest {
     upload: String,
 }
 
-pub(crate) fn handle_done(session: &Mutex<Session>, body: &[u8]) -> (u16, &'static str, Vec<u8>) {
+pub(crate) async fn handle_done(
+    session: &Mutex<Session>,
+    body: &[u8],
+) -> (u16, &'static str, Vec<u8>) {
     let Ok(request) = serde_json::from_slice::<DoneRequest>(body) else {
         return error_response(SnapError::BadRequest);
     };
     let Ok(upload_id) = super::crypto::decode_fixed::<16>(&request.upload) else {
         return error_response(SnapError::BadRequest);
     };
+    let pending = {
+        let mut guard = session.lock().unwrap_or_else(|p| p.into_inner());
+        match guard.begin_finish(&upload_id) {
+            Ok(pending) => pending,
+            Err(error) => return error_response(error),
+        }
+    };
+    let id = pending.upload_id;
+    let size = pending.size;
+    let imported = tokio::task::spawn_blocking(move || pending.import())
+        .await
+        .unwrap_or(Err(SnapError::Io));
     let mut guard = session.lock().unwrap_or_else(|p| p.into_inner());
-    match guard.finish_upload(&upload_id) {
+    match guard.complete_finish(&id, size, imported) {
         Ok(photo) => json_response(format!("{{\"sealed\":\"{}\"}}", hex_encode(&photo.reply))),
         Err(error) => error_response(error),
     }

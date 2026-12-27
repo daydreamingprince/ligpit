@@ -3,6 +3,7 @@
 pub mod addresses;
 pub mod commands;
 pub mod crypto;
+mod finish;
 pub mod handlers;
 pub mod http;
 pub mod image;

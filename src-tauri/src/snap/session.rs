@@ -1,6 +1,7 @@
 //! One Phone Snap session: a one-time secret, pairing, sealed pieces and import.
 
 use super::crypto::{self, Secret};
+use super::finish::FinishedUpload;
 use super::image::{inspect_image, ImageKind};
 use super::protocol::{self, UploadMeta, PIECE_PLAIN_MAX};
 use super::types::{
@@ -46,6 +47,7 @@ pub struct Session {
     ended: Option<EndReason>,
     failed_proofs: u32,
     uploads: BTreeMap<[u8; 16], Upload>,
+    pending: BTreeMap<[u8; 16], u64>,
     seen_uploads: HashSet<[u8; 16]>,
     completed_photos: usize,
     completed_bytes: u64,
@@ -101,6 +103,7 @@ impl Session {
             ended: None,
             failed_proofs: 0,
             uploads: BTreeMap::new(),
+            pending: BTreeMap::new(),
             seen_uploads: HashSet::new(),
             completed_photos: 0,
             completed_bytes: 0,
@@ -146,6 +149,7 @@ impl Session {
         for (_, mut upload) in std::mem::take(&mut self.uploads) {
             upload.drop_data();
         }
+        self.pending.clear();
         self.seen_uploads.clear();
     }
 
@@ -267,7 +271,7 @@ impl Session {
             if self.uploads.contains_key(upload_id) || self.seen_uploads.contains(upload_id) {
                 return Err(SnapError::DuplicateUpload);
             }
-            if self.completed_photos >= self.limits.max_photos {
+            if self.completed_photos + self.pending.len() >= self.limits.max_photos {
                 return Err(SnapError::TooManyPhotos);
             }
             let plain = protocol::open_upload_piece(
@@ -282,7 +286,13 @@ impl Session {
             let meta: UploadMeta =
                 serde_json::from_slice(&plain).map_err(|_| SnapError::BadMetadata)?;
             validate_meta(&meta, &self.limits)?;
-            if self.completed_bytes + meta.size > self.limits.max_session_bytes {
+            let pending_bytes: u64 = self.pending.values().sum();
+            if self
+                .completed_bytes
+                .saturating_add(pending_bytes)
+                .saturating_add(meta.size)
+                > self.limits.max_session_bytes
+            {
                 return Err(SnapError::SessionFull);
             }
             let kind = ImageKind::from_mime(&meta.mime).ok_or(SnapError::UnsupportedType)?;
@@ -345,13 +355,23 @@ impl Session {
         self.seal_reply(&secret, &phone_random, upload_id, index, b"{\"ok\":true}")
     }
 
-    /// Finishes an upload: every piece must be here, the bytes must be an image
-    /// intake accepts, and limits must hold. The photo then goes through the
-    /// importer from a private temp file, never straight into Inbox.
+    /// Finishes an upload directly; HTTP callers use begin_finish and
+    /// complete_finish so the slow import runs without the session lock.
     pub fn finish_upload(&mut self, upload_id: &[u8; 16]) -> Result<UploadedSnap, SnapError> {
+        let pending = self.begin_finish(upload_id)?;
+        let upload_id = pending.upload_id;
+        let size = pending.size;
+        let imported = pending.import();
+        self.complete_finish(&upload_id, size, imported)
+    }
+
+    pub(crate) fn begin_finish(
+        &mut self,
+        upload_id: &[u8; 16],
+    ) -> Result<FinishedUpload, SnapError> {
         self.check_active()?;
-        let phone_random = self.paired_phone.ok_or(SnapError::Unauthorized)?;
-        let secret = self.secret_bytes()?;
+        self.paired_phone.ok_or(SnapError::Unauthorized)?;
+        self.secret_bytes()?;
         let upload = self
             .uploads
             .get(upload_id)
@@ -361,27 +381,56 @@ impl Session {
         {
             return Err(SnapError::Incomplete);
         }
-        if self.completed_photos >= self.limits.max_photos {
-            return Err(SnapError::TooManyPhotos);
-        }
-        if self.completed_bytes + upload.meta.size > self.limits.max_session_bytes {
-            return Err(SnapError::SessionFull);
-        }
-        let info = inspect_image(&upload.data)?;
-        if info.kind != upload.kind {
-            return Err(SnapError::UnsupportedType);
-        }
-
-        let upload = self
+        let mut upload = self
             .uploads
             .remove(upload_id)
             .ok_or(SnapError::UnknownUpload)?;
-        let result = self.write_and_import(&upload);
-        let mut upload = upload;
-        upload.drop_data();
-        let photo = result?;
+        let checked = (|| {
+            if self.completed_photos + self.pending.len() >= self.limits.max_photos {
+                return Err(SnapError::TooManyPhotos);
+            }
+            if self.completed_bytes + upload.meta.size > self.limits.max_session_bytes {
+                return Err(SnapError::SessionFull);
+            }
+            let info = inspect_image(&upload.data)?;
+            if info.kind != upload.kind {
+                return Err(SnapError::UnsupportedType);
+            }
+            Ok(())
+        })();
+        if let Err(error) = checked {
+            upload.drop_data();
+            return Err(error);
+        }
+        self.pending.insert(*upload_id, upload.meta.size);
+        self.touch();
+        Ok(FinishedUpload {
+            upload_id: *upload_id,
+            size: upload.meta.size,
+            name: upload.meta.name.clone(),
+            kind: upload.kind,
+            data: upload.data,
+            temp_dir: self.temp_dir.clone(),
+            importer: self.importer.clone(),
+        })
+    }
+
+    pub(crate) fn complete_finish(
+        &mut self,
+        upload_id: &[u8; 16],
+        size: u64,
+        imported: Result<UploadedSnap, SnapError>,
+    ) -> Result<UploadedSnap, SnapError> {
+        let was_pending = self.pending.remove(upload_id).is_some();
+        self.check_active()?;
+        if !was_pending {
+            return Err(SnapError::Stopped);
+        }
+        let phone_random = self.paired_phone.ok_or(SnapError::Unauthorized)?;
+        let secret = self.secret_bytes()?;
+        let photo = imported?;
         self.completed_photos += 1;
-        self.completed_bytes += photo.bytes.max(upload.meta.size);
+        self.completed_bytes += photo.bytes.max(size);
         self.touch();
         let done_text = format!(
             "{{\"ok\":true,\"name\":{},\"bytes\":{}}}",
@@ -400,28 +449,6 @@ impl Session {
             bytes: photo.bytes,
             reply,
         })
-    }
-
-    fn write_and_import(&self, upload: &Upload) -> Result<UploadedSnap, SnapError> {
-        let safe = crate::paths::sanitize_component(&upload.meta.name);
-        let stem = Path::new(&safe)
-            .file_stem()
-            .map(|stem| stem.to_string_lossy().into_owned())
-            .filter(|stem| !stem.is_empty())
-            .unwrap_or_else(|| "photo".to_string());
-        let file_name = format!("{stem}.{}", upload.kind.extension());
-        let dir_name = format!("snap-{}", crypto::hex_encode(&crypto::random_bytes(16)?));
-        let dir = self.temp_dir.join(dir_name);
-        std::fs::create_dir_all(&dir).map_err(|_| SnapError::Io)?;
-        let _ = crate::fsops::set_private_dir_permissions(&dir);
-        let path = dir.join(&file_name);
-        let write_result = std::fs::write(&path, &upload.data).map_err(|_| SnapError::Io);
-        if write_result.is_ok() {
-            let _ = crate::fsops::set_private_file_permissions(&path);
-        }
-        let imported = write_result.and_then(|_| self.importer.import(&path));
-        let _ = std::fs::remove_dir_all(&dir);
-        imported
     }
 }
 
