@@ -260,18 +260,20 @@ impl AppState {
             server: running,
             session,
         };
-        let current = self.session()?;
-        if !Arc::ptr_eq(&vault, &current) {
-            return Err(CommandError::new(
-                "snapFailed",
-                "Phone Snap couldn't start.",
-            ));
-        }
-        let old = self
-            .snap
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .replace(runtime);
+        let old = {
+            let _lifecycle = self.lock_lifecycle();
+            let current = self.session()?;
+            if !Arc::ptr_eq(&vault, &current) {
+                return Err(CommandError::new(
+                    "snapFailed",
+                    "Phone Snap couldn't start.",
+                ));
+            }
+            self.snap
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .replace(runtime)
+        };
         if let Some(old) = old {
             let _ = tokio::task::spawn_blocking(move || old.stop()).await;
         }
@@ -366,4 +368,69 @@ pub async fn snap_stop(state: tauri::State<'_, Arc<AppState>>) -> Result<(), Com
     tauri::async_runtime::spawn_blocking(move || state.snap_stop())
         .await
         .map_err(|_| CommandError::internal())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::snap::addresses::AddressFinder;
+    use std::time::Duration;
+
+    struct LoopbackFinder;
+
+    impl AddressFinder for LoopbackFinder {
+        fn lan_ipv4(&self) -> Vec<Ipv4Addr> {
+            vec![Ipv4Addr::LOCALHOST]
+        }
+    }
+
+    #[test]
+    fn start_waits_for_the_vault_lifecycle_before_installing_a_session() {
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .unwrap();
+        rt.block_on(async {
+            let dir = tempfile::tempdir().unwrap();
+            let vault = dir.path().join("Vault");
+            let app_data = dir.path().join("app-data");
+            std::fs::create_dir_all(&app_data).unwrap();
+            crate::vault::create_vault(&vault).unwrap();
+            let state = Arc::new(AppState::new(
+                &app_data,
+                Arc::new(crate::ocr::UnavailableEngine),
+            ));
+            state.vault_use_existing(&vault).unwrap();
+            let importer = Arc::new(crate::snap::InboxImporter {
+                inbox_dir: vault.join("Inbox"),
+            });
+            let lifecycle = state.lock_lifecycle();
+            let starting = {
+                let state = Arc::clone(&state);
+                tokio::spawn(async move {
+                    state
+                        .snap_start_core(&LoopbackFinder, importer, Some(Ipv4Addr::LOCALHOST))
+                        .await
+                })
+            };
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            assert!(
+                !starting.is_finished(),
+                "start waits for the vault lifecycle before installing its session"
+            );
+            assert!(!state.snap_status().active);
+            drop(lifecycle);
+            let result = tokio::time::timeout(Duration::from_secs(5), starting)
+                .await
+                .expect("start finishes")
+                .unwrap();
+            assert!(
+                result.is_ok(),
+                "start succeeds once the lifecycle lock opens"
+            );
+            assert!(state.snap_status().active);
+            state.snap_stop();
+        });
+    }
 }

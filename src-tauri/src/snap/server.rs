@@ -367,11 +367,7 @@ async fn serve_connection(
                 done_guard = Some(guard);
                 handle_done(&session, &body).await
             }
-            None => (
-                410,
-                "application/json",
-                b"{\"error\":\"stopped\"}".to_vec(),
-            ),
+            None => (410, "application/json", b"{\"error\":\"stopped\"}".to_vec()),
         },
         _ => (
             404,

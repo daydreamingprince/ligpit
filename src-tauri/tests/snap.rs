@@ -5,6 +5,7 @@ use ligpit_lib::snap::protocol;
 use ligpit_lib::snap::{Clock, Limits, Session, SessionOptions, SnapError};
 use std::net::{IpAddr, Ipv4Addr};
 use std::path::Path;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
@@ -1893,7 +1894,8 @@ async fn http_handshake_upload(
 ) -> Result<(String, String), (u16, String)> {
     let server_random = http_upload_pieces(addr, secret, upload_id, name, data).await?;
     let phone = fixed(0x33);
-    let (status, _, body) = parse_response(&send_raw(addr, &http_done_request(addr, upload_id)).await);
+    let (status, _, body) =
+        parse_response(&send_raw(addr, &http_done_request(addr, upload_id)).await);
     if status != 200 {
         return Err((status, String::from_utf8_lossy(&body).into_owned()));
     }
@@ -2309,7 +2311,10 @@ fn stop_lets_a_started_import_finish_and_answers_the_phone() {
         let done = tokio::spawn(async move { send_raw(addr, &raw).await });
         let start = Instant::now();
         while !*started.0.lock().unwrap() {
-            assert!(start.elapsed() < Duration::from_secs(5), "import never started");
+            assert!(
+                start.elapsed() < Duration::from_secs(5),
+                "import never started"
+            );
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
         {
@@ -2411,7 +2416,10 @@ fn snap_stop_waits_for_a_started_import_without_freezing_the_window() {
         let done = tokio::spawn(async move { send_raw(addr, &raw).await });
         let start = Instant::now();
         while !*started.0.lock().unwrap() {
-            assert!(start.elapsed() < Duration::from_secs(5), "import never started");
+            assert!(
+                start.elapsed() < Duration::from_secs(5),
+                "import never started"
+            );
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
         let stop_state = state.clone();
@@ -2426,9 +2434,10 @@ fn snap_stop_waits_for_a_started_import_without_freezing_the_window() {
         }
         tokio::time::sleep(Duration::from_millis(50)).await;
         assert!(!stop.is_finished(), "stop still waits for the import");
-        let status = tokio::time::timeout(Duration::from_millis(200), async { state.snap_status() })
-            .await
-            .expect("status answers while stop waits");
+        let status =
+            tokio::time::timeout(Duration::from_millis(200), async { state.snap_status() })
+                .await
+                .expect("status answers while stop waits");
         assert!(!status.active);
         {
             let (lock, cvar) = &*release;
@@ -2471,6 +2480,194 @@ fn snap_stop_waits_for_a_started_import_without_freezing_the_window() {
         }
         assert!(TcpStream::connect(addr).await.is_err());
     });
+}
+
+#[test]
+fn repeated_done_during_an_import_waits_for_the_same_answer() {
+    struct CountingImporter {
+        inner: Arc<dyn PhotoImporter>,
+        calls: Arc<AtomicUsize>,
+    }
+    impl PhotoImporter for CountingImporter {
+        fn import(&self, source: &Path) -> Result<UploadedSnap, SnapError> {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            self.inner.import(source)
+        }
+    }
+    let started: ImportSignal = Arc::new((Mutex::new(false), Condvar::new()));
+    let release: ImportSignal = Arc::new((Mutex::new(false), Condvar::new()));
+    let calls = Arc::new(AtomicUsize::new(0));
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(4)
+        .enable_all()
+        .build()
+        .unwrap();
+    rt.block_on(async {
+        let _unblock = ReleaseOnDrop(release.clone());
+        let dir = tempfile::tempdir().unwrap();
+        let inbox = dir.path().join("Inbox");
+        let temp = dir.path().join("tmp");
+        std::fs::create_dir_all(&inbox).unwrap();
+        std::fs::create_dir_all(&temp).unwrap();
+        let mut options = SessionOptions::new(inbox.clone(), temp.clone());
+        options.secret = Some(fixed(0x11));
+        options.server_random = Some(fixed(0x22));
+        options.clock = Some(FakeClock::new());
+        options.importer = Some(Arc::new(GatedImporter {
+            inner: Arc::new(CountingImporter {
+                inner: Arc::new(ligpit_lib::snap::InboxImporter {
+                    inbox_dir: inbox.clone(),
+                }),
+                calls: calls.clone(),
+            }),
+            started: started.clone(),
+            release: release.clone(),
+        }));
+        let session = Arc::new(Mutex::new(Session::with_options(options).unwrap()));
+        pair(&mut session.lock().unwrap(), &fixed(0x33));
+        let server = bind(
+            session.clone(),
+            Ipv4Addr::new(127, 0, 0, 1),
+            ServerConfig::default(),
+        )
+        .await
+        .unwrap();
+        let addr = server.address;
+        let data = jpeg_fake(24, 18, 180);
+        let id = fixed_id(0x5e);
+        let server_random = http_upload_pieces(addr, &fixed(0x11), &id, "twice.jpg", &data)
+            .await
+            .unwrap();
+        let raw = http_done_request(addr, &id);
+        let first = tokio::spawn(async move { send_raw(addr, &raw).await });
+        let start = Instant::now();
+        while !*started.0.lock().unwrap() {
+            assert!(
+                start.elapsed() < Duration::from_secs(5),
+                "import never started"
+            );
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        let raw = http_done_request(addr, &id);
+        let second = tokio::spawn(async move { send_raw(addr, &raw).await });
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert!(
+            !second.is_finished(),
+            "a repeated done waits while the first import runs"
+        );
+        {
+            let (lock, cvar) = &*release;
+            *lock.lock().unwrap() = true;
+            cvar.notify_all();
+        }
+        let first_response = tokio::time::timeout(Duration::from_secs(5), first)
+            .await
+            .expect("the first done answers")
+            .unwrap();
+        let second_response = tokio::time::timeout(Duration::from_secs(5), second)
+            .await
+            .expect("the repeated done answers")
+            .unwrap();
+        let (first_status, _, first_body) = parse_response(&first_response);
+        let (second_status, _, second_body) = parse_response(&second_response);
+        assert_eq!(first_status, 200);
+        assert_eq!(second_status, 200);
+        assert_eq!(
+            first_body, second_body,
+            "the repeated done repeats the answer"
+        );
+        let reply: serde_json::Value = serde_json::from_slice(&first_body).unwrap();
+        let sealed_reply =
+            ligpit_lib::snap::crypto::hex_decode(reply["sealed"].as_str().unwrap()).unwrap();
+        let opened = protocol::open_upload_reply(
+            &fixed(0x11),
+            &server_random,
+            &fixed(0x33),
+            &id,
+            protocol::DONE_REPLY_INDEX,
+            &sealed_reply,
+        )
+        .unwrap();
+        assert!(String::from_utf8(opened)
+            .unwrap()
+            .contains("\"name\":\"twice.jpg\""));
+        assert_eq!(calls.load(Ordering::SeqCst), 1, "the import runs once");
+        assert_eq!(session.lock().unwrap().completed_photos(), 1);
+        assert_eq!(std::fs::read(inbox.join("twice.jpg")).unwrap(), data);
+        server.shutdown().await;
+    });
+}
+
+#[test]
+fn replacing_an_open_upload_happens_before_the_session_limits() {
+    let dir = tempfile::tempdir().unwrap();
+    let inbox = dir.path().join("Inbox");
+    let temp = dir.path().join("tmp");
+    std::fs::create_dir_all(&inbox).unwrap();
+    std::fs::create_dir_all(&temp).unwrap();
+    let make = |max_photos: usize, max_session_bytes: u64| {
+        let mut options = SessionOptions::new(inbox.clone(), temp.clone());
+        options.secret = Some(fixed(0x11));
+        options.server_random = Some(fixed(0x22));
+        options.clock = Some(FakeClock::new());
+        options.limits = Limits {
+            max_photo_bytes: 200,
+            max_photos,
+            max_session_bytes,
+            max_failed_proofs: 5,
+        };
+        let mut session = Session::with_options(options).unwrap();
+        pair(&mut session, &fixed(0x33));
+        session
+    };
+    let mut bytes = make(10, 300);
+    let a = fixed_id(0xb1);
+    let b = fixed_id(0xb2);
+    let c = fixed_id(0xb3);
+    bytes
+        .open_piece(&a, 0, &seal_meta(&a, "a.jpg", "image/jpeg", 150, 1))
+        .unwrap();
+    bytes
+        .open_piece(&b, 0, &seal_meta(&b, "b.jpg", "image/jpeg", 100, 1))
+        .unwrap();
+    bytes
+        .open_piece(&c, 0, &seal_meta(&c, "c.jpg", "image/jpeg", 100, 1))
+        .unwrap();
+    assert_eq!(bytes.upload_count(), 2);
+    assert_eq!(
+        bytes.finish_upload(&a).unwrap_err(),
+        SnapError::UnknownUpload,
+        "the oldest open upload made room for the new one"
+    );
+
+    let mut photos = make(3, 10_000);
+    let done = upload_whole(
+        &mut photos,
+        &fixed_id(0xb4),
+        "done.jpg",
+        "image/jpeg",
+        &jpeg_fake(20, 20, 60),
+    )
+    .unwrap();
+    assert_eq!(done.filename, "done.jpg");
+    let d = fixed_id(0xb5);
+    let e = fixed_id(0xb6);
+    let f = fixed_id(0xb7);
+    photos
+        .open_piece(&d, 0, &seal_meta(&d, "d.jpg", "image/jpeg", 50, 1))
+        .unwrap();
+    photos
+        .open_piece(&e, 0, &seal_meta(&e, "e.jpg", "image/jpeg", 50, 1))
+        .unwrap();
+    photos
+        .open_piece(&f, 0, &seal_meta(&f, "f.jpg", "image/jpeg", 50, 1))
+        .unwrap();
+    assert_eq!(photos.upload_count(), 2);
+    assert_eq!(
+        photos.finish_upload(&d).unwrap_err(),
+        SnapError::UnknownUpload,
+        "the oldest open upload made room before the photo count was checked"
+    );
 }
 
 #[test]
@@ -2744,7 +2941,9 @@ fn duplicate_imports_are_listed_by_name_once() {
         fn import(&self, source: &Path) -> Result<UploadedSnap, SnapError> {
             Ok(UploadedSnap {
                 filename: "receipt.jpg".to_string(),
-                bytes: std::fs::metadata(source).map(|meta| meta.len()).unwrap_or(0),
+                bytes: std::fs::metadata(source)
+                    .map(|meta| meta.len())
+                    .unwrap_or(0),
                 reply: Vec::new(),
             })
         }
@@ -2762,8 +2961,22 @@ fn duplicate_imports_are_listed_by_name_once() {
     let mut session = Session::with_options(options).unwrap();
     pair(&mut session, &fixed(0x33));
     let data = jpeg_fake(20, 20, 120);
-    let first = upload_whole(&mut session, &fixed_id(0x81), "first.jpg", "image/jpeg", &data).unwrap();
-    let second = upload_whole(&mut session, &fixed_id(0x82), "second.jpg", "image/jpeg", &data).unwrap();
+    let first = upload_whole(
+        &mut session,
+        &fixed_id(0x81),
+        "first.jpg",
+        "image/jpeg",
+        &data,
+    )
+    .unwrap();
+    let second = upload_whole(
+        &mut session,
+        &fixed_id(0x82),
+        "second.jpg",
+        "image/jpeg",
+        &data,
+    )
+    .unwrap();
     assert_eq!(first.filename, "receipt.jpg");
     assert_eq!(second.filename, "receipt.jpg");
     assert_eq!(session.completed_photos(), 2);

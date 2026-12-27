@@ -49,7 +49,7 @@ pub struct Session {
     next_upload_order: u64,
     pending: BTreeMap<[u8; 16], PendingUpload>,
     pending_done: Arc<Condvar>,
-    finished: BTreeMap<[u8; 16], UploadedSnap>,
+    finished: BTreeMap<[u8; 16], Result<UploadedSnap, SnapError>>,
     seen_uploads: HashSet<[u8; 16]>,
     completed_photos: usize,
     completed_bytes: u64,
@@ -366,11 +366,6 @@ impl Session {
             if self.uploads.contains_key(upload_id) || self.seen_uploads.contains(upload_id) {
                 return Err(SnapError::DuplicateUpload);
             }
-            if self.completed_photos + self.uploads.len() + self.pending.len()
-                >= self.limits.max_photos
-            {
-                return Err(SnapError::TooManyPhotos);
-            }
             let plain = protocol::open_upload_piece(
                 &secret,
                 &server_random,
@@ -383,22 +378,7 @@ impl Session {
             let meta: UploadMeta =
                 serde_json::from_slice(&plain).map_err(|_| SnapError::BadMetadata)?;
             validate_meta(&meta, &self.limits)?;
-            let open_bytes = self
-                .uploads
-                .values()
-                .map(|upload| upload.meta.size)
-                .sum::<u64>()
-                + self.pending.values().map(|pending| pending.size).sum::<u64>();
-            if self
-                .completed_bytes
-                .saturating_add(open_bytes)
-                .saturating_add(meta.size)
-                > self.limits.max_session_bytes
-            {
-                return Err(SnapError::SessionFull);
-            }
             let kind = ImageKind::from_mime(&meta.mime).ok_or(SnapError::UnsupportedType)?;
-            let capacity = meta.size as usize;
             if self.uploads.len() >= MAX_OPEN_UPLOADS {
                 if let Some(oldest) = self
                     .uploads
@@ -411,6 +391,30 @@ impl Session {
                     }
                 }
             }
+            if self.completed_photos + self.uploads.len() + self.pending.len()
+                >= self.limits.max_photos
+            {
+                return Err(SnapError::TooManyPhotos);
+            }
+            let open_bytes = self
+                .uploads
+                .values()
+                .map(|upload| upload.meta.size)
+                .sum::<u64>()
+                + self
+                    .pending
+                    .values()
+                    .map(|pending| pending.size)
+                    .sum::<u64>();
+            if self
+                .completed_bytes
+                .saturating_add(open_bytes)
+                .saturating_add(meta.size)
+                > self.limits.max_session_bytes
+            {
+                return Err(SnapError::SessionFull);
+            }
+            let capacity = meta.size as usize;
             self.refused = None;
             self.current = Some(*upload_id);
             self.seen_uploads.insert(*upload_id);
@@ -478,16 +482,27 @@ impl Session {
     /// complete_finish so the slow import runs without the session lock.
     pub fn finished_upload(&mut self, upload_id: &[u8; 16]) -> Option<UploadedSnap> {
         self.check_active().ok()?;
-        self.finished_upload_any(upload_id)
+        match self.finished.get(upload_id) {
+            Some(Ok(done)) => Some(done.clone()),
+            _ => None,
+        }
     }
 
-    pub(crate) fn finished_upload_any(&self, upload_id: &[u8; 16]) -> Option<UploadedSnap> {
+    pub(crate) fn finished_outcome_any(
+        &self,
+        upload_id: &[u8; 16],
+    ) -> Option<Result<UploadedSnap, SnapError>> {
         self.finished.get(upload_id).cloned()
     }
 
+    pub(crate) fn is_pending(&self, upload_id: &[u8; 16]) -> bool {
+        self.pending.contains_key(upload_id)
+    }
+
     pub fn finish_upload(&mut self, upload_id: &[u8; 16]) -> Result<UploadedSnap, SnapError> {
-        if let Some(done) = self.finished_upload(upload_id) {
-            return Ok(done);
+        if let Some(outcome) = self.finished_outcome_any(upload_id) {
+            self.check_active()?;
+            return outcome;
         }
         let pending = self.begin_finish(upload_id)?;
         let upload_id = pending.upload_id;
@@ -526,7 +541,11 @@ impl Session {
                 .values()
                 .map(|upload| upload.meta.size)
                 .sum::<u64>()
-                + self.pending.values().map(|pending| pending.size).sum::<u64>();
+                + self
+                    .pending
+                    .values()
+                    .map(|pending| pending.size)
+                    .sum::<u64>();
             if self
                 .completed_bytes
                 .saturating_add(other_open)
@@ -546,12 +565,8 @@ impl Session {
             self.refused = refusal(error);
             return Err(error);
         }
-        let reply_key = protocol::upload_reply_key(
-            &secret,
-            &server_random,
-            &phone_random,
-            upload_id,
-        );
+        let reply_key =
+            protocol::upload_reply_key(&secret, &server_random, &phone_random, upload_id);
         self.pending.insert(
             *upload_id,
             PendingUpload {
@@ -581,31 +596,33 @@ impl Session {
             return Err(SnapError::Stopped);
         };
         self.pending_done.notify_all();
-        let photo = imported?;
-        self.completed_photos += 1;
-        if !self.names.contains(&photo.filename) {
-            self.names.push(photo.filename.clone());
-        }
-        self.completed_bytes += photo.bytes.max(size);
-        self.touch();
-        let done_text = format!(
-            "{{\"ok\":true,\"name\":{},\"bytes\":{}}}",
-            serde_json::to_string(&photo.filename).map_err(|_| SnapError::Crypto)?,
-            photo.bytes
-        );
-        let reply = protocol::seal_upload_reply_with_key(
-            &pending.reply_key,
-            upload_id,
-            protocol::DONE_REPLY_INDEX,
-            done_text.as_bytes(),
-        )?;
-        let done = UploadedSnap {
-            filename: photo.filename,
-            bytes: photo.bytes,
-            reply,
-        };
-        self.finished.insert(*upload_id, done.clone());
-        Ok(done)
+        let result = (|| {
+            let photo = imported?;
+            self.completed_photos += 1;
+            if !self.names.contains(&photo.filename) {
+                self.names.push(photo.filename.clone());
+            }
+            self.completed_bytes += photo.bytes.max(size);
+            self.touch();
+            let done_text = format!(
+                "{{\"ok\":true,\"name\":{},\"bytes\":{}}}",
+                serde_json::to_string(&photo.filename).map_err(|_| SnapError::Crypto)?,
+                photo.bytes
+            );
+            let reply = protocol::seal_upload_reply_with_key(
+                &pending.reply_key,
+                upload_id,
+                protocol::DONE_REPLY_INDEX,
+                done_text.as_bytes(),
+            )?;
+            Ok(UploadedSnap {
+                filename: photo.filename,
+                bytes: photo.bytes,
+                reply,
+            })
+        })();
+        self.finished.insert(*upload_id, result.clone());
+        result
     }
 }
 

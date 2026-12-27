@@ -142,10 +142,7 @@ pub fn run() {
                     }
                 }
                 tauri::WindowEvent::Focused(focused) => {
-                    notice_window_visibility(
-                        window,
-                        login_start::WindowNotice::Focused(*focused),
-                    );
+                    notice_window_visibility(window, login_start::WindowNotice::Focused(*focused));
                 }
                 tauri::WindowEvent::Resized(_) => {
                     notice_window_visibility(window, login_start::WindowNotice::Resized);

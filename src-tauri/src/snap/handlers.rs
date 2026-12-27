@@ -7,6 +7,7 @@ use super::types::SnapError;
 use serde::Deserialize;
 use std::net::IpAddr;
 use std::sync::Mutex;
+use std::time::Duration;
 
 fn json_response(body: String) -> (u16, &'static str, Vec<u8>) {
     (200, "application/json", body.into_bytes())
@@ -119,6 +120,8 @@ struct DoneRequest {
     upload: String,
 }
 
+const DONE_POLL: Duration = Duration::from_millis(10);
+
 pub(crate) async fn handle_done(
     session: &Mutex<Session>,
     body: &[u8],
@@ -129,14 +132,31 @@ pub(crate) async fn handle_done(
     let Ok(upload_id) = super::crypto::decode_fixed::<16>(&request.upload) else {
         return error_response(SnapError::BadRequest);
     };
-    let pending = {
-        let mut guard = session.lock().unwrap_or_else(|p| p.into_inner());
-        if let Some(done) = guard.finished_upload(&upload_id) {
-            return json_response(format!("{{\"sealed\":\"{}\"}}", hex_encode(&done.reply)));
-        }
-        match guard.begin_finish(&upload_id) {
-            Ok(pending) => pending,
-            Err(error) => return error_response(error),
+    let mut waited = false;
+    let pending = loop {
+        let step = {
+            let mut guard = session.lock().unwrap_or_else(|p| p.into_inner());
+            if guard.is_pending(&upload_id) {
+                waited = true;
+                None
+            } else if let Some(outcome) = guard.finished_outcome_any(&upload_id) {
+                if waited || guard.is_active() {
+                    return match outcome {
+                        Ok(done) => {
+                            json_response(format!("{{\"sealed\":\"{}\"}}", hex_encode(&done.reply)))
+                        }
+                        Err(error) => error_response(error),
+                    };
+                }
+                Some(guard.begin_finish(&upload_id))
+            } else {
+                Some(guard.begin_finish(&upload_id))
+            }
+        };
+        match step {
+            Some(Ok(pending)) => break pending,
+            Some(Err(error)) => return error_response(error),
+            None => tokio::time::sleep(DONE_POLL).await,
         }
     };
     let id = pending.upload_id;
