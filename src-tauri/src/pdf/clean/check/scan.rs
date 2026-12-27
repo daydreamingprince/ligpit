@@ -118,32 +118,145 @@ impl<'a> SrcScan<'a> {
             depth <= MAX_DEPTH,
             "graphics state graph is too deep"
         );
-        let dict = b_dict(b_obj(self.doc, object)?)?;
+        let doc = self.doc;
+        let dict = b_dict(b_obj(doc, object)?)?;
         for (key, value) in dict.iter() {
             match key.as_slice() {
-                b"SMask" => match b_obj(self.doc, value)? {
+                b"Type" => {
+                    let resolved = b_obj(doc, value)?;
+                    need!(
+                        UnsupportedStructure,
+                        resolved.as_name().ok() == Some(b"ExtGState".as_slice()),
+                        "ExtGState Type is not ExtGState"
+                    );
+                }
+                b"LW" | b"ML" | b"FL" | b"SM" | b"CA" | b"ca" => {
+                    need!(
+                        UnsupportedStructure,
+                        plain_number(b_obj(doc, value)?),
+                        "ExtGState numeric field is not a number"
+                    );
+                }
+                b"LC" | b"LJ" | b"OPM" => {
+                    need!(
+                        UnsupportedStructure,
+                        plain_int(b_obj(doc, value)?).is_some(),
+                        "ExtGState integer field is not an integer"
+                    );
+                }
+                b"OP" | b"op" | b"SA" | b"AIS" | b"TK" => {
+                    need!(
+                        UnsupportedStructure,
+                        matches!(b_obj(doc, value)?, Object::Boolean(_)),
+                        "ExtGState boolean field is not a boolean"
+                    );
+                }
+                b"RI" => {
+                    need!(
+                        UnsupportedStructure,
+                        b_obj(doc, value)?.as_name().is_ok(),
+                        "ExtGState RI is not a name"
+                    );
+                }
+                b"D" => {
+                    let Object::Array(items) = b_obj(doc, value)? else {
+                        return fail(C::UnsupportedStructure, "ExtGState D is not an array");
+                    };
+                    need!(
+                        UnsupportedStructure,
+                        items.len() == 2,
+                        "ExtGState D has the wrong size"
+                    );
+                    let Object::Array(dashes) = b_obj(doc, &items[0])? else {
+                        return fail(
+                            C::UnsupportedStructure,
+                            "ExtGState dash array is not an array",
+                        );
+                    };
+                    need!(
+                        UnsupportedStructure,
+                        dashes.iter().all(plain_number)
+                            && plain_number(b_obj(doc, &items[1])?),
+                        "ExtGState dash entries are not numbers"
+                    );
+                }
+                b"BM" => match b_obj(doc, value)? {
+                    Object::Name(_) => {}
+                    Object::Array(items) => {
+                        need!(
+                            UnsupportedStructure,
+                            !items.is_empty() && items.iter().all(|item| item.as_name().is_ok()),
+                            "ExtGState BM array is invalid"
+                        );
+                    }
+                    _ => {
+                        return fail(
+                            C::UnsupportedStructure,
+                            "ExtGState BM is not a name or array",
+                        )
+                    }
+                },
+                b"Font" => match b_obj(doc, value)? {
+                    Object::Array(items) => {
+                        need!(
+                            UnsupportedStructure,
+                            items.len() == 2,
+                            "ExtGState Font array has the wrong size"
+                        );
+                        self.font(&items[0], depth + 1)?;
+                        need!(
+                            UnsupportedStructure,
+                            plain_number(b_obj(doc, &items[1])?),
+                            "ExtGState Font size is not a number"
+                        );
+                    }
+                    _ => return fail(C::UnsupportedStructure, "ExtGState Font is not an array"),
+                },
+                b"SMask" => match b_obj(doc, value)? {
+                    Object::Name(_) => {}
                     Object::Dictionary(mask) => {
+                        let mut has_g = false;
                         for (mask_key, mask_value) in mask.iter() {
-                            if mask_key.as_slice() == b"G" {
-                                self.xobject(mask_value, caller, depth + 1)?;
-                            } else {
-                                self.support(mask_value, depth + 1)?;
+                            match mask_key.as_slice() {
+                                b"S" => {
+                                    need!(
+                                        UnsupportedStructure,
+                                        b_obj(doc, mask_value)?.as_name().is_ok(),
+                                        "soft mask S is not a name"
+                                    );
+                                }
+                                b"G" => {
+                                    has_g = true;
+                                    self.xobject(mask_value, caller, depth + 1)?;
+                                }
+                                b"BC" => {
+                                    need!(
+                                        UnsupportedStructure,
+                                        valid_number_array(b_obj(doc, mask_value)?, None),
+                                        "soft mask BC is not a number array"
+                                    );
+                                }
+                                b"TR" => self.function(mask_value, depth + 1)?,
+                                _ => self.support(mask_value, depth + 1)?,
                             }
                         }
+                        need!(UnsupportedStructure, has_g, "soft mask lacks G");
                     }
-                    _ => self.support(value, depth + 1)?,
+                    _ => return fail(C::UnsupportedStructure, "soft mask has an unknown form"),
                 },
-                b"Font" => match b_obj(self.doc, value)? {
-                    Object::Array(items) => {
-                        if let Some(first) = items.first() {
-                            self.font(first, depth + 1)?;
-                        }
-                        for rest in items.iter().skip(1) {
-                            self.support(rest, depth + 1)?;
-                        }
-                    }
-                    _ => self.support(value, depth + 1)?,
+                b"BG" | b"BG2" | b"UCR" | b"UCR2" | b"TR2" => {
+                    self.function(value, depth + 1)?;
+                }
+                b"TR" => match b_obj(doc, value)? {
+                    Object::Name(_) => {}
+                    _ => self.function(value, depth + 1)?,
                 },
+                b"HT" => {
+                    return fail(
+                        C::UnsupportedStructure,
+                        "halftone dictionaries are not supported",
+                    )
+                }
                 _ => self.support(value, depth + 1)?,
             }
         }

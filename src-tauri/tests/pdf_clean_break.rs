@@ -1210,3 +1210,177 @@ fn break_malformed_shading_colorspace_and_function_are_refused() {
     assert_eq!(error.code, CleanRefusalCode::UnsupportedStructure);
 }
 
+
+fn extgstate_break_fixture(customize: impl FnOnce(&mut Document, &mut lopdf::Dictionary)) -> Vec<u8> {
+    let mut doc = Document::with_version("1.7");
+    let pages_id = doc.new_object_id();
+    let font = add_helvetica(&mut doc);
+    let mask_form = form_xobject(
+        &mut doc,
+        "% EXTGS-MASK-FORM-MARK\n0.5 g 0 0 20 20 re f",
+        Some(dictionary! {}),
+        [0.0, 0.0, 20.0, 20.0],
+    );
+    let mut gs = dictionary! {
+        "Type" => "ExtGState",
+        "ca" => Object::Real(0.6),
+        "CA" => Object::Real(0.6),
+        "LW" => 1,
+        "BM" => Object::Name(b"Normal".to_vec()),
+        "SMask" => Object::Dictionary(dictionary! {
+            "S" => "Form",
+            "G" => mask_form,
+            "BC" => vec![0.into(), 0.into(), 0.into()],
+            "TR" => Object::Dictionary(dictionary! {
+                "FunctionType" => 2,
+                "Domain" => vec![0.into(), 1.into()],
+                "C0" => vec![0.into()],
+                "C1" => vec![1.into()],
+                "N" => 1,
+                "Extra" => Object::string_literal("EXTGS-TR-EXTRA-MARK"),
+            }),
+            "Extra" => Object::string_literal("EXTGS-SMASK-EXTRA-MARK"),
+        }),
+        "Extra" => Object::string_literal("EXTGS-EXTRA-MARK"),
+    };
+    customize(&mut doc, &mut gs);
+    let gs_id = doc.add_object(gs);
+    let kept_content = doc.add_object(stream_text(
+        "BT /F1 12 Tf 40 730 Td (KEEP-EXTGSTATE-PAGE) Tj ET\n\
+         q /GSK gs 0 0 1 rg 40 600 80 40 re f Q",
+    ));
+    let resources = doc.add_object(dictionary! {
+        "Font" => dictionary! { "F1" => font },
+        "ExtGState" => dictionary! { "GSK" => gs_id },
+    });
+    let removed_content =
+        doc.add_object(stream_text("BT /F1 12 Tf 40 700 Td (REMOVED-EXTGSTATE-PAGE) Tj ET"));
+    let removed_resources = doc.add_object(dictionary! { "Font" => dictionary! { "F1" => font } });
+    let kept_page = doc.add_object(page_object(
+        pages_id,
+        Some(resources.into()),
+        Object::Reference(kept_content),
+        None,
+    ));
+    let removed_page = doc.add_object(page_object(
+        pages_id,
+        Some(removed_resources.into()),
+        Object::Reference(removed_content),
+        None,
+    ));
+    doc.objects.insert(
+        pages_id,
+        Object::Dictionary(dictionary! {
+            "Type" => "Pages",
+            "Kids" => Object::Array(vec![
+                Object::Reference(kept_page),
+                Object::Reference(removed_page),
+            ]),
+            "Count" => 2,
+        }),
+    );
+    let catalog = doc.add_object(dictionary! { "Type" => "Catalog", "Pages" => pages_id });
+    doc.trailer.set("Root", catalog);
+    save(&mut doc)
+}
+
+#[test]
+fn break_extgstate_extras_are_sanitized() {
+    let source = extgstate_break_fixture(|_doc, _gs| {});
+    let output = clean_pdf(&source, &[0]).expect("extgstate extras clean");
+    strict_load(&output);
+    assert_kept_pages_render_same(&source, &[0], &output, "extgstate extras");
+    for marker in [
+        "REMOVED-EXTGSTATE-PAGE",
+        "EXTGS-EXTRA-MARK",
+        "EXTGS-SMASK-EXTRA-MARK",
+        "EXTGS-TR-EXTRA-MARK",
+    ] {
+        assert!(
+            places(&output, marker).is_empty(),
+            "extgstate marker {marker} survived"
+        );
+    }
+}
+
+#[test]
+fn break_malformed_extgstate_fields_are_refused() {
+    let cases: Vec<(&str, Vec<u8>)> = vec![
+        (
+            "extgstate ca string",
+            extgstate_break_fixture(|_doc, gs| {
+                gs.set("ca", Object::string_literal("EXTGS-CA-MARK"));
+            }),
+        ),
+        (
+            "extgstate bool string",
+            extgstate_break_fixture(|_doc, gs| {
+                gs.set("SA", Object::string_literal("EXTGS-SA-MARK"));
+            }),
+        ),
+        (
+            "extgstate BM wrong",
+            extgstate_break_fixture(|_doc, gs| {
+                gs.set("BM", 3);
+            }),
+        ),
+        (
+            "extgstate dash wrong",
+            extgstate_break_fixture(|_doc, gs| {
+                gs.set("D", Object::string_literal("EXTGS-D-MARK"));
+            }),
+        ),
+        (
+            "extgstate SMask S string",
+            extgstate_break_fixture(|_doc, gs| {
+                let mask = gs
+                    .get_mut(b"SMask")
+                    .ok()
+                    .and_then(|value| match value {
+                        Object::Dictionary(dict) => Some(dict),
+                        _ => None,
+                    })
+                    .expect("mask dictionary");
+                mask.set("S", Object::string_literal("EXTGS-S-MARK"));
+            }),
+        ),
+        (
+            "extgstate SMask BC string",
+            extgstate_break_fixture(|_doc, gs| {
+                let mask = gs
+                    .get_mut(b"SMask")
+                    .ok()
+                    .and_then(|value| match value {
+                        Object::Dictionary(dict) => Some(dict),
+                        _ => None,
+                    })
+                    .expect("mask dictionary");
+                mask.set("BC", Object::string_literal("EXTGS-BC-MARK"));
+            }),
+        ),
+        (
+            "extgstate SMask TR wrong",
+            extgstate_break_fixture(|_doc, gs| {
+                let mask = gs
+                    .get_mut(b"SMask")
+                    .ok()
+                    .and_then(|value| match value {
+                        Object::Dictionary(dict) => Some(dict),
+                        _ => None,
+                    })
+                    .expect("mask dictionary");
+                mask.set("TR", Object::string_literal("EXTGS-TR-MARK"));
+            }),
+        ),
+        (
+            "extgstate halftone unsupported",
+            extgstate_break_fixture(|_doc, gs| {
+                gs.set("HT", Object::string_literal("EXTGS-HT-MARK"));
+            }),
+        ),
+    ];
+    for (label, source) in cases {
+        let error = clean_pdf(&source, &[0]).expect_err(label);
+        assert_eq!(error.code, CleanRefusalCode::UnsupportedStructure, "{label}");
+    }
+}

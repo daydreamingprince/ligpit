@@ -1274,48 +1274,177 @@ impl Cleaner<'_, '_> {
         let mut fresh = Dictionary::new();
         for (key, value) in dict.iter() {
             match key.as_slice() {
-                b"SMask" => match self.deref_id(value)?.1 {
-                    Object::Name(_) => fresh.set(key.clone(), self.plain(value)?),
-                    Object::Dictionary(mask) => {
-                        let mut out = Dictionary::new();
-                        for (mask_key, mask_value) in mask.iter() {
-                            match mask_key.as_slice() {
-                                b"G" => {
-                                    let form = self.import_form(mask_value, caller)?;
-                                    out.set("G", Object::Reference(form));
-                                }
-                                b"S" | b"BC" | b"TR" => {
-                                    out.set(mask_key.clone(), self.plain(mask_value)?);
-                                }
-                                _ => {}
-                            }
-                        }
-                        need!(
-                            UnsupportedStructure,
-                            out.get(b"G").is_ok(),
-                            "soft mask lacks G"
-                        );
-                        fresh.set("SMask", Object::Dictionary(out));
-                    }
-                    _ => return fail(C::UnsupportedStructure, "soft mask has an unknown form"),
-                },
-                b"Font" => {
-                    let fonts = match self.deref_id(value)?.1 {
-                        Object::Array(items) => items,
-                        _ => {
-                            return fail(C::UnsupportedStructure, "ExtGState Font is not an array")
-                        }
+                b"Type" => {
+                    let (_, resolved) = self.deref_id(value)?;
+                    need!(
+                        UnsupportedStructure,
+                        resolved.as_name().ok() == Some(b"ExtGState".as_slice()),
+                        "ExtGState Type is not ExtGState"
+                    );
+                    fresh.set("Type", Object::Name(b"ExtGState".to_vec()));
+                }
+                b"LW" | b"ML" | b"FL" | b"SM" | b"CA" | b"ca" => {
+                    let resolved = self.deref_id(value)?.1;
+                    need!(
+                        UnsupportedStructure,
+                        plain_number(&resolved),
+                        "ExtGState numeric field is not a number"
+                    );
+                    fresh.set(key.clone(), resolved);
+                }
+                b"LC" | b"LJ" | b"OPM" => {
+                    let resolved = self.deref_id(value)?.1;
+                    need!(
+                        UnsupportedStructure,
+                        plain_int(&resolved).is_some(),
+                        "ExtGState integer field is not an integer"
+                    );
+                    fresh.set(key.clone(), resolved);
+                }
+                b"OP" | b"op" | b"SA" | b"AIS" | b"TK" => {
+                    let resolved = self.deref_id(value)?.1;
+                    need!(
+                        UnsupportedStructure,
+                        matches!(resolved, Object::Boolean(_)),
+                        "ExtGState boolean field is not a boolean"
+                    );
+                    fresh.set(key.clone(), resolved);
+                }
+                b"RI" => {
+                    let resolved = self.deref_id(value)?.1;
+                    need!(
+                        UnsupportedStructure,
+                        resolved.as_name().is_ok(),
+                        "ExtGState RI is not a name"
+                    );
+                    fresh.set("RI", resolved);
+                }
+                b"D" => {
+                    let (_, resolved) = self.deref_id(value)?;
+                    let Object::Array(items) = &resolved else {
+                        return fail(C::UnsupportedStructure, "ExtGState D is not an array");
                     };
                     need!(
                         UnsupportedStructure,
-                        fonts.len() == 2,
+                        items.len() == 2,
+                        "ExtGState D has the wrong size"
+                    );
+                    let Object::Array(dashes) = &items[0] else {
+                        return fail(
+                            C::UnsupportedStructure,
+                            "ExtGState dash array is not an array",
+                        );
+                    };
+                    need!(
+                        UnsupportedStructure,
+                        dashes.iter().all(plain_number) && plain_number(&items[1]),
+                        "ExtGState dash entries are not numbers"
+                    );
+                    fresh.set("D", resolved);
+                }
+                b"BM" => {
+                    let (_, resolved) = self.deref_id(value)?;
+                    match &resolved {
+                        Object::Name(_) => {}
+                        Object::Array(items) => {
+                            need!(
+                                UnsupportedStructure,
+                                !items.is_empty() && items.iter().all(|item| item.as_name().is_ok()),
+                                "ExtGState BM array is invalid"
+                            );
+                        }
+                        _ => {
+                            return fail(
+                                C::UnsupportedStructure,
+                                "ExtGState BM is not a name or array",
+                            )
+                        }
+                    }
+                    fresh.set("BM", resolved);
+                }
+                b"Font" => {
+                    let (_, resolved) = self.deref_id(value)?;
+                    let Object::Array(items) = resolved else {
+                        return fail(C::UnsupportedStructure, "ExtGState Font is not an array");
+                    };
+                    need!(
+                        UnsupportedStructure,
+                        items.len() == 2,
                         "ExtGState Font array has the wrong size"
                     );
-                    let font = self.import_font(&fonts[0])?;
-                    let size = self.plain(&fonts[1])?;
+                    let font = self.import_font(&items[0])?;
+                    let size = self.deref_id(&items[1])?.1;
+                    need!(
+                        UnsupportedStructure,
+                        plain_number(&size),
+                        "ExtGState Font size is not a number"
+                    );
                     fresh.set("Font", Object::Array(vec![font, size]));
                 }
-                _ => fresh.set(key.clone(), self.plain(value)?),
+                b"SMask" => {
+                    let (_, resolved) = self.deref_id(value)?;
+                    match resolved {
+                        Object::Name(name) => {
+                            fresh.set("SMask", Object::Name(name));
+                        }
+                        Object::Dictionary(mask) => {
+                            let mut out = Dictionary::new();
+                            for (mask_key, mask_value) in mask.iter() {
+                                match mask_key.as_slice() {
+                                    b"S" => {
+                                        let (_, resolved) = self.deref_id(mask_value)?;
+                                        let name = resolved.as_name().map_err(|_| {
+                                            refusal(C::UnsupportedStructure, "soft mask S is not a name")
+                                        })?;
+                                        out.set("S", Object::Name(name.to_vec()));
+                                    }
+                                    b"G" => {
+                                        let form = self.import_form(mask_value, caller)?;
+                                        out.set("G", Object::Reference(form));
+                                    }
+                                    b"BC" => {
+                                        let (_, resolved) = self.deref_id(mask_value)?;
+                                        need!(
+                                            UnsupportedStructure,
+                                            valid_number_array(&resolved, None),
+                                            "soft mask BC is not a number array"
+                                        );
+                                        out.set("BC", resolved);
+                                    }
+                                    b"TR" => {
+                                        out.set("TR", self.import_function_at(mask_value, 0)?);
+                                    }
+                                    _ => {}
+                                }
+                            }
+                            need!(
+                                UnsupportedStructure,
+                                out.get(b"G").is_ok(),
+                                "soft mask lacks G"
+                            );
+                            fresh.set("SMask", Object::Dictionary(out));
+                        }
+                        _ => return fail(C::UnsupportedStructure, "soft mask has an unknown form"),
+                    }
+                }
+                b"BG" | b"BG2" | b"UCR" | b"UCR2" | b"TR2" => {
+                    fresh.set(key.clone(), self.import_function_at(value, 0)?);
+                }
+                b"TR" => {
+                    let (_, resolved) = self.deref_id(value)?;
+                    if let Object::Name(name) = resolved {
+                        fresh.set("TR", Object::Name(name));
+                    } else {
+                        fresh.set("TR", self.import_function_at(value, 0)?);
+                    }
+                }
+                b"HT" => {
+                    return fail(
+                        C::UnsupportedStructure,
+                        "halftone dictionaries are not supported",
+                    )
+                }
+                _ => {}
             }
         }
         Ok(Object::Reference(self.out_add(Object::Dictionary(fresh))?))

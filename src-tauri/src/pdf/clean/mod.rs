@@ -736,6 +736,10 @@ pub(super) fn plain_int(object: &Object) -> Option<i64> {
     }
 }
 
+pub(super) fn plain_number(object: &Object) -> bool {
+    matches!(object, Object::Integer(_) | Object::Real(_))
+}
+
 pub(super) fn valid_even_number_array(object: &Object) -> bool {
     let Object::Array(items) = object else {
         return false;

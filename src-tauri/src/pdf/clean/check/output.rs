@@ -1511,25 +1511,101 @@ impl<'a> BOutputChecker<'a> {
             return Ok(());
         }
         let dict = b_dict(self.resolve(object)?)?;
+        b_allowed(
+            dict,
+            &[
+                "Type", "LW", "LC", "LJ", "ML", "D", "RI", "OP", "op", "OPM", "Font", "BG",
+                "BG2", "UCR", "UCR2", "TR", "TR2", "FL", "SM", "SA", "BM", "SMask", "CA", "ca",
+                "AIS", "TK",
+            ],
+        )?;
         for (key, value) in dict.iter() {
             match key.as_slice() {
-                b"SMask" => match self.resolve(value)? {
-                    Object::Name(_) => self.validate_support(value, depth + 1)?,
-                    Object::Dictionary(mask) => {
-                        b_allowed(mask, &["S", "BC", "TR", "G"])?;
-                        let g = b_req(mask, b"G", C::UnexpectedEntry, "soft mask lacks G")?;
-                        self.validate_form_object(g, depth + 1)?;
-                        for (mask_key, mask_value) in mask.iter() {
-                            if mask_key.as_slice() != b"G" {
-                                self.validate_support(mask_value, depth + 1)?;
-                            }
+                b"Type" => {
+                    self.mark_ref(value)?;
+                    need!(
+                        UnexpectedEntry,
+                        self.resolve(value)?.as_name().ok() == Some(b"ExtGState".as_slice()),
+                        "ExtGState Type is missing or wrong"
+                    );
+                }
+                b"LW" | b"ML" | b"FL" | b"SM" | b"CA" | b"ca" => {
+                    self.mark_ref(value)?;
+                    need!(
+                        UnexpectedStructure,
+                        plain_number(self.resolve(value)?),
+                        "ExtGState numeric field is not a number"
+                    );
+                }
+                b"LC" | b"LJ" | b"OPM" => {
+                    self.mark_ref(value)?;
+                    need!(
+                        UnexpectedStructure,
+                        plain_int(self.resolve(value)?).is_some(),
+                        "ExtGState integer field is not an integer"
+                    );
+                }
+                b"OP" | b"op" | b"SA" | b"AIS" | b"TK" => {
+                    self.mark_ref(value)?;
+                    need!(
+                        UnexpectedStructure,
+                        matches!(self.resolve(value)?, Object::Boolean(_)),
+                        "ExtGState boolean field is not a boolean"
+                    );
+                }
+                b"RI" => {
+                    self.mark_ref(value)?;
+                    need!(
+                        UnexpectedStructure,
+                        self.resolve(value)?.as_name().is_ok(),
+                        "ExtGState RI is not a name"
+                    );
+                }
+                b"D" => {
+                    self.mark_ref(value)?;
+                    let Object::Array(items) = self.resolve(value)? else {
+                        return fail(C::UnexpectedStructure, "ExtGState D is not an array");
+                    };
+                    need!(
+                        UnexpectedStructure,
+                        items.len() == 2,
+                        "ExtGState D has the wrong size"
+                    );
+                    let Object::Array(dashes) = self.resolve(&items[0])? else {
+                        return fail(
+                            C::UnexpectedStructure,
+                            "ExtGState dash array is not an array",
+                        );
+                    };
+                    need!(
+                        UnexpectedStructure,
+                        dashes.iter().all(|item| matches!(item, Object::Integer(_) | Object::Real(_)))
+                            && plain_number(self.resolve(&items[1])?),
+                        "ExtGState dash entries are not numbers"
+                    );
+                }
+                b"BM" => {
+                    self.mark_ref(value)?;
+                    match self.resolve(value)? {
+                        Object::Name(_) => {}
+                        Object::Array(items) => {
+                            need!(
+                                UnexpectedStructure,
+                                !items.is_empty() && items.iter().all(|item| item.as_name().is_ok()),
+                                "ExtGState BM array is invalid"
+                            );
+                        }
+                        _ => {
+                            return fail(
+                                C::UnexpectedStructure,
+                                "ExtGState BM is not a name or array",
+                            )
                         }
                     }
-                    _ => return fail(C::UnexpectedStructure, "soft mask has an unknown form"),
-                },
+                }
                 b"Font" => {
-                    let array = self.resolve(value)?;
-                    let Object::Array(items) = array else {
+                    self.mark_ref(value)?;
+                    let Object::Array(items) = self.resolve(value)? else {
                         return fail(C::UnexpectedStructure, "ExtGState Font is not an array");
                     };
                     need!(
@@ -1538,9 +1614,62 @@ impl<'a> BOutputChecker<'a> {
                         "ExtGState Font array has the wrong size"
                     );
                     self.validate_font(&items[0], depth + 1)?;
-                    self.validate_support(&items[1], depth + 1)?;
+                    self.mark_ref(&items[1])?;
+                    need!(
+                        UnexpectedStructure,
+                        plain_number(self.resolve(&items[1])?),
+                        "ExtGState Font size is not a number"
+                    );
                 }
-                _ => self.validate_support(value, depth + 1)?,
+                b"SMask" => {
+                    self.mark_ref(value)?;
+                    match self.resolve(value)? {
+                        Object::Name(_) => {}
+                        Object::Dictionary(mask) => {
+                            b_allowed(mask, &["S", "G", "BC", "TR"])?;
+                            if let Ok(value) = mask.get(b"S") {
+                                self.mark_ref(value)?;
+                                need!(
+                                    UnexpectedStructure,
+                                    self.resolve(value)?.as_name().is_ok(),
+                                    "soft mask S is not a name"
+                                );
+                            }
+                            let g = b_req(mask, b"G", C::UnexpectedEntry, "soft mask lacks G")?;
+                            self.validate_form_object(g, depth + 1)?;
+                            if let Ok(value) = mask.get(b"BC") {
+                                self.mark_ref(value)?;
+                                need!(
+                                    UnexpectedStructure,
+                                    valid_number_array(self.resolve(value)?, None),
+                                    "soft mask BC is not a number array"
+                                );
+                            }
+                            if let Ok(value) = mask.get(b"TR") {
+                                self.validate_function(value, depth + 1)?;
+                            }
+                        }
+                        _ => {
+                            return fail(C::UnexpectedStructure, "soft mask has an unknown form")
+                        }
+                    }
+                }
+                b"BG" | b"BG2" | b"UCR" | b"UCR2" | b"TR2" => {
+                    self.validate_function(value, depth + 1)?;
+                }
+                b"TR" => {
+                    if self.resolve(value)?.as_name().is_ok() {
+                        self.mark_ref(value)?;
+                    } else {
+                        self.validate_function(value, depth + 1)?;
+                    }
+                }
+                _ => {
+                    return fail(
+                        C::UnexpectedEntry,
+                        "unexpected graphics state entry",
+                    )
+                }
             }
         }
         Ok(())
