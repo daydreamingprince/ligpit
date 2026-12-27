@@ -158,8 +158,8 @@ export const MONEYPAGE_SCENES: Record<string, MoneyPageScene> = {
   'moneypage-one': scene('Money page, one paper', () => [['2026-12-21', 'Kopi Alon', 'Eating out', '28500']]),
   'moneypage-settle': scene('Money page, settling', () => ORDINARY, (key) => key('s')),
   'moneypage-paper': scene('Money page, a paper brought out', () => ORDINARY, (_, click) => click('[data-line="paper:7023"]')),
-  'moneypage-shop': scene('Money page, by shop', () => ORDINARY, (_, click) => click('[aria-label="Print the month as"] button:nth-child(3)')),
-  'moneypage-drawer': scene('Money page, by drawer', () => ORDINARY, (_, click) => click('[aria-label="Print the month as"] button:nth-child(2)')),
+  'moneypage-shop': scene('Money page, by shop', () => ORDINARY, (_, click) => click('[aria-label="Group the month"] button:nth-child(3)')),
+  'moneypage-drawer': scene('Money page, by drawer', () => ORDINARY, (_, click) => click('[aria-label="Group the month"] button:nth-child(2)')),
   'moneypage-problems': { title: 'Money page, papers that could not be read', make: troubled },
   'moneypage-covered': scene('Money page, amounts covered', () => ORDINARY, (key) => key('h')),
 };

@@ -247,8 +247,16 @@ export function MoneyBook({ onLook, onBack, onAnnounce, covered: under, revision
         settle();
       }
     };
+    // Command keys are taken on the way down, before the app's own Undo marks them as handled.
+    const early = (event: KeyboardEvent) => {
+      if (event.metaKey || event.ctrlKey) keys(event);
+    };
+    window.addEventListener('keydown', early, true);
     window.addEventListener('keydown', keys);
-    return () => window.removeEventListener('keydown', keys);
+    return () => {
+      window.removeEventListener('keydown', early, true);
+      window.removeEventListener('keydown', keys);
+    };
   });
 
   const nearest = (() => {
@@ -355,7 +363,7 @@ export function MoneyBook({ onLook, onBack, onAnnounce, covered: under, revision
                 {doubles.map((double) => {
                   const papers = double.ids.flatMap((id) => byId.get(id) ?? []);
                   return (
-                    <article className="ask" key={double.countId} aria-label="Is this one payment?">
+                    <article className="ask" role="article" key={double.countId} aria-label="Is this one payment?">
                       <h3>Is this one payment?</h3>
                       <p>{double.reason}</p>
                       <ul>
@@ -381,8 +389,8 @@ export function MoneyBook({ onLook, onBack, onAnnounce, covered: under, revision
           {book.papers.length > 0 && <aside className="mp-tools" aria-label="The receipt">
             {view === 'month' && (
               <div>
-                <h2 className="side-title">Print the month as</h2>
-                {seg('Print the month as', layout, [['list', 'Every paper', ''], ['drawer', 'By drawer', ''], ['shop', 'By shop', '']], (v) => { setLayout(v); setChosen(null); })}
+                <h2 className="side-title">Group the month</h2>
+                {seg('Group the month', layout, [['list', 'Every paper', ''], ['drawer', 'By drawer', ''], ['shop', 'By shop', '']], (v) => { setLayout(v); setChosen(null); })}
               </div>
             )}
             <div>

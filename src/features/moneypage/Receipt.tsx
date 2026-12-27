@@ -83,7 +83,7 @@ function Row({ row, chosen, onPick, onMonth }: { row: SheetRow } & Omit<Props, '
 export const Receipt = memo(function Receipt({ label, rows, ...rest }: Props) {
   return (
     <div className={`rc-lift mp-lift${rows.length > LONG ? ' mp-long' : ''}`}>
-      <article className="rc mp-rc" aria-label={label}>
+      <article className="rc mp-rc" role="article" aria-label={label}>
         <header className="rc-head">
           <svg viewBox="13 8 81 91" width="22" height="25" aria-hidden="true"><path fill="currentColor" fillRule="evenodd" d={MARK} /></svg>
           <p className="rc-brand">Ligpit</p>

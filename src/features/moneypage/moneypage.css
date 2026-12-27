@@ -56,7 +56,7 @@
 .mp-veil { display: flex; align-items: center; justify-content: center; border-radius: 3px; background: repeating-linear-gradient(-45deg, var(--color-kraft) 0 8px, var(--color-kraft-pressed) 8px 16px); color: var(--color-kraft-ink); font-size: 0.75rem; font-weight: var(--weight-semibold); max-width: 100%; }
 
 .mp-settle .behind-head { margin-bottom: 8px; }
-.mp-settle .behind-head .side-title { color: inherit; }
+.mp-settle .behind-head .side-title, .mp-settle .behind-head .tb:not(:hover) { color: inherit; }
 .mp-peek { display: block; width: 100%; margin-bottom: 8px; }
 .mp-ask { margin-top: 8px; font-weight: var(--weight-medium); }
 .mp-amount { display: flex; flex-direction: column; gap: 2px; margin-top: 8px; font-size: 0.75rem; }
