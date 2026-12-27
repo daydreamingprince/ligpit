@@ -365,3 +365,103 @@ fn web_links_stay_on_kept_pages_and_other_links_and_hidden_fields_go() {
         .any(|text| text.contains("REMOVE-LINK-PAGE-ONE")));
     assert_kept_pages_render_same(&source, &keep, &output, "links");
 }
+
+#[test]
+fn a_uri_shared_with_a_removed_page_keeps_only_the_kept_link() {
+    const SHARED_URI: &str = "https://example.invalid/shared-LINK-SHARED-URI-MARK";
+    let mut doc = Document::with_version("1.7");
+    let pages_id = doc.new_object_id();
+    let font = add_helvetica(&mut doc);
+    let resources = doc.add_object(dictionary! { "Font" => dictionary! { "F1" => font } });
+    let kept_content = doc.add_object(stream_text(
+        "BT /F1 12 Tf 40 720 Td (KEEP-SHARED-URI-PAGE) Tj ET",
+    ));
+    let removed_content = doc.add_object(stream_text(
+        "BT /F1 12 Tf 40 720 Td (REMOVED-SHARED-URI-PAGE) Tj ET",
+    ));
+    let kept_link = doc.add_object(dictionary! {
+        "Type" => "Annot",
+        "Subtype" => "Link",
+        "Rect" => vec![50.into(), 680.into(), 200.into(), 700.into()],
+        "A" => uri_action(Object::string_literal(SHARED_URI)),
+        "Contents" => Object::string_literal("KEPT-SHARED-LINK-NOTE-MARK"),
+    });
+    let removed_link = doc.add_object(dictionary! {
+        "Type" => "Annot",
+        "Subtype" => "Link",
+        "Rect" => vec![50.into(), 680.into(), 200.into(), 700.into()],
+        "A" => {
+            let mut action = dictionary! {
+                "Type" => "Action",
+                "S" => "URI",
+                "URI" => Object::string_literal(SHARED_URI),
+            };
+            action.set("Next", Object::string_literal("REMOVED-SHARED-LINK-NEXT-MARK"));
+            Object::Dictionary(action)
+        },
+        "Contents" => Object::string_literal("REMOVED-SHARED-LINK-NOTE-MARK"),
+    });
+    let removed_other = doc.add_object(dictionary! {
+        "Type" => "Annot",
+        "Subtype" => "Link",
+        "Rect" => vec![50.into(), 640.into(), 200.into(), 660.into()],
+        "A" => uri_action(Object::string_literal(
+            "https://example.invalid/removed-LINK-REMOVED-ONLY-URI-MARK",
+        )),
+    });
+    let kept_page = doc.add_object(page_object(
+        pages_id,
+        Some(resources.into()),
+        Object::Reference(kept_content),
+        Some(vec![Object::Reference(kept_link)]),
+    ));
+    let removed_page = doc.add_object(page_object(
+        pages_id,
+        Some(resources.into()),
+        Object::Reference(removed_content),
+        Some(vec![
+            Object::Reference(removed_link),
+            Object::Reference(removed_other),
+        ]),
+    ));
+    doc.objects.insert(
+        pages_id,
+        dictionary! {
+            "Type" => "Pages",
+            "Kids" => vec![Object::Reference(kept_page), Object::Reference(removed_page)],
+            "Count" => 2,
+        }
+        .into(),
+    );
+    let catalog = doc.add_object(dictionary! { "Type" => "Catalog", "Pages" => pages_id });
+    doc.trailer.set("Root", catalog);
+    let source = save(&mut doc);
+    let output = clean_pdf(&source, &[0]).expect("shared URI fixture cleans");
+    let doc = strict_doc(&output);
+    let annots = page_annots(&doc, 0);
+    assert_eq!(annots.len(), 1, "only the kept link remains");
+    let action = annots[0].get(b"A").unwrap().as_dict().unwrap();
+    let Object::String(uri, _) = action.get(b"URI").unwrap() else {
+        panic!("URI string");
+    };
+    assert_eq!(uri, SHARED_URI.as_bytes());
+    assert_eq!(object_keys(annots[0]), ["A", "Rect", "Subtype", "Type"]);
+    let places = common::pdf_clean_break_search::places_many(
+        &output,
+        &[
+            "KEPT-SHARED-LINK-NOTE-MARK",
+            "REMOVED-SHARED-LINK-NEXT-MARK",
+            "REMOVED-SHARED-LINK-NOTE-MARK",
+            "LINK-REMOVED-ONLY-URI-MARK",
+            "REMOVED-SHARED-URI-PAGE",
+        ],
+    );
+    for found in places {
+        assert!(found.is_empty(), "removed marker found in {found:?}");
+    }
+    assert!(
+        !common::pdf_clean_break_search::places(&output, "LINK-SHARED-URI-MARK").is_empty(),
+        "shared URI stays on the kept link"
+    );
+    assert_kept_pages_render_same(&source, &[0], &output, "shared URI");
+}

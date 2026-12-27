@@ -509,6 +509,12 @@ impl<'a> Walker<'a> {
             if matches!(super::b_nm(annot, b"Subtype"), Some(b"Link" | b"Popup")) {
                 continue;
             }
+            if let Ok(object) = annot.get(b"F") {
+                let flags = b_obj(doc, object)?.as_i64().unwrap_or(0);
+                if flags & (2 | 32) != 0 {
+                    continue;
+                }
+            }
             let target = annot.get(b"Rect").ok().and_then(|v| rect(doc, v));
             let normal = annot
                 .get(b"AP")

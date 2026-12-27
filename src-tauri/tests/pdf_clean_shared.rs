@@ -275,3 +275,175 @@ fn shared_content_whose_kept_font_hides_the_removed_words_is_refused() {
     let refusal = clean_pdf(&source, &[0]).expect_err("the shared words are hidden on the kept page");
     assert_eq!(refusal.code, CleanRefusalCode::SharedHiddenContent);
 }
+
+#[test]
+fn shared_form_text_rendered_with_different_fonts_is_refused() {
+    use common::pdf_clean_fixtures::form_xobject;
+    let mut doc = Document::with_version("1.7");
+    let pages_id = doc.new_object_id();
+    let removed_font = add_helvetica(&mut doc);
+    let mut differences = Vec::new();
+    for code in (65..=90).chain(std::iter::once(45)) {
+        differences.push(Object::Integer(code));
+        differences.push(Object::Name(b"space".to_vec()));
+    }
+    let kept_font = doc.add_object(dictionary! {
+        "Type" => "Font",
+        "Subtype" => "Type1",
+        "BaseFont" => "Helvetica",
+        "Encoding" => dictionary! {
+            "Type" => "Encoding",
+            "BaseEncoding" => "WinAnsiEncoding",
+            "Differences" => differences,
+        },
+    });
+    let form = form_xobject(
+        &mut doc,
+        "BT /F1 12 Tf 48 700 Td (SHARED-FORM-QUIET-MARK) Tj ET",
+        None,
+        [0.0, 0.0, 612.0, 792.0],
+    );
+    let kept_content = doc.add_object(stream_text("q /Fm Do Q"));
+    let removed_content = doc.add_object(stream_text("q /Fm Do Q"));
+    let kept_resources = doc.add_object(dictionary! {
+        "Font" => dictionary! { "F1" => kept_font },
+        "XObject" => dictionary! { "Fm" => form },
+    });
+    let removed_resources = doc.add_object(dictionary! {
+        "Font" => dictionary! { "F1" => removed_font },
+        "XObject" => dictionary! { "Fm" => form },
+    });
+    let kept = doc.add_object(page_object(
+        pages_id,
+        Some(Object::Reference(kept_resources)),
+        Object::Reference(kept_content),
+        None,
+    ));
+    let removed = doc.add_object(page_object(
+        pages_id,
+        Some(Object::Reference(removed_resources)),
+        Object::Reference(removed_content),
+        None,
+    ));
+    doc.objects.insert(
+        pages_id,
+        dictionary! {
+            "Type" => "Pages",
+            "Kids" => vec![Object::Reference(kept), Object::Reference(removed)],
+            "Count" => 2,
+        }
+        .into(),
+    );
+    let catalog = doc.add_object(dictionary! { "Type" => "Catalog", "Pages" => pages_id });
+    doc.trailer.set("Root", catalog);
+    let source = save(&mut doc);
+    let refusal = clean_pdf(&source, &[0]).expect_err("shared form text is hidden on kept page");
+    assert_eq!(refusal.code, CleanRefusalCode::SharedHiddenContent);
+}
+
+fn shared_form_with_caller_ops(kept_ops: &str, removed_ops: &str) -> Vec<u8> {
+    use common::pdf_clean_fixtures::form_xobject;
+    let mut doc = Document::with_version("1.7");
+    let pages_id = doc.new_object_id();
+    let font = add_helvetica(&mut doc);
+    let form = form_xobject(
+        &mut doc,
+        "BT /F1 12 Tf 48 700 Td (SHARED-CALLER-STATE-QUIET-MARK) Tj ET",
+        None,
+        [0.0, 0.0, 612.0, 792.0],
+    );
+    let resources = doc.add_object(dictionary! {
+        "Font" => dictionary! { "F1" => font },
+        "XObject" => dictionary! { "Fm" => form },
+    });
+    let kept_content = doc.add_object(stream_text(kept_ops));
+    let removed_content = doc.add_object(stream_text(removed_ops));
+    let kept = doc.add_object(page_object(
+        pages_id,
+        Some(Object::Reference(resources)),
+        Object::Reference(kept_content),
+        None,
+    ));
+    let removed = doc.add_object(page_object(
+        pages_id,
+        Some(Object::Reference(resources)),
+        Object::Reference(removed_content),
+        None,
+    ));
+    doc.objects.insert(
+        pages_id,
+        dictionary! {
+            "Type" => "Pages",
+            "Kids" => vec![Object::Reference(kept), Object::Reference(removed)],
+            "Count" => 2,
+        }
+        .into(),
+    );
+    let catalog = doc.add_object(dictionary! { "Type" => "Catalog", "Pages" => pages_id });
+    doc.trailer.set("Root", catalog);
+    save(&mut doc)
+}
+
+#[test]
+fn shared_text_hidden_by_kept_text_render_mode_is_refused() {
+    let source = shared_form_with_caller_ops("q 3 Tr /Fm Do Q", "q 0 Tr /Fm Do Q");
+    let refusal = clean_pdf(&source, &[0]).expect_err("kept page renders shared text invisible");
+    assert_eq!(refusal.code, CleanRefusalCode::SharedHiddenContent);
+}
+
+#[test]
+fn shared_form_only_in_a_hidden_annotation_on_the_kept_page_is_refused() {
+    use common::pdf_clean_fixtures::form_xobject;
+    let mut doc = Document::with_version("1.7");
+    let pages_id = doc.new_object_id();
+    let font = add_helvetica(&mut doc);
+    let form = form_xobject(
+        &mut doc,
+        "BT /F1 12 Tf 48 700 Td (SHARED-HIDDEN-ANNOT-QUIET-MARK) Tj ET",
+        None,
+        [0.0, 0.0, 612.0, 792.0],
+    );
+    let resources = doc.add_object(dictionary! {
+        "Font" => dictionary! { "F1" => font },
+        "XObject" => dictionary! { "Fm" => form },
+    });
+    let kept_content = doc.add_object(stream_text(
+        "BT /F1 12 Tf 48 760 Td (KEEP-HIDDEN-ANNOT-PAGE) Tj ET",
+    ));
+    let removed_content = doc.add_object(stream_text(
+        "BT /F1 12 Tf 48 760 Td (REMOVED-HIDDEN-ANNOT-PAGE) Tj ET\nq /Fm Do Q",
+    ));
+    let annot = doc.add_object(dictionary! {
+        "Type" => "Annot",
+        "Subtype" => "Square",
+        "Rect" => vec![0.into(), 0.into(), 612.into(), 792.into()],
+        "F" => 2,
+        "AP" => dictionary! { "N" => form },
+    });
+    let kept = doc.add_object(page_object(
+        pages_id,
+        Some(Object::Reference(resources)),
+        Object::Reference(kept_content),
+        Some(vec![Object::Reference(annot)]),
+    ));
+    let removed = doc.add_object(page_object(
+        pages_id,
+        Some(Object::Reference(resources)),
+        Object::Reference(removed_content),
+        None,
+    ));
+    doc.objects.insert(
+        pages_id,
+        dictionary! {
+            "Type" => "Pages",
+            "Kids" => vec![Object::Reference(kept), Object::Reference(removed)],
+            "Count" => 2,
+        }
+        .into(),
+    );
+    let catalog = doc.add_object(dictionary! { "Type" => "Catalog", "Pages" => pages_id });
+    doc.trailer.set("Root", catalog);
+    let source = save(&mut doc);
+    let refusal = clean_pdf(&source, &[0]).expect_err("hidden annotation form is not shown on kept page");
+    assert_eq!(refusal.code, CleanRefusalCode::SharedHiddenContent);
+}
