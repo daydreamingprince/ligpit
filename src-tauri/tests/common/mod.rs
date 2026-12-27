@@ -1,6 +1,12 @@
 //! Shared helpers for filesystem integration tests. All data is synthetic.
 #![allow(dead_code)]
 
+pub mod pdf_clean_fixtures;
+pub mod pdf_clean_fixtures_more;
+pub mod pdf_clean_fixtures_ui;
+pub mod pdf_clean_random_support;
+pub mod pdf_clean_support;
+
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
