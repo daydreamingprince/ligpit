@@ -28,6 +28,7 @@ pub mod files;
 pub mod links;
 pub mod login_start;
 pub mod money;
+pub mod money_book;
 pub mod qr;
 pub mod reminders;
 pub mod remove;
@@ -40,6 +41,7 @@ pub use files::{
     ReminderView, ShelfSummary, SuggestionView, UndoResult,
 };
 pub use money::MoneyPaperView;
+pub use money_book::{BookPaper, BookProblem, MoneyBook, PossibleDouble};
 pub use qr::{QrBox, QrFound, QrLinkFlags, QrLinkPreview, QrOpened};
 pub use reminders::ReminderRow;
 pub use remove::{RemovalCheck, RemoveResult};
