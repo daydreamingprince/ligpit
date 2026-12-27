@@ -6,8 +6,7 @@
  * - `money_book() -> Book`
  *   Every filed paper that is money, INCLUDING the ones with no amount (`totalMinor: null`),
  *   with its drawer, plus the possible doubles and the computer's date. A paper marked
- *   "not a payment" may be left out. (`ipc.ts` names a `money_list`, but the core has none,
- *   and its shape has no drawer and no papers without an amount.)
+ *   "not a payment" may be left out.
  * - `money_decide_double(ids, decision: 'same' | 'different' | null)`
  *   Saved beside the papers, so a rebuild keeps the answer. `null` asks again.
  *   The core also finds the groups: same shop, amount and currency, close dates, or one reference.

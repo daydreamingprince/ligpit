@@ -2,7 +2,6 @@ import type { ChangelogEntry } from '../lib/changelog';
 import type { ImportedFile } from '../lib/ipc';
 import type { FakeCore, Scenario } from './fakeCore';
 import { formatMoney, formatNumber } from '../features/money/money';
-import { moneyDemo } from './moneyDemo';
 import { fake, many } from './papers';
 import { reminderScenes } from '../features/reminders/scenes';
 import { updateScenes } from '../features/update/scenes';
@@ -19,7 +18,7 @@ export interface Scene {
   title: string;
   scenario: Scenario;
   /** A hidden screen opened only for the development page; the app has no way in. */
-  place?: 'money' | 'codes';
+  place?: 'codes';
   /** Events to send once the window is listening. */
   after?: (core: FakeCore) => Promise<unknown> | void;
   /** Replaces the bundled changelog on the What's new screen. */
@@ -49,17 +48,7 @@ const openWhatsNew = async () => {
 };
 const news = (title: string, whatsNew?: Scene['whatsNew']): Scene => ({ title, scenario: desk('warranty'), after: openWhatsNew, whatsNew });
 
-// The Money page and the amount in the filing sentence.
-const moneyPage = (title: string, money = moneyDemo(), after?: () => void): Scene => ({
-  title,
-  scenario: { ...desk('warranty'), money },
-  place: 'money',
-  after: async () => {
-    if (!after) return;
-    await new Promise((done) => setTimeout(done, 400));
-    after();
-  },
-});
+// The amount in the filing sentence.
 const amount = (title: string, key: string, money: NonNullable<ReturnType<typeof fake>['suggestion']['money']>): Scene => {
   const paper = fake(1, key);
   paper.suggestion.money = money;
@@ -84,29 +73,8 @@ const filedAmountScene = (title: string, money?: NonNullable<ReturnType<typeof f
   };
 };
 const read = { totalMinor: '124000', currency: 'PHP', moneyDirection: 'out' as const, amountNeedsCheck: false, currencyIsGuess: false };
-const keyOn = (key: string) => () => void window.dispatchEvent(new KeyboardEvent('keydown', { key }));
 
 export const SCENES: Record<string, Scene> = {
-  money: moneyPage('Money, this month'),
-  'money-empty': moneyPage('Money, nothing filed yet', moneyDemo([])),
-  'money-first': moneyPage('Money, the first month', moneyDemo([['2026-12-18', 'Fennel & Rye', 'Groceries', '64250'], ['2026-12-21', 'Kopi Alon', 'Eating out', '28500']])),
-  'money-large': moneyPage('Money, very large amounts and no cents', moneyDemo([
-    ['2026-12-04', 'Northlight Shipyard and Marine Supply Company', 'Equipment and heavy repairs', '922337203685477580'],
-    ['2026-12-09', 'Lantern Books', 'Home', '12800', { currency: 'JPY' }],
-    ['2026-12-11', 'Quay Hardware', 'Home', '-4500', { currency: 'JPY' }],
-  ])),
-  'money-year': moneyPage('Money, the year', moneyDemo(), keyOn('y')),
-  'money-year-large': moneyPage(
-    'Money, the year with the largest amounts',
-    moneyDemo(
-      ['01', '02', '03', '04', '05', '06', '07', '08', '09', '10', '11', '12'].map(
-        (month) => [`2026-${month}-15`, 'Corner Shop', 'Home', '123456789'],
-      ),
-    ),
-    keyOn('y'),
-  ),
-  'money-paper': moneyPage('Money, a paper brought out', moneyDemo(), () =>
-    document.querySelector<HTMLElement>('[data-line="PHP/Eating out/Kopi Alon"]')?.click()),
   'amount-known': amount('A receipt with its amount', 'receipt', read),
   'amount-unknown': amount('A receipt with no clear currency', 'receipt', { ...read, currency: null }),
   'amount-doubt': amount('An amount that was hard to read', 'bill', { ...read, totalMinor: '59050', amountNeedsCheck: true }),

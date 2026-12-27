@@ -2,6 +2,7 @@
 import { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
 import type { MoneySetChanges, PossibleDouble } from '../../lib/ipc';
 import type { Slip as Message } from '../desk/deskStore';
+import { focusIsLost } from '../shell/focus';
 import { PlaceHead } from '../shell/PlaceHead';
 import { shortcut } from '../shell/platform';
 import { Slip } from '../shell/Slip';
@@ -42,6 +43,9 @@ export function MoneyBook({ onLook, onBack, onAnnounce, covered: under, revision
   const page = useRef<HTMLDivElement>(null);
   const undos = useRef<(() => Promise<unknown>)[]>([]);
   const busy = useRef(false);
+  const arrived = useRef(false);
+  const focusWish = useRef<{ key: string | null } | null>(null);
+  const [, setFocusN] = useState(0);
 
   const load = useCallback(
     () =>
@@ -95,35 +99,78 @@ export function MoneyBook({ onLook, onBack, onAnnounce, covered: under, revision
     setChosen(null);
     setRound(null);
   };
+  const focusFirst = (key: string | null) => {
+    const root = page.current;
+    if (!root) return;
+    const lines = [...root.querySelectorAll<HTMLElement>('.mp-line')];
+    const wanted = key ? lines.find((el) => el.dataset.line === key) : null;
+    const targets = [
+      wanted,
+      ...lines,
+      ...root.querySelectorAll<HTMLElement>('.mp-jump'),
+      ...root.querySelectorAll<HTMLElement>('.mp-side button'),
+      ...root.querySelectorAll<HTMLElement>('.mp-tools button'),
+      ...root.querySelectorAll<HTMLElement>('.money-when button'),
+      ...root.querySelectorAll<HTMLElement>('.placehead button'),
+    ];
+    const target = targets.find((el) => el && !el.matches(':disabled') && !el.closest('[inert]')) ?? root;
+    target.focus({ preventScroll: false });
+  };
+  const wishFocus = useCallback((key: string | null = null) => {
+    focusWish.current = { key };
+    setFocusN((n) => n + 1);
+  }, []);
+  // The receipt's rows arrive one deferred render after the month changes.
+  const rowsReady = !!book && (!month || shown === month);
+  useEffect(() => {
+    const want = focusWish.current;
+    if (!want || !rowsReady) return;
+    focusWish.current = null;
+    if (!focusIsLost(page.current)) return;
+    focusFirst(want.key);
+  });
+  // Arriving puts the keyboard on the first line of the receipt, by the rule every place follows.
+  useEffect(() => {
+    if (arrived.current) return;
+    if (!book) {
+      page.current?.focus({ preventScroll: true });
+      return;
+    }
+    if (!rowsReady) return;
+    arrived.current = true;
+    const at = document.activeElement;
+    if (at === page.current || at?.matches('body, .win')) {
+      (page.current?.querySelector<HTMLElement>('.mp-line') ?? page.current)?.focus({ preventScroll: true });
+    }
+  }, [book, rowsReady]);
+
   const go = (to: string) => {
     setPicked(to);
     turn();
     onAnnounce?.(monthName(to));
+    wishFocus();
   };
   const step = (by: number) => month && go(addMonths(month, view === 'year' ? by * 12 : by));
   const look = (next: 'month' | 'year') => {
     setView(next);
     turn();
+    wishFocus();
   };
   const flip = (next: Way) => {
     setWay(next);
     turn();
+    wishFocus();
   };
   const cover = () => {
     setHidden((h) => !h);
     onAnnounce?.(hidden ? 'Amounts shown.' : 'Amounts covered.');
   };
 
-  const focusLine = (key: string | null) =>
-    requestAnimationFrame(() => {
-      const lines = [...(page.current?.querySelectorAll<HTMLElement>('.mp-line') ?? [])];
-      (lines.find((el) => el.dataset.line === key) ?? lines[0] ?? page.current)?.focus({ preventScroll: !key });
-    });
   const close = () => {
     const key = chosen;
     setChosen(null);
     setRound(null);
-    focusLine(key);
+    wishFocus(key);
   };
   const settle = (ids = waiting.map((p) => p.id)) => {
     if (!ids.length) return;
@@ -134,7 +181,7 @@ export function MoneyBook({ onLook, onBack, onAnnounce, covered: under, revision
     if (!round) return;
     if (round.at + 1 < round.ids.length) return setRound({ ...round, at: round.at + 1 });
     setRound(null);
-    focusLine(null);
+    wishFocus();
   };
 
   const answer = async (changes: MoneySetChanges) => {
@@ -160,6 +207,7 @@ export function MoneyBook({ onLook, onBack, onAnnounce, covered: under, revision
       undos.current.push(() => core.decide(double.ids, null));
       await load();
       tell(decision === 'same' ? 'Counted once.' : 'Kept as separate payments.', true);
+      wishFocus();
     } catch {
       tell('That answer couldn’t be saved. Try again.', false);
     }
@@ -171,6 +219,7 @@ export function MoneyBook({ onLook, onBack, onAnnounce, covered: under, revision
       await back();
       await load();
       tell('Taken back.', false);
+      wishFocus();
     } catch {
       tell('That could not be taken back.', false);
     }
@@ -233,7 +282,6 @@ export function MoneyBook({ onLook, onBack, onAnnounce, covered: under, revision
       if (key === 'ArrowLeft' || key === 'ArrowRight') {
         event.preventDefault();
         step(key === 'ArrowLeft' ? -1 : 1);
-        focusLine(null);
       } else if (key === 'ArrowUp' || key === 'ArrowDown') {
         const lines = [...(page.current?.querySelectorAll<HTMLElement>('.mp-line') ?? [])];
         if (!lines.length) return;

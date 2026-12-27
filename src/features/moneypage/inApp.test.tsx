@@ -5,8 +5,6 @@ import App from '../../App';
 import { installFakeCore } from '../../dev/fakeCore';
 import { fake } from '../../dev/papers';
 
-// The app with the Money page's one switch on.
-vi.mock('./on', () => ({ MONEY_PAGE: true }));
 vi.mock('../remove/ready', () => ({ canRemove: () => true }));
 
 afterEach(() => {
@@ -14,7 +12,7 @@ afterEach(() => {
   clearMocks();
 });
 
-it('with the switch on, has Money in the header and opens the new page with T and by the button', async () => {
+it('has Money in the header and opens the page with T and by the button', async () => {
   const core = installFakeCore({ inbox: [] });
   render(<App />);
   await screen.findByText('Your desk is ready.');
@@ -29,7 +27,7 @@ it('with the switch on, has Money in the header and opens the new page with T an
   expect(document.querySelector('.money.mp')).not.toBeNull();
 });
 
-it('with the switch on, lists Money as T on the keys card', async () => {
+it('lists Money as T on the keys card', async () => {
   installFakeCore({ inbox: [] });
   render(<App />);
   await screen.findByText('Your desk is ready.');
@@ -56,7 +54,7 @@ it('opens Money with T from the desk with a paper in front, but not from a text 
   expect(core.called('money_book')).toHaveLength(1);
 });
 
-it('with the switch on, leaves R on the desk to removing the paper in front', async () => {
+it('leaves R on the desk to removing the paper in front', async () => {
   const core = installFakeCore({ inbox: [fake(1, 'receipt')] });
   render(<App />);
   await screen.findByRole('button', { name: /File it/ });

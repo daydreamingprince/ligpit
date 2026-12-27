@@ -1,6 +1,4 @@
-import { moneyDemo } from '../../dev/moneyDemo';
 import { formatMoney, parseTyped, toDecimal, toMinor } from './money';
-import { addMonths, blocks, firstMonth } from './totals';
 
 describe('amounts', () => {
   it('keeps every digit of a very large amount', () => {
@@ -27,29 +25,6 @@ describe('amounts', () => {
   });
   it.each([['abc', 'PHP'], ['1.234', 'PHP'], ['1.5', 'JPY'], ['', 'PHP'], ['99999999999999999999', 'PHP']])('refuses %s', (text, current) => {
     expect(parseTyped(text, current)).toBeNull();
-  });
-});
-
-describe('totals', () => {
-  const { data } = moneyDemo();
-  const total = (of: typeof data, currency: string) => blocks(of, '2026-12', 'out').find((b) => b.currency === currency)!;
-
-  it('keeps each currency apart and leaves out papers with none', () => {
-    expect(blocks(data, '2026-12', 'out').map((b) => b.currency)).toEqual(['PHP', 'EUR', 'USD']);
-    expect(total(data, 'PHP').total).toBe(1178015n);
-    expect(total(data, 'PHP').unsure).toBe(true);
-    expect(total(data, 'PHP').papers.some((p) => p.store === 'Corner Hardware Uno')).toBe(false);
-  });
-  it('counts a double once only after the person says so', () => {
-    const answered = { ...data, doubles: data.doubles.map((d) => ({ ...d, decision: 'same' as const })) };
-    expect(total(answered, 'PHP').total).toBe(1178015n - 368000n);
-    expect(total(answered, 'PHP').unsure).toBe(false);
-  });
-  it('keeps undated papers out of months and finds the first month', () => {
-    expect(blocks(data, '2026-12', 'out').flatMap((b) => b.papers).some((p) => !p.date)).toBe(false);
-    expect(firstMonth(data)).toBe('2026-08');
-    expect(addMonths('2026-12', 1)).toBe('2027-01');
-    expect(addMonths('2026-01', -1)).toBe('2025-12');
   });
 });
 

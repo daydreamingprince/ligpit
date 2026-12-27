@@ -1,4 +1,4 @@
-// The 0.4 Money page in a browser. The switch in on.ts stays off; this file serves an "on" copy of it to these tests only.
+// The 0.4 Money page in a browser.
 import { expect, test, type Page } from '@playwright/test';
 import type { Book, BookPaper } from '../src/features/moneypage/core';
 import { auditPage } from './audit';
@@ -30,15 +30,11 @@ const receipt = (page: Page) => page.locator('.mp-rc');
 const total = (page: Page, label: string) => receipt(page).locator('.mp-total', { hasText: label }).first().locator('span').last();
 const side = (page: Page) => page.getByRole('complementary', { name: 'What is not on the receipt' });
 
-async function switchOn(page: Page) {
-  await page.route(/\/src\/features\/moneypage\/on\.ts(\?.*)?$/, (route) =>
-    route.fulfill({ contentType: 'text/javascript', body: 'export const MONEY_PAGE = true;' }));
-  // The receipt feeds in over 420 ms; a click during it can land on the row below.
-  await page.emulateMedia({ reducedMotion: 'reduce' });
-}
+// The receipt feeds in over 420 ms; a click during it can land on the row below.
+const calm = (page: Page) => page.emulateMedia({ reducedMotion: 'reduce' });
 
 async function openMoney(page: Page, setup: Setup = { book: BOOK }) {
-  await switchOn(page);
+  await calm(page);
   await openApp(page, setup);
   await page.getByRole('button', { name: 'Money', exact: true }).click();
   await expect(receipt(page)).toBeVisible();
@@ -91,7 +87,7 @@ test('the keys card lists Money’s own keys in the page’s words', async ({ pa
 });
 
 test('T opens Money from the desk with a paper in front, but not while typing in its word', async ({ page }) => {
-  await switchOn(page);
+  await calm(page);
   await openApp(page, { inbox: [{ id: 1, key: 'receipt' }] });
   await expect(page.getByRole('button', { name: /File it/ })).toBeVisible();
   await expect(page.getByRole('button', { name: 'Money', exact: true })).toHaveAttribute('aria-keyshortcuts', 'T');
@@ -366,11 +362,11 @@ test('the keyboard alone does the whole job', async ({ page }) => {
   await expect(total(page, 'TOTAL PHP')).toHaveText('•••');
   await page.keyboard.press('h');
   await page.keyboard.press('ArrowDown');
-  await expect(page.getByRole('button', { name: /^Sari Mart Luntian,/ })).toBeFocused();
+  await expect(page.getByRole('button', { name: /^Reelbox,/ })).toBeFocused();
   await page.keyboard.press('Enter');
-  await expect(page.getByRole('button', { name: /^Look closer at Sari Mart/ })).toBeVisible();
+  await expect(page.getByRole('button', { name: /^Look closer at Reelbox/ })).toBeVisible();
   await page.keyboard.press('Escape');
-  await expect(page.getByRole('button', { name: /^Sari Mart Luntian,/ })).toBeFocused();
+  await expect(page.getByRole('button', { name: /^Reelbox,/ })).toBeFocused();
   await frames(page);
   await page.keyboard.press('s');
   const settle = page.getByRole('region', { name: 'Settle Corner Hardware Uno' });

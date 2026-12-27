@@ -22,11 +22,9 @@ import { Slip } from './features/shell/Slip';
 import { TopBar } from './features/shell/TopBar';
 import { isMac } from './features/shell/platform';
 import { ShelfView } from './features/look/ShelfView';
-import { MoneyPage } from './features/money/MoneyPage';
 import { MoneyBook } from './features/moneypage/MoneyBook';
-import { MONEY_PAGE } from './features/moneypage/on';
 import { QrView } from './features/qr/QrView';
-import { PLACE_KEYS, isPlaceEnabled, placesFor, type Place } from './features/shell/places';
+import { PLACE_KEYS, PLACES, type Place } from './features/shell/places';
 import { Preview } from './features/look/Preview';
 import { Search, type Recent } from './features/look/Search';
 import { ComingUp } from './features/reminders/ComingUp';
@@ -191,7 +189,6 @@ interface AppProps {
 
 export default function App({ dev = false, devPlace, updates }: AppProps = {}) {
   const [news, setNews] = useState(false);
-  const places = useMemo(() => placesFor(dev), [dev]);
   const [searching, setSearching] = useState(false);
   const [recent, setRecent] = useState<Recent[]>([]);
   const lastQuery = useRef('');
@@ -244,7 +241,6 @@ export default function App({ dev = false, devPlace, updates }: AppProps = {}) {
     });
   }, []);
   const go = useCallback((next: Place) => {
-    if (!isPlaceEnabled(next, dev)) return;
     if (place === next) return leave();
     if (!place) placeOpener.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     setPreview(null);
@@ -506,7 +502,7 @@ export default function App({ dev = false, devPlace, updates }: AppProps = {}) {
         return;
       }
       // The place keys work from the desk and from every place; a layer on top keeps them.
-      const to = PLACE_KEYS[key] ?? places.find((option) => option.key.toLowerCase() === key)?.id;
+      const to = PLACE_KEYS[key] ?? PLACES.find((option) => option.key.toLowerCase() === key)?.id;
       if (to) {
         event.preventDefault();
         if (!event.repeat && !document.querySelector('[role="dialog"]')) go(to);
@@ -607,7 +603,7 @@ export default function App({ dev = false, devPlace, updates }: AppProps = {}) {
         onSearch={search}
         onAddFiles={() => void choose()}
         place={place}
-        places={places}
+        places={PLACES}
         onPlace={go}
         onOpenLink={openAboutLink}
         updates={updates}
@@ -680,11 +676,8 @@ export default function App({ dev = false, devPlace, updates }: AppProps = {}) {
             }}
           />
         )}
-        {desk && place === 'money' && MONEY_PAGE && (
+        {desk && place === 'money' && (
           <MoneyBook onLook={look} onBack={leave} onAnnounce={store.announce} covered={searching || !!preview} revision={state.filed.length + state.touched.n} />
-        )}
-        {desk && place === 'money' && !MONEY_PAGE && (
-          <MoneyPage onLook={look} onBack={leave} onAnnounce={store.announce} covered={searching || !!preview} revision={state.filed.length + state.touched.n} />
         )}
         {desk && place === 'coming' && <ComingUp store={reminders} onBack={leave} onLook={look} />}
         {desk && place === 'codes' && (

@@ -115,6 +115,7 @@
   .qr-full { forced-color-adjust: none; }
   .qr-pic canvas { forced-color-adjust: none; background: #fff; }
   .rc-line[aria-pressed='true'],
+  .mp-code[aria-pressed='true'],
   .cur-menu button[aria-pressed='true'],
   .qr-which [aria-pressed='true'],
   .qr-kind[aria-pressed='true'],
@@ -122,6 +123,7 @@
   .placehead > .tb[aria-expanded='true'],
   .switch[aria-checked='true'] i { forced-color-adjust: none !important; background: Highlight !important; color: HighlightText !important; }
   .rc-line[aria-pressed='true'] *,
+  .mp-code[aria-pressed='true'] *,
   .cur-menu button[aria-pressed='true'] * { color: HighlightText !important; }
   .switch i { border-color: CanvasText !important; }
   .switch i::after { forced-color-adjust: none !important; background: CanvasText !important; }

@@ -134,10 +134,19 @@ async function waitScene(page: Page, scene: string, timeout = 10_000) {
     await page.locator('.filed .cur-line .filed-link').waitFor({ state: 'visible', timeout });
   } else if (scene === 'filed-amount-ask') {
     await page.locator('.filed .cur-ask').waitFor({ state: 'visible', timeout });
-  } else if (scene === 'money-year') {
-    await page.locator('.year-strips').waitFor({ state: 'visible', timeout });
-  } else if (scene === 'money-paper') {
-    await page.locator('.behind-paper').waitFor({ state: 'visible', timeout });
+  } else if (scene === 'moneypage-year') {
+    await page.locator('.mp-month').first().waitFor({ state: 'visible', timeout });
+  } else if (scene === 'moneypage-paper') {
+    await page.locator('.behind-paper').first().waitFor({ state: 'visible', timeout });
+  } else if (scene === 'moneypage-empty') {
+    await page.locator('.mp-jump').waitFor({ state: 'visible', timeout });
+  } else if (scene === 'moneypage-settle') {
+    await page.locator('.mp-settle').waitFor({ state: 'visible', timeout });
+  } else if (scene === 'moneypage-covered') {
+    await page.locator('.mp-total', { hasText: '•••' }).first().waitFor({ state: 'visible', timeout });
+  } else if (scene.startsWith('moneypage')) {
+    await page.locator('.mp-rc').waitFor({ state: 'visible', timeout });
+    if (scene !== 'moneypage-new') await page.locator('.mp-rc .mp-line').first().waitFor({ state: 'visible', timeout });
   } else if (scene === 'due-blocked') {
     await page.locator('.times-blocked').waitFor({ state: 'visible', timeout });
   } else if (scene === 'due-later') {
@@ -173,7 +182,7 @@ async function scene(page: Page, name: string, theme: Theme = 'light', textSize 
 const AX_SCENES = [
   'amount-known', 'amount-unknown', 'amount-doubt',
   'filed-amount', 'filed-amount-add', 'filed-amount-ask',
-  'money', 'money-empty', 'money-year', 'money-paper',
+  'moneypage', 'moneypage-new', 'moneypage-empty', 'moneypage-year', 'moneypage-paper', 'moneypage-settle',
   'due-desk', 'due-list', 'due-later', 'due-times', 'due-blocked', 'due-none', 'due-editor', 'due-editor-add',
   'qr', 'qr-empty', 'qr-sealed', 'qr-link', 'qr-dropped', 'desk-has-code',
   'update-ask', 'update-available', 'update-aside', 'update-downloading', 'update-downloading-unsized',
@@ -325,15 +334,15 @@ for (const theme of THEMES) {
 
   test(`keyboard only: Money, its states and messages work in ${theme}`, async ({ page }) => {
     await page.setViewportSize({ width: 1200, height: 780 });
-    await scene(page, 'money', theme);
+    await scene(page, 'moneypage', theme);
     let focused = await focusInfo(page);
-    expect(focused.cls).toContain('rc-line');
+    expect(focused.cls).toContain('mp-line');
     expect(focused.ring).toBe(true);
     const first = focused.name;
 
     await page.keyboard.press('ArrowDown');
     focused = await focusInfo(page);
-    expect(focused.cls).toContain('rc-line');
+    expect(focused.cls).toContain('mp-line');
     expect(focused.name).not.toBe(first);
     expect(focused.ring).toBe(true);
     await page.keyboard.press('ArrowUp');
@@ -345,86 +354,90 @@ for (const theme of THEMES) {
     expect((await focusInfo(page)).ring).toBe(true);
     await page.keyboard.press('Enter');
     await expect(page.locator('.behind')).toHaveCount(0);
+    await expect.poll(async () => (await focusInfo(page)).cls).toContain('mp-line');
     focused = await focusInfo(page);
-    expect(focused.cls).toContain('rc-line');
+    expect(focused.name).toBe(first);
     expect(focused.ring).toBe(true);
 
     await page.keyboard.press('ArrowRight');
-    await page.waitForTimeout(150);
+    await expect(page.locator('.mp-jump')).toBeVisible();
+    await expect.poll(async () => (await focusInfo(page)).name).toBe('Go to December 2026');
     focused = await focusInfo(page);
-    expect(focused.body).toBe(false);
+    expect(focused.role).toBe('button');
     expect(focused.ring).toBe(true);
     await page.keyboard.press('ArrowLeft');
-    await page.waitForTimeout(150);
+    await expect.poll(async () => (await focusInfo(page)).cls).toContain('mp-line');
     focused = await focusInfo(page);
-    expect(focused.cls).toContain('rc-line');
     expect(focused.ring).toBe(true);
 
     await page.keyboard.press('y');
-    await expect(page.locator('.year-strips')).toBeVisible();
+    await expect(page.locator('.mp-month')).toHaveCount(12);
+    await expect.poll(async () => (await focusInfo(page)).name).toMatch(/^January, /);
     focused = await focusInfo(page);
-    expect(focused.name).toMatch(/^January, /);
+    expect(focused.cls).toContain('mp-month');
     expect(focused.ring).toBe(true);
-    await tabUntil(page, 'Show as table', { shift: true });
-    expect((await focusInfo(page)).ring).toBe(true);
-    await page.keyboard.press('Enter');
-    await expect(page.getByRole('table')).toBeVisible();
-    await expect(page.getByRole('button', { name: 'Show as table' })).toHaveAttribute('aria-pressed', 'true');
-    expect((await focusInfo(page)).ring).toBe(true);
     await page.keyboard.press('y');
-    await expect(page.locator('.rc-line').first()).toBeVisible();
+    await expect(page.locator('.mp-rc .mp-line').first()).toBeVisible();
+    await expect.poll(async () => (await focusInfo(page)).cls).toContain('mp-line');
     focused = await focusInfo(page);
-    expect(focused.cls).toContain('rc-line');
     expect(focused.ring).toBe(true);
 
     await page.keyboard.press('i');
-    await page.waitForTimeout(150);
+    await expect(page.locator('.mp-center').first()).toContainText('Money in');
+    await expect.poll(async () => (await focusInfo(page)).cls).toContain('mp-line');
     focused = await focusInfo(page);
-    expect(focused.cls).toContain('rc-line');
     expect(focused.ring).toBe(true);
     await page.keyboard.press('i');
-    await page.waitForTimeout(150);
+    await expect(page.locator('.mp-center').first()).toContainText('Spending');
+    await expect.poll(async () => (await focusInfo(page)).cls).toContain('mp-line');
     focused = await focusInfo(page);
-    expect(focused.cls).toContain('rc-line');
     expect(focused.ring).toBe(true);
 
     await page.keyboard.press('h');
-    await expect(page.getByRole('button', { name: /Hide amounts/ })).toHaveAttribute('aria-pressed', 'true');
-    expect((await focusInfo(page)).name).toContain('amount hidden');
+    await expect(page.getByRole('button', { name: /Cover amounts/ })).toHaveAttribute('aria-pressed', 'true');
+    expect((await focusInfo(page)).name).toContain('amount covered');
     await page.keyboard.press('h');
 
     // The questions sit before the receipt in the page order.
-    await tabUntil(page, (info) => info.name === 'Philippine Peso', { shift: true });
-    await page.keyboard.press('Enter');
-    await expect.poll(() => liveText(page)).toContain('now counts in PHP.');
-    focused = await focusInfo(page);
-    expect(focused.body).toBe(false);
-    expect(focused.tag).toBe('ARTICLE');
-    expect(focused.name).toBe('Is this one payment?');
-    expect(focused.ring).toBe(false);
-    expect(focused.outline).toContain('none');
-    await page.keyboard.press(`${await modKey(page)}+z`);
-    await expect.poll(() => liveText(page)).toContain('Taken back.');
-    focused = await focusInfo(page);
-    expect(focused.body).toBe(false);
-    expect(focused.ring).toBe(false);
-    expect(focused.outline).toContain('none');
-
-    await tabUntil(page, (info) => info.name === 'Yes, count it once', { shift: true, limit: 120 }).catch(async () => {
-      await tabUntil(page, (info) => info.name === 'Yes, count it once', { limit: 120 });
-    });
+    await tabUntil(page, (info) => info.name === 'Yes, count it once', { limit: 160 });
     await page.keyboard.press('Space');
     await expect.poll(() => liveText(page)).toContain('Counted once.');
+    await expect.poll(async () => (await focusInfo(page)).cls).toContain('mp-line');
     focused = await focusInfo(page);
-    expect(focused.body).toBe(false);
-    expect(focused.tag).toBe('ARTICLE');
-    expect(focused.name).toBe('Which currency?');
-    expect(focused.ring).toBe(false);
-    expect(focused.outline).toContain('none');
+    expect(focused.ring).toBe(true);
+    await page.keyboard.press(`${await modKey(page)}+z`);
+    await expect.poll(() => liveText(page)).toContain('Taken back.');
+    await expect.poll(async () => (await focusInfo(page)).cls).toContain('mp-line');
+    focused = await focusInfo(page);
+    expect(focused.ring).toBe(true);
 
-    await scene(page, 'money-empty', theme);
+    await tabUntil(page, (info) => info.name.startsWith('Corner Hardware Uno') && !info.name.includes('Show the paper'), { limit: 160 });
+    await page.keyboard.press('Enter');
+    const settle = page.getByRole('region', { name: 'Settle Corner Hardware Uno' });
+    await expect(settle).toBeVisible();
+    await expect.poll(async () => (await focusInfo(page)).name).toBe('Philippine Peso');
     focused = await focusInfo(page);
-    expect(focused.cls).toBe('money');
+    expect(focused.cls).toContain('mp-code');
+    expect(focused.ring).toBe(true);
+    await page.keyboard.press('Enter');
+    await expect(settle.getByRole('button', { name: 'Philippine Peso' })).toHaveAttribute('aria-pressed', 'true');
+    await tabUntil(page, (info) => info.name === 'Save');
+    await expect((await focusInfo(page)).ring).toBe(true);
+    await page.keyboard.press('Enter');
+    await expect.poll(() => liveText(page)).toContain('Corner Hardware Uno is counted.');
+    await expect(page.getByRole('region', { name: 'Settle Northgate Water' })).toBeVisible();
+    await expect(page.getByRole('textbox', { name: /^Amount/ })).toBeFocused();
+    expect((await focusInfo(page)).ring).toBe(true);
+    await page.keyboard.press('Escape');
+    await expect(page.locator('.mp-settle')).toHaveCount(0);
+    await expect.poll(async () => (await focusInfo(page)).cls).toContain('mp-line');
+    expect((await focusInfo(page)).ring).toBe(true);
+    await page.keyboard.press(`${await modKey(page)}+z`);
+    await expect.poll(() => liveText(page)).toContain('Taken back.');
+
+    await scene(page, 'moneypage-new', theme);
+    focused = await focusInfo(page);
+    expect(focused.cls).toContain('money');
     expect(focused.role).toBe('region');
     expect(focused.name).toBe('Money');
     expect(focused.ring).toBe(false);
@@ -902,7 +915,7 @@ for (const theme of THEMES) {
 const SIZE_SCENES = [
   'amount-known', 'amount-unknown', 'amount-doubt',
   'filed-amount', 'filed-amount-add', 'filed-amount-ask',
-  'money', 'money-empty', 'money-year', 'money-paper',
+  'moneypage', 'moneypage-new', 'moneypage-empty', 'moneypage-year', 'moneypage-paper', 'moneypage-settle',
   'due-desk', 'due-list', 'due-later', 'due-times', 'due-blocked', 'due-none', 'due-editor',
   'qr', 'qr-empty', 'qr-sealed', 'qr-link', 'qr-dropped',
   'update-ask', 'update-available', 'update-downloading', 'update-restart', 'update-offline', 'update-done',
@@ -932,7 +945,7 @@ test('every 0.2 screen fits at 200% text in 1280x800 and in the smallest 960x640
 
 test('Tab reaches every control with visible focus at 200% and in the smallest window', async ({ page }) => {
   const names = [
-    'amount-unknown', 'filed-amount-add', 'money', 'money-year', 'due-list', 'due-times', 'due-editor',
+    'amount-unknown', 'filed-amount-add', 'moneypage', 'moneypage-year', 'moneypage-settle', 'due-list', 'due-times', 'due-editor',
     'qr-link', 'qr-empty', 'update-available', 'update-downloading', 'update-about-on',
     'remove-only', 'about',
   ];
@@ -1003,7 +1016,7 @@ test('Tab reaches every control with visible focus at 200% and in the smallest w
 const CONTRAST_SCENES = [
   'amount-known', 'amount-unknown', 'amount-doubt',
   'filed-amount', 'filed-amount-add', 'filed-amount-ask',
-  'money', 'money-empty', 'money-year', 'money-paper',
+  'moneypage', 'moneypage-new', 'moneypage-empty', 'moneypage-year', 'moneypage-paper', 'moneypage-settle',
   'due-desk', 'due-list', 'due-later', 'due-times', 'due-blocked', 'due-none', 'due-editor',
   'qr', 'qr-empty', 'qr-sealed', 'qr-link', 'qr-dropped',
   'update-ask', 'update-available', 'update-downloading', 'update-restart', 'update-offline', 'update-done',
@@ -1041,16 +1054,17 @@ test('focus, hover and disabled states are measured against their real backgroun
   await page.emulateMedia({ colorScheme: 'light', reducedMotion: 'reduce' });
   const unexpected: string[] = [];
 
-  await scene(page, 'money');
-  await page.locator('.rc-line').first().focus();
+  await scene(page, 'moneypage');
+  await page.locator('.mp-line').first().focus();
   let text = await measureTextContrast(page);
   for (const item of text.failures) unexpected.push(`money focus ${item.selector}: ${item.ratio}:1`);
   let edges = await measureControlEdges(page);
   for (const item of edges.failures) unexpected.push(`money focus edge ${item.selector} ${item.side}: ${item.ratio}:1`);
-  await page.locator('.rc-line').first().hover();
+  await page.locator('.mp-line').first().hover();
   text = await measureTextContrast(page);
   for (const item of text.failures) unexpected.push(`money hover ${item.selector}: ${item.ratio}:1`);
-  const ask = page.locator('.ask-code').first();
+  await scene(page, 'moneypage-settle');
+  const ask = page.locator('.mp-code').first();
   await ask.focus();
   text = await measureTextContrast(page);
   for (const item of text.failures) unexpected.push(`money ask focus ${item.selector}: ${item.ratio}:1`);
@@ -1205,16 +1219,27 @@ test('forced colours keep switches, busy controls, progress and chosen rows dist
   expect(row.color).toBe(system.highlight);
   expect(row.background).toBe('rgb(255, 255, 255)');
 
-  await scene(page, 'money', 'light');
-  await page.locator('.rc-line').first().click();
-  await page.locator('.rc-line').first().focus();
-  await expect(page.locator('.rc-line').first()).toHaveAttribute('aria-pressed', 'true');
-  const chosen = await page.locator('.rc-line[aria-pressed="true"]').first().evaluate((el) => {
+  await scene(page, 'moneypage', 'light');
+  await page.locator('.mp-line').first().click();
+  await page.locator('.mp-line').first().focus();
+  await expect(page.locator('.mp-line').first()).toHaveAttribute('aria-pressed', 'true');
+  const chosen = await page.locator('.mp-line[aria-pressed="true"]').first().evaluate((el) => {
     const s = getComputedStyle(el);
     return { bg: s.backgroundColor, color: s.color };
   });
   expect(chosen.bg).toBe(system.highlight);
   expect(chosen.color).toBe(system.highlightText);
+
+  await scene(page, 'moneypage-settle', 'light');
+  const code = page.locator('.mp-code').first();
+  await code.click();
+  await expect(code).toHaveAttribute('aria-pressed', 'true');
+  const pickedCode = await page.locator('.mp-code[aria-pressed="true"]').first().evaluate((el) => {
+    const s = getComputedStyle(el);
+    return { bg: s.backgroundColor, color: s.color };
+  });
+  expect(pickedCode.bg).toBe(system.highlight);
+  expect(pickedCode.color).toBe(system.highlightText);
 
   await scene(page, 'due-list', 'light');
   const dueEdge = await page.locator('.due').first().evaluate((el) => {
@@ -1229,10 +1254,10 @@ test('reduced motion leaves no movement on 0.2 screens', async ({ page }) => {
   await page.setViewportSize({ width: 1200, height: 780 });
   await page.emulateMedia({ reducedMotion: 'reduce', colorScheme: 'light' });
 
-  await scene(page, 'money-paper', 'light');
+  await scene(page, 'moneypage-paper', 'light');
   expect(await page.locator('.behind-paper').evaluate((el) => getComputedStyle(el).animationName)).toBe('none');
   await page.keyboard.press('Escape');
-  await page.keyboard.press('Escape');
+  await expect(page.locator('.behind')).toHaveCount(0);
 
   await scene(page, 'due-list', 'light');
   await page.getByRole('button', { name: 'Paid: Northlight power bill' }).focus();
@@ -1276,8 +1301,8 @@ test('focus rings and control borders keep 3:1 in light and dark', async ({ page
   for (const theme of THEMES) {
     await page.emulateMedia({ colorScheme: theme, reducedMotion: 'reduce' });
     const checks: [string, string, string][] = [
-      ['money', '.rc-line', 'money line focus'],
-      ['money', '.ask-code', 'money answer focus'],
+      ['moneypage', '.mp-line', 'money line focus'],
+      ['moneypage-settle', '.mp-code', 'money answer focus'],
       ['due-list', '.due-open', 'coming row focus'],
       ['due-times', '#lead-bills', 'times select focus'],
       ['qr-link', '.qr-row', 'qr row focus'],

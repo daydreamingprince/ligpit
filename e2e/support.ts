@@ -20,7 +20,7 @@ export interface Setup {
   textSize?: number;
   syncKind?: Scenario['syncKind'];
   /** Opens a hidden screen only for the browser visits of its code. */
-  place?: 'money' | 'codes';
+  place?: 'codes';
   failures?: Scenario['failures'];
   dropped?: Scenario['dropped'];
   picked?: Scenario['picked'];

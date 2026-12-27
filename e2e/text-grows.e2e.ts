@@ -8,7 +8,7 @@ test.setTimeout(600_000);
 const SCENES = [
   'amount-known', 'amount-unknown', 'amount-doubt',
   'filed-amount', 'filed-amount-add', 'filed-amount-ask',
-  'money', 'money-empty', 'money-year', 'money-paper',
+  'moneypage', 'moneypage-new', 'moneypage-empty', 'moneypage-year', 'moneypage-paper', 'moneypage-settle',
   'due-desk', 'due-list', 'due-later', 'due-times', 'due-blocked', 'due-none', 'due-editor', 'due-editor-add',
   'qr', 'qr-empty', 'qr-sealed', 'qr-link', 'qr-dropped', 'desk-has-code',
   'update-ask', 'update-available', 'update-downloading', 'update-restart', 'update-offline', 'update-done',
@@ -48,8 +48,14 @@ async function waitScene(page: Page, name: string) {
   else if (name.startsWith('update-')) await page.locator('.upd, .about').first().waitFor({ state: 'visible' });
   else if (name === 'due-editor' || name === 'due-editor-add') await page.locator('.filed .reminder').waitFor({ state: 'visible' });
   else if (name.startsWith('filed-amount')) await page.locator('.filed').waitFor({ state: 'visible' });
-  else if (name === 'money-year') await page.locator('.year-strips').waitFor({ state: 'visible' });
-  else if (name === 'money-paper') await page.locator('.behind-paper').waitFor({ state: 'visible' });
+  else if (name === 'moneypage-year') await page.locator('.mp-month').first().waitFor({ state: 'visible' });
+  else if (name === 'moneypage-paper') await page.locator('.behind-paper').first().waitFor({ state: 'visible' });
+  else if (name === 'moneypage-empty') await page.locator('.mp-jump').waitFor({ state: 'visible' });
+  else if (name === 'moneypage-settle') await page.locator('.mp-settle').waitFor({ state: 'visible' });
+  else if (name.startsWith('moneypage')) {
+    await page.locator('.mp-rc').waitFor({ state: 'visible' });
+    if (name !== 'moneypage-new') await page.locator('.mp-rc .mp-line').first().waitFor({ state: 'visible' });
+  }
   else if (name === 'due-blocked') await page.locator('.times-blocked').waitFor({ state: 'visible' });
   else if (name === 'due-later') await page.locator('.due-more').waitFor({ state: 'visible' });
   else if (name === 'qr-dropped') await page.locator('.qr-drop').waitFor({ state: 'visible' });

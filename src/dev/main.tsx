@@ -36,6 +36,7 @@ if (moneyPage) {
   const { core, pictures } = moneyPage.make();
   const fakes = installFakeCore({
     money: { data: { today: '2026-12-23', papers: [], doubles: [] }, papers: pictures },
+    textSize: Number(query.get('size') ?? 100),
     pageImage: (paper: FakePaper, maxPx: number) => drawPaper(paper, maxPx),
   });
   window.ligpitDev = fakes;

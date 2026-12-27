@@ -153,6 +153,13 @@ export const MONEYPAGE_SCENES: Record<string, MoneyPageScene> = {
   'moneypage-large': scene('Money page, very large amounts', () => LARGE),
   'moneypage-long': scene('Money page, 2,000 papers', long),
   'moneypage-year': scene('Money page, the year', () => ORDINARY, (key) => key('y')),
+  'moneypage-year-large': scene(
+    'Money page, the year with the largest amounts',
+    () => ['01', '02', '03', '04', '05', '06', '07', '08', '09', '10', '11', '12'].map(
+      (month) => [`2026-${month}-15`, 'Corner Shop', 'Home', '123456789'],
+    ),
+    (key) => key('y'),
+  ),
   'moneypage-empty': scene('Money page, an empty month', () => ORDINARY, (key) => key('ArrowRight')),
   'moneypage-new': scene('Money page, first use', () => []),
   'moneypage-one': scene('Money page, one paper', () => [['2026-12-21', 'Kopi Alon', 'Eating out', '28500']]),

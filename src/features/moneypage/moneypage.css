@@ -24,7 +24,8 @@
 .mp-rc .mp-line + .mp-title { margin-top: 14px; }
 .mp-rc .mp-title:has(> span:last-child:empty) { color: inherit; font-weight: var(--weight-medium); }
 .mp-note { overflow-wrap: anywhere; margin-top: 2px; }
-.mp-rc .mp-line { flex-wrap: wrap; row-gap: 0; align-items: flex-start; gap: 10px; padding-block: 3px; content-visibility: auto; contain-intrinsic-size: auto 42px; }
+.mp-rc .mp-line { flex-wrap: wrap; row-gap: 0; align-items: flex-start; gap: 10px; padding-block: 3px; }
+.mp-long .mp-line { content-visibility: auto; contain-intrinsic-size: auto 42px; }
 .mp-rc .mp-line > .mp-day { flex: none; width: 6ch; white-space: nowrap; }
 /* A very large amount takes its own row, so the shop keeps a readable width. */
 .mp-rc .mp-line > .mp-shop { flex: 1 1 18ch; min-width: 0; overflow-wrap: anywhere; }

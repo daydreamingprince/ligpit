@@ -1,26 +1,11 @@
 import { expect, test } from '@playwright/test';
 import { auditPage } from './audit';
 import { layoutIssues } from './layout';
-
-test('Money opens from the top bar, brings a paper out and goes back to the desk', async ({ page }) => {
-  await page.goto('/dev.html?scene=money');
-  const line = page.getByRole('button', { name: /^Kopi Alon, ₱?285\.00/ });
-  await line.click();
-  await expect(page.getByRole('button', { name: /^Look closer at Kopi Alon/ })).toBeVisible();
-  await page.keyboard.press('Escape');
-  await expect(line).toBeFocused();
-  await page.keyboard.press('Escape');
-  await expect(page.getByRole('group', { name: 'Drawers' })).toBeVisible();
-  await expect(page.locator('.win')).toBeFocused();
-});
+import { openApp, SHELF_COUNTS } from './support';
 
 test('the three places share one header, one way back and the same keys', async ({ page }) => {
-  await page.goto('/dev.html?scene=money');
-  await expect(page.locator('.rc')).toBeVisible();
-  await page.keyboard.press('Escape');
-  // Leaving hands the keyboard back to the desk; wait for that before using a button.
-  await expect(page.getByRole('group', { name: 'Drawers' })).toBeVisible();
-  await expect(page.locator('.win')).toBeFocused();
+  await openApp(page, { shelves: SHELF_COUNTS });
+  await page.waitForTimeout(300);
   for (const [name, key] of [['Coming Up', 'u'], ['Money', 't'], ['QR codes', 'q']] as const) {
     const entry = page.getByRole('button', { name, exact: true });
     // By its button: the place is marked, and Escape comes back to the button.
@@ -61,8 +46,9 @@ test('Search opens over a place and Escape comes back to it', async ({ page }) =
 for (const [width, zoom] of [[960, '100%'], [960, '200%'], [1200, '200%']] as const) {
   test(`the top bar fits at ${width} wide with ${zoom} text`, async ({ page }) => {
     await page.setViewportSize({ width, height: 640 });
-    await page.goto('/dev.html?scene=money');
-    await expect(page.locator('.rc')).toBeVisible();
+    await openApp(page, { shelves: SHELF_COUNTS });
+    await page.getByRole('button', { name: 'Money', exact: true }).click();
+    await expect(page.locator('.money.mp')).toBeVisible();
     await page.evaluate((size) => (document.documentElement.style.fontSize = size), zoom);
     const out = await page.evaluate(() => [...document.querySelectorAll('.top button')].filter((el) => {
       const box = el.getBoundingClientRect();
@@ -72,23 +58,18 @@ for (const [width, zoom] of [[960, '100%'], [960, '200%'], [1200, '200%']] as co
   });
 }
 
-for (const theme of ['light', 'dark']) {
-  test(`Money fits the smallest window, ${theme}`, async ({ page }) => {
-    await page.setViewportSize({ width: 960, height: 640 });
-    await page.goto(`/dev.html?scene=money&theme=${theme}`);
-    await page.getByRole('button', { name: /^Total in Philippine Peso/ }).click();
-    await expect(page.getByRole('region', { name: /papers behind this line/ })).toBeInViewport();
-    const wide = await page.evaluate(() => [...document.querySelectorAll('.money, .money-scroll, .rc')].filter((el) => el.scrollWidth > el.clientWidth + 1).length);
-    expect(wide).toBe(0);
-  });
-}
-
 test('the Money page and the amount sentence have names and readable contrast', async ({ page }) => {
   for (const theme of ['light', 'dark']) {
-    for (const scene of ['money', 'money-year', 'money-paper', 'amount-unknown', 'amount-doubt']) {
+    for (const scene of ['moneypage', 'moneypage-year', 'moneypage-paper', 'amount-unknown', 'amount-doubt']) {
       await page.goto(`/dev.html?scene=${scene}&theme=${theme}`);
-      await expect(page.locator(scene.startsWith('amount') ? '.sentence' : scene === 'money-year' ? '.year h2' : '.rc')).toBeVisible();
-      if (scene === 'money-paper') await expect(page.locator('.behind-paper')).toBeVisible();
+      await expect(
+        page.locator(
+          scene.startsWith('amount') ? '.sentence'
+            : scene === 'moneypage-year' ? '.mp-month'
+              : scene === 'moneypage-paper' ? '.behind-paper'
+                : '.mp-rc .mp-line',
+        ).first(),
+      ).toBeVisible();
       expect(await auditPage(page), `${scene} ${theme}`).toEqual([]);
     }
   }
@@ -133,16 +114,22 @@ test('the year view never breaks an amount inside a number at any text size or w
     await page.setViewportSize(viewport);
     for (const size of [100, 150, 200]) {
       for (const theme of ['light', 'dark']) {
-        for (const scene of ['money-year', 'money-year-large']) {
+        for (const scene of ['moneypage-year', 'moneypage-year-large']) {
           await page.goto(`/dev.html?scene=${scene}&theme=${theme}`);
+          await expect(page.locator('.mp-rc')).toBeVisible();
           if (size !== 100) await page.evaluate((value) => (document.documentElement.style.fontSize = `${value}%`), size);
-          await expect(page.locator('.year-strips')).toBeVisible();
+          await expect(page.locator('.mp-month')).toHaveCount(12);
           await page.evaluate(() => document.fonts.ready);
+          await page.evaluate(() => Promise.all(
+            document.getAnimations()
+              .filter((animation) => animation.effect?.getTiming().iterations !== Infinity)
+              .map((animation) => animation.finished.catch(() => {})),
+          ));
           await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
           const broken = await page.evaluate(() => {
             const found: string[] = [];
-            for (const month of document.querySelectorAll<HTMLElement>('.year-strips li')) {
-              const amount = month.querySelector<HTMLElement>('.year-amount');
+            for (const month of document.querySelectorAll<HTMLElement>('.mp-rc .mp-month')) {
+              const amount = month.querySelector<HTMLElement>('.rc-amount');
               if (!amount) continue;
               const box = month.getBoundingClientRect();
               const label = (amount.textContent ?? '').trim();
@@ -173,8 +160,8 @@ test('the year view never breaks an amount inside a number at any text size or w
           const where = `${scene} ${theme} ${viewport.width}x${viewport.height} ${size}% text`;
           expect(broken, where).toEqual([]);
           expect(await layoutIssues(page), where).toEqual([]);
-          if (scene === 'money-year-large') {
-            await expect(page.locator('.year-amount').first()).toHaveText('1,234,567.89');
+          if (scene === 'moneypage-year-large') {
+            await expect(page.locator('.mp-month .rc-amount > span').first()).toHaveText('₱1,234,567.89');
           }
         }
       }
