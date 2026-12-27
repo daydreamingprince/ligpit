@@ -7,6 +7,7 @@ import { installFakeCore } from '../../dev/fakeCore';
 import { clearDrop, offerDrop } from './drop';
 import { addressParts, alike, find, fullName, markWords, plainDetails, sentence, visible } from './model';
 import { QrView } from './QrView';
+import * as ipc from '../../lib/ipc';
 
 // jsdom has no canvas; the pictures are looked at in the browser visits.
 beforeEach(() => void vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(null));
@@ -852,5 +853,26 @@ describe('the keyboard on new QR layers and answers', () => {
     await screen.findByText("This file's details couldn't be saved.");
     await waitFor(() => expect(live()).toContain("This file's details couldn't be saved."));
     await waitFor(() => expect(notCode).toHaveFocus());
+  });
+});
+
+describe('taking changes back', () => {
+  const change = () => screen.findByRole('button', { name: 'Change the name or kind' });
+  const rename = async (name: string) => {
+    fireEvent.click(await change());
+    const input = await screen.findByRole('textbox', { name: 'Name' });
+    fireEvent.change(input, { target: { value: name } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+  };
+
+  it('can undo a name saved while the picture was still being read', async () => {
+    const core = installFakeCore({ qr: sampleCodes() });
+    const release = core.hold('qr_open');
+    render(<QrView onClose={() => {}} onAddFiles={() => {}} />);
+    await rename('Lola Sample');
+    await act(async () => release());
+    await screen.findByText('Name and kind saved.');
+    fireEvent.click(screen.getByRole('button', { name: /^Undo/ }));
+    await waitFor(() => expect(core.called('undo_filing')).toHaveLength(1));
   });
 });

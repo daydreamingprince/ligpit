@@ -264,9 +264,11 @@ export function QrView({ onClose, onAddFiles, initialSha }: Props) {
   const [said, setSaid] = useState<Message | null>(null);
   const hush = useCallback(() => setSaid(null), []);
   const told = (message: string, undo = false) => setSaid((old) => ({ id: (old?.id ?? 0) + 1, message, ms: 8000, undo }));
-  const changed = (before: QrRecord) => {
-    if (opened && opened !== 'failed') answers.current.push({ kind: 'labels', id: opened.id, sha256: before.sha256 });
-    told('Name and kind saved.', true);
+  const changed = async (before: QrRecord) => {
+    // Undo needs the picture's number, which may still be on its way.
+    const picture = await store.open(before.sha256);
+    if (picture !== 'failed') answers.current.push({ kind: 'labels', id: picture.id, sha256: before.sha256 });
+    told('Name and kind saved.', picture !== 'failed');
   };
   const takeBack = async () => {
     const last = answers.current.pop();
