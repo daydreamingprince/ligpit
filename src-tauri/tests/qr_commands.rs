@@ -465,6 +465,7 @@ fn qr_image_obeys_page_image_limits_and_rotation_and_appears_in_reveal() {
     assert!(args.iter().any(|arg| arg.contains("QR Codes")), "{args:?}");
 
     // Rename is refused in plain words and changes nothing.
+    assert!(state.wait_until_ocr_idle(WAIT_TIMEOUT));
     let record_before = read_file(&record_path(&env.root, &sha));
     let file_before = read_file(&env.path(&rel));
     let error = state
@@ -752,6 +753,7 @@ fn qr_set_labels_refuses_secret_labels_damaged_or_newer_records_and_missing_pict
         .expect("read")
         .expect("record")
         .last_known_rel_path;
+    assert!(state.wait_until_ocr_idle(WAIT_TIMEOUT));
     let otp_record = read_file(&record_path(&env.root, &otp_sha));
     let error = state
         .qr_set_labels(
@@ -907,6 +909,7 @@ fn qr_set_labels_stops_at_each_writing_step_without_half_changes() {
         .qr_set_labels(&sha, QrKind::Contact, Some("Lola Sample"), None)
         .expect("labels save before undo stops");
     let saved_rel = saved.last_known_rel_path.clone();
+    assert!(state.wait_until_ocr_idle(WAIT_TIMEOUT));
     let saved_record = read_file(&record_path(&env.root, &sha));
     ligpit_lib::commands::testing::fail_next_qr_record_write();
     assert!(state.undo_filing(id).is_err());
@@ -916,6 +919,7 @@ fn qr_set_labels_stops_at_each_writing_step_without_half_changes() {
         .qr_set_labels(&sha, QrKind::Payment, Some("Ate Joy"), None)
         .expect("labels save again after undo stop");
     let saved_again_rel = saved_again.last_known_rel_path.clone();
+    assert!(state.wait_until_ocr_idle(WAIT_TIMEOUT));
     let saved_again_record = read_file(&record_path(&env.root, &sha));
     ligpit_lib::commands::testing::fail_next_index_update();
     assert!(state.undo_filing(id).is_err());
@@ -984,6 +988,7 @@ fn qr_keep_and_not_code_move_with_undo_rebuild_and_refuse_filed_papers() {
     let again = state.qr_keep(id).expect("keep again");
     let kept_rel = again.path.clone();
     let kept_bytes = read_file(&env.path(&kept_rel));
+    assert!(state.wait_until_ocr_idle(WAIT_TIMEOUT));
     let kept_record = read_file(&record_path(&env.root, &sha));
     let inbox_view = state.qr_not_code(id).expect("not code");
     assert!(inbox_view.path.starts_with("Inbox/"));
@@ -1078,6 +1083,7 @@ fn qr_keep_and_not_code_stop_at_writing_and_leave_no_half_state() {
 
     let record = state.qr_keep(id).expect("keep works");
     let kept_rel = record.path.clone();
+    assert!(state.wait_until_ocr_idle(WAIT_TIMEOUT));
     let record_bytes = read_file(&record_path(&env.root, &sha));
     // qr_not_code move stop keeps everything in place.
     fsops::testing::set_fault(|point| {
@@ -1116,6 +1122,7 @@ fn remove_works_on_code_picture_and_restores_the_record_with_undo() {
         &png_bytes(&square_qr_image(&payload, 5)),
     );
     let bytes = read_file(&env.path(&rel));
+    assert!(state.wait_until_ocr_idle(WAIT_TIMEOUT));
     let record = read_file(&record_path(&env.root, &sha));
     assert!(state.removal_check(id).expect("check").can_trash);
     state.remove_file(id).expect("remove code picture");
@@ -1227,6 +1234,8 @@ fn qr_moves_stop_after_publishing_and_roll_back() {
         "wifi.png",
         &png_bytes(&square_qr_image(&payload, 5)),
     );
+    // The reading saves one more mark in the record; compare only after it.
+    assert!(state.wait_until_ocr_idle(WAIT_TIMEOUT));
     let old_bytes = read_file(&env.path(&old_rel));
     let old_record = read_file(&record_path(&env.root, &sha));
     for (point, strategy) in [
@@ -1292,6 +1301,7 @@ fn qr_moves_stop_after_publishing_and_roll_back() {
 
     let kept = state.qr_keep(second.id).expect("keep after stop");
     let kept_rel = kept.path.clone();
+    assert!(state.wait_until_ocr_idle(WAIT_TIMEOUT));
     let kept_record = read_file(&record_path(&env.root, &sha2));
     fsops::testing::set_fault(|seen| {
         (seen == fsops::testing::FaultPoint::AfterDirectPublish)
@@ -1420,6 +1430,7 @@ fn undo_takes_back_the_newest_action_after_filing_a_code_picture() {
         .expect("labels save");
     assert_ne!(labelled.last_known_rel_path, old_rel);
     let label_bytes = read_file(&env.path(&labelled.last_known_rel_path));
+    assert!(state.wait_until_ocr_idle(WAIT_TIMEOUT));
     let label_record = read_file(&record_path(&env.root, &sha));
     let filed = state
         .file_file(
@@ -1466,6 +1477,7 @@ fn failed_filing_after_qr_not_code_keeps_the_qr_undo_usable() {
         &png_bytes(&square_qr_image(&payload, 5)),
     );
     let old_bytes = read_file(&env.path(&old_rel));
+    assert!(state.wait_until_ocr_idle(WAIT_TIMEOUT));
     let old_record = read_file(&record_path(&env.root, &sha));
     let inbox = state.qr_not_code(id).expect("move back to Inbox");
     let inbox_bytes = read_file(&env.path(&inbox.path));
