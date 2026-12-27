@@ -86,9 +86,6 @@ impl RunningServer {
 impl Drop for RunningServer {
     fn drop(&mut self) {
         self.shutdown.store(true, Ordering::SeqCst);
-        if let Some(join) = self.join.take() {
-            join.abort();
-        }
     }
 }
 
