@@ -13,6 +13,7 @@ pub mod memory;
 pub mod metadata;
 pub mod money;
 pub mod money_backfill;
+pub mod money_csv;
 pub mod ocr;
 pub mod paths;
 pub mod pdf;
