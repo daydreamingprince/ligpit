@@ -1,0 +1,101 @@
+// What the screens ask of the core, and every way it can say no. Only the pretend core
+// implements it today.
+//
+// Commands:
+//   list_pdfs()                          -> PdfPaper[]
+//   open_pdf(id, password?)              -> OpenPdf
+//   get_pdf_page_image(id, page, maxPx)  -> PNG bytes
+//   save_pdfs(files: NewFile[], jobId)   -> names written; sends progress (jobId, done, total)
+//   cancel_pdf_job(jobId)                -> nothing; save_pdfs then answers `cancelled`
+//   close_pdfs(ids)                      -> nothing; forgets passwords and frees memory
+//
+// What save_pdfs must hold to:
+//   - writes new files only; a source file is never changed, and a taken name gets a number;
+//   - writes every file or none, also when stopped or after a crash;
+//   - reads each new file back and answers `removedContentRemains` instead of handing it over
+//     when anything of a left-out page may still be in it;
+//   - answers `fileMoved` when a source is gone or no longer the file that was opened;
+//   - keeps every name and folder inside the vault, and passwords only in the open session;
+//   - adds the new files to the index, with one undo that removes only what it wrote.
+
+export interface PdfPaper {
+  id: string;
+  name: string;
+  /** Folder inside the vault, as shown to the person. */
+  folder: string;
+  /** Unknown until a locked paper is opened. */
+  pages: number | null;
+  locked: boolean;
+}
+
+export interface PdfPage {
+  paper: string;
+  /** 0-based page in the original. */
+  index: number;
+  damaged: boolean;
+}
+
+/** What a paper has that a new file made from it will not. Web links are kept. */
+export const LOSSES = {
+  signature: 'The signature will not count.',
+  filledFields: 'Words typed into the form may be missing.',
+  formFields: 'Boxes for filling in will stop working.',
+  attachments: 'Files attached inside will be left behind.',
+  notes: 'Notes added on the pages will be gone.',
+  bookmarks: 'The bookmarks will be gone.',
+  jumpLinks: 'Links to other pages will stop working.',
+  tags: 'Screen readers will get less help reading it.',
+  password: 'It will have no password, so anyone with your folder can open it.',
+} as const;
+export type Loss = keyof typeof LOSSES;
+
+export interface OpenPdf {
+  pages: PdfPage[];
+  /** Only what this paper really has. `password` is set when it was locked. */
+  losses: Loss[];
+}
+
+export interface NewFile {
+  name: string;
+  folder: string;
+  pages: { paper: string; index: number; turn: 0 | 90 | 180 | 270 }[];
+}
+
+export interface SaveJob {
+  signal: AbortSignal;
+  /** Pages copied so far, of all the pages to copy. At done === total the check begins. */
+  progress: (done: number, total: number) => void;
+}
+
+/** Every refusal code and the words the person reads. A command rejects with `{ code }`. */
+export const REFUSALS = {
+  // open_pdf
+  wrongPassword: 'That password did not open it.',
+  pdfUnreadable: 'This PDF is damaged and cannot be opened. The file has not changed.',
+  pdfTooLarge: 'This PDF has too many pages to open here. The file has not changed.',
+  // open_pdf and save_pdfs
+  fileMoved: 'A file was moved or changed since you chose it. Nothing was saved. Choose the papers again.',
+  // save_pdfs
+  removedContentRemains: 'Part of a page you left out may still be inside the new file, so Ligpit did not hand it over.',
+  pageDamaged: 'A damaged page could not be copied. Nothing was saved. Remove that page and save again.',
+  diskFull: 'The disk is full, so nothing was saved. Free some space, then save again.',
+  cancelled: 'Cancelled. No new file was saved.',
+  saveFailed: 'It could not be saved. No new file was made.',
+} as const;
+export type RefusalCode = keyof typeof REFUSALS;
+
+/** The code of a rejection; anything unknown is read as `otherwise`. */
+export function refusalCode(error: unknown, otherwise: RefusalCode): RefusalCode {
+  const code = (error as { code?: unknown } | null)?.code;
+  return typeof code === 'string' && Object.hasOwn(REFUSALS, code) ? (code as RefusalCode) : otherwise;
+}
+
+export interface PdfCore {
+  listPdfs(): Promise<PdfPaper[]>;
+  openPdf(id: string, password?: string): Promise<OpenPdf>;
+  /** A PNG of the page, no larger than maxPx on its long side. */
+  pageImage(page: PdfPage, maxPx: number): Promise<ArrayBuffer>;
+  /** Writes new files only, all or none. A taken name gets a number. Returns the names written.
+   *  A stopped save leaves nothing behind and rejects with `cancelled`. */
+  savePdfs(files: NewFile[], job?: SaveJob): Promise<string[]>;
+}
