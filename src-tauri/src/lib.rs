@@ -25,6 +25,7 @@ pub mod rules;
 pub mod search;
 pub mod settings;
 pub mod single_instance;
+pub mod snap;
 pub mod sync;
 pub mod trash;
 pub mod updates;

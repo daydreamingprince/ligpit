@@ -2986,6 +2986,7 @@ These crates are built into Ligpit for the macOS (Apple Silicon) and Windows (x6
 | `profiling-procmacros` | 1.0.18 | MIT OR Apache-2.0 |
 | `pxfm` | 0.2.2 | BSD-3-Clause OR Apache-2.0 |
 | `qoi` | 0.4.1 | MIT OR Apache-2.0 |
+| `qrcode` | 0.15.0 | MIT OR Apache-2.0 |
 | `quick-error` | 2.0.1 | MIT OR Apache-2.0 |
 | `quick-xml` | 0.42.0 | MIT |
 | `quote` | 1.0.47 | MIT OR Apache-2.0 |
