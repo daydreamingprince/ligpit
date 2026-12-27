@@ -140,6 +140,8 @@ export class DeskStore {
   private counter = 0;
   private gone = new Set<number>();
   private asking = new Set<number>();
+  /** Pictures on their way to QR Codes: not asked for twice, and not filed meanwhile. */
+  private keeping = new Set<number>();
   private askQueue: number[] = [];
   private batchIds = new Set<number>();
   private retryIds = new Set<number>();
@@ -866,7 +868,7 @@ export class DeskStore {
   file(flight?: Flight) {
     const paper = this.current();
     // A paper still being read, or not yet described, is never filed.
-    if (!paper || !paper.ready) return;
+    if (!paper || !paper.ready || this.keeping.has(paper.id)) return;
     if (paper.unread.date !== null || paper.unread.remind !== null) {
       this.announce('Change the date, or press Escape to put the old one back.');
       return;
@@ -1123,8 +1125,9 @@ export class DeskStore {
 
   /** Puts a waiting picture with a readable code into QR Codes, with Undo. */
   async keepAsQr(id: number): Promise<boolean> {
-    if (this.state.phase !== 'desk') return false;
+    if (this.state.phase !== 'desk' || this.keeping.has(id)) return false;
     const generation = this.generation;
+    this.keeping.add(id);
     try {
       await qrKeep(id);
       if (generation !== this.generation) return false;
@@ -1195,6 +1198,8 @@ export class DeskStore {
       this.warn(qrErrorMessage(error, 'Ligpit couldn’t put this picture in QR codes. Nothing was changed.'), undefined, 12_000);
       if (code === 'fileMissing' || code === 'notFound') void this.reload();
       return false;
+    } finally {
+      this.keeping.delete(id);
     }
   }
 
