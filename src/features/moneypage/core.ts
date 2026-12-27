@@ -13,8 +13,10 @@
  *   The core also finds the groups: same shop, amount and currency, close dates, or one reference.
  * - `money_save_csv(suggestedName, rows: string[][]) -> path | null`
  *   Opens the system Save dialog and writes the rows as CSV, with no cell that runs as a formula. `null` if the person cancels.
- * - `money_save_pdf(suggestedName, rows: SheetRow[]) -> path | null` and `money_print()`
- *   are not built. The app's core leaves `savePdf` and `print` out, and the page then offers neither.
+ * - `money_print()`
+ *   Opens the system print dialog for this window. The page's print stylesheet prints only the shown receipt.
+ * - `money_save_pdf(suggestedName, rows: SheetRow[]) -> path | null`
+ *   is not built. The app's core leaves `savePdf` out, and the page then offers no Save PDF.
  */
 import { invoke } from '@tauri-apps/api/core';
 import { moneyDecideDouble, moneySet, moneyUndo, type MoneyDirection, type MoneyPaper, type MoneySetChanges, type PossibleDouble, type Shelf } from '../../lib/ipc';
@@ -61,4 +63,5 @@ export const tauriCore: MoneyCore = {
   undo: moneyUndo,
   decide: moneyDecideDouble,
   saveCsv: (suggestedName, rows) => invoke<string | null>('money_save_csv', { suggestedName, rows }),
+  print: () => invoke<void>('money_print'),
 };

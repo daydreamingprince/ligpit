@@ -26,3 +26,20 @@ it('with the switch on, has Money in the header and opens the new page with R an
   await act(async () => void fireEvent.click(entry));
   expect(document.querySelector('.money.mp')).not.toBeNull();
 });
+
+it('takes Cmd or Ctrl and P only while Money is open', async () => {
+  const core = installFakeCore({ inbox: [] });
+  render(<App />);
+  await screen.findByText('Your desk is ready.');
+  expect(fireEvent.keyDown(document.body, { key: 'p', metaKey: true })).toBe(true);
+  expect(core.called('money_print')).toHaveLength(0);
+  await act(async () => void fireEvent.keyDown(document.body, { key: 'r' }));
+  await waitFor(() => expect(document.querySelector('.money.mp')).not.toBeNull());
+  expect(fireEvent.keyDown(document.body, { key: 'p', metaKey: true })).toBe(false);
+  expect(fireEvent.keyDown(document.body, { key: 'p', ctrlKey: true })).toBe(false);
+  await waitFor(() => expect(core.called('money_print')).toHaveLength(2));
+  await act(async () => void fireEvent.keyDown(document.body, { key: 'Escape' }));
+  await waitFor(() => expect(document.querySelector('.money')).toBeNull());
+  expect(fireEvent.keyDown(document.body, { key: 'p', metaKey: true })).toBe(true);
+  expect(core.called('money_print')).toHaveLength(2);
+});

@@ -9,3 +9,10 @@ it('sends the CSV to the core as rows, under the names its command takes', async
   await tauriCore.saveCsv('Ligpit spending.csv', rows);
   expect(invoke).toHaveBeenCalledWith('money_save_csv', { suggestedName: 'Ligpit spending.csv', rows });
 });
+
+it('opens the system print dialog through the core, and still has no PDF command', async () => {
+  expect(tauriCore.print).toBeTypeOf('function');
+  await tauriCore.print!();
+  expect(invoke).toHaveBeenCalledWith('money_print');
+  expect(tauriCore.savePdf).toBeUndefined();
+});

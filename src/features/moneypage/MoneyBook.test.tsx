@@ -78,16 +78,44 @@ describe('papers that could not be read', () => {
   });
 });
 
-it('offers no PDF and no printing while the app has neither', async () => {
-  vi.spyOn(window, 'print').mockImplementation(() => {});
-  await open({ papers: [paper()] });
-  expect(screen.getByRole('button', { name: 'Save CSV' })).toBeTruthy();
-  expect(screen.queryByRole('button', { name: 'Print' })).toBeNull();
-  expect(screen.queryByRole('button', { name: 'Save PDF' })).toBeNull();
-  // The key is left alone, and nothing is called.
-  expect(fireEvent.keyDown(window, { key: 'p', metaKey: true })).toBe(true);
-  expect(tauriCore.print).toBeUndefined();
-  expect(tauriCore.savePdf).toBeUndefined();
+describe('printing', () => {
+  it('offers Print and still no Save PDF when the core can print', async () => {
+    const print = vi.fn(async () => {});
+    await open({ papers: [paper()] }, { print });
+    expect(screen.getByRole('button', { name: 'Print' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Save CSV' })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Save PDF' })).toBeNull();
+    await click('Print');
+    expect(print).toHaveBeenCalledTimes(1);
+    expect(tauriCore.savePdf).toBeUndefined();
+  });
+
+  it('offers neither when a core has neither, and leaves the key alone', async () => {
+    await open({ papers: [paper()] });
+    expect(screen.getByRole('button', { name: 'Save CSV' })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Print' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Save PDF' })).toBeNull();
+    expect(fireEvent.keyDown(window, { key: 'p', metaKey: true })).toBe(true);
+  });
+
+  it('prints with Cmd or Ctrl and P, unless the amounts are covered', async () => {
+    const print = vi.fn(async () => {});
+    await open({ papers: [paper()] }, { print });
+    expect(fireEvent.keyDown(document.body, { key: 'p', metaKey: true })).toBe(false);
+    expect(fireEvent.keyDown(document.body, { key: 'p', ctrlKey: true })).toBe(false);
+    expect(print).toHaveBeenCalledTimes(2);
+    await click(/Cover amounts/);
+    expect(fireEvent.keyDown(document.body, { key: 'p', metaKey: true })).toBe(false);
+    expect(print).toHaveBeenCalledTimes(2);
+    expect(screen.getByText('Uncover the amounts first. A printed copy shows them.')).toBeTruthy();
+  });
+
+  it('says when printing fails', async () => {
+    const print = vi.fn(async () => Promise.reject(new Error('no printer')));
+    await open({ papers: [paper()] }, { print });
+    await click('Print');
+    expect(await screen.findByText('The receipt couldn’t be printed. Try again.')).toBeTruthy();
+  });
 });
 
 describe('an amount saved with other decimal places than its currency has', () => {

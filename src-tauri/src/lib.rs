@@ -206,6 +206,7 @@ pub fn run() {
             commands::money_book::money_book,
             commands::money_book::money_decide_double,
             commands::money_book::money_save_csv,
+            commands::money_book::money_print,
             commands::files::rotate_file,
             commands::files::read_again,
             commands::files::show_in_folder,

@@ -257,6 +257,14 @@ fn write_csv(path: &Path, rows: &[Vec<String>]) -> Result<(), CommandError> {
     })
 }
 
+/// Opens the system print dialog for the window. The page's print stylesheet prints only the receipt.
+#[tauri::command]
+pub fn money_print(window: tauri::WebviewWindow) -> Result<(), CommandError> {
+    window.print().map_err(|_| {
+        CommandError::new("printFailed", "The receipt couldn’t be printed. Try again.")
+    })
+}
+
 /// Asks where to save, then writes the rows. Returns none when cancelled.
 #[tauri::command]
 pub async fn money_save_csv(

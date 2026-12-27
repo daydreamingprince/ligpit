@@ -3,6 +3,7 @@ import { expect, test, type Page } from '@playwright/test';
 import type { Book, BookPaper } from '../src/features/moneypage/core';
 import { auditPage } from './audit';
 import { layoutIssues } from './layout';
+import { readPdf, type PdfDocument } from './pdf';
 import { devCalls, openApp, type Setup } from './support';
 
 const paper = (id: number, date: string | null, store: string, totalMinor: string | null, extra: Partial<BookPaper> = {}): BookPaper => ({
@@ -37,6 +38,8 @@ async function openMoney(page: Page, setup: Setup = { book: BOOK }) {
   await openApp(page, setup);
   await page.getByRole('button', { name: 'Money', exact: true }).click();
   await expect(receipt(page)).toBeVisible();
+  // The receipt's rows arrive one deferred render after the paper itself.
+  await expect(receipt(page)).toContainText('Spending · ');
 }
 
 /** Focus goes back to a line, and rows settle their height, on the next frame: quicker than a person, not than a test. */
@@ -126,6 +129,167 @@ test('a cancelled Save dialog says nothing, and a failed save says what to do', 
   await page.getByRole('button', { name: 'Save CSV' }).click();
   await expect(page.getByText('The CSV couldn’t be saved. Try again.').first()).toBeVisible();
 });
+
+test('Print offers the system dialog, with Cmd or Ctrl and P, only while Money is open', async ({ page }) => {
+  await openMoney(page);
+  await expect(page.getByRole('button', { name: 'Print' })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Save PDF' })).toHaveCount(0);
+  await page.getByRole('button', { name: 'Print' }).click();
+  await expect.poll(async () => (await devCalls(page, 'money_print')).length).toBe(1);
+  await page.keyboard.press('ControlOrMeta+p');
+  await expect.poll(async () => (await devCalls(page, 'money_print')).length).toBe(2);
+  await page.getByRole('button', { name: /Cover amounts/ }).click();
+  await page.keyboard.press('ControlOrMeta+p');
+  await expect(page.getByText('Uncover the amounts first. A printed copy shows them.').first()).toBeVisible();
+  expect(await devCalls(page, 'money_print')).toHaveLength(2);
+  await page.getByRole('button', { name: /Cover amounts/ }).click();
+  await page.evaluate(() => window.ligpitDev!.fail('money_print', 'printFailed'));
+  await page.getByRole('button', { name: 'Print' }).click();
+  await expect(page.getByText('The receipt couldn’t be printed. Try again.').first()).toBeVisible();
+  await expect.poll(async () => (await devCalls(page, 'money_print')).length).toBe(3);
+  await page.keyboard.press('Escape');
+  await expect(receipt(page)).toHaveCount(0);
+  await page.keyboard.press('ControlOrMeta+p');
+  await page.waitForTimeout(150);
+  expect(await devCalls(page, 'money_print')).toHaveLength(3);
+});
+
+const PAPER_SIZE = { A4: [595.28, 841.89], Letter: [612, 792] } as const;
+const MARGIN = 12 * 72 / 25.4; // The @page margin the receipt sets.
+// Lines wrap to the sheet width; the words are the same.
+const flat = (doc: PdfDocument) => doc.text.replace(/\s+/g, ' ');
+
+const printPdf = async (page: Page, format: 'A4' | 'Letter') =>
+  readPdf(await page.pdf({ format, printBackground: true }));
+
+function expectPaper(doc: PdfDocument, format: 'A4' | 'Letter') {
+  const [width, height] = PAPER_SIZE[format];
+  expect(doc.pages.length).toBeGreaterThan(0);
+  for (const sheet of doc.pages) {
+    expect(Math.abs(sheet.width - width), `width of ${format}`).toBeLessThan(1);
+    expect(Math.abs(sheet.height - height), `height of ${format}`).toBeLessThan(1);
+  }
+}
+
+function expectBlackOnWhite(doc: PdfDocument) {
+  for (const sheet of doc.pages) {
+    for (const run of sheet.runs) {
+      expect(run.color, run.text).toBe('0,0,0');
+      expect(run.x).toBeGreaterThanOrEqual(MARGIN - 1);
+      expect(run.top).toBeGreaterThanOrEqual(MARGIN - 1);
+      expect(run.top).toBeLessThan(sheet.height - MARGIN + 1);
+    }
+  }
+  for (const shade of doc.colors) expect(shade === '0,0,0' || shade === '1,1,1', `ink ${shade}`).toBe(true);
+}
+
+const UI_CHROME = [
+  'Back to desk', 'Cover amounts', 'Month', 'Year', 'Money in', 'Group the month', 'Every paper',
+  'Keep a copy', 'Save CSV', 'Print', 'Search', 'Add files', 'Keys', 'What is not on the receipt',
+  'Settle them one by one', 'By drawer', 'By shop',
+];
+
+// The month's non-counted papers and the year's undated note both print.
+const PRINT_BOOK: Book = {
+  ...BOOK,
+  papers: [...BOOK.papers, paper(8, null, 'Undated Stall', '500')],
+};
+
+for (const format of ['A4', 'Letter'] as const) {
+  test(`prints only the shown month and year receipt, black on white, on ${format}`, async ({ page, browserName }) => {
+    test.skip(browserName !== 'chromium', 'PDF output is Chromium only');
+    // Dark mode proves the print colours come from the sheet, not the window.
+    await page.emulateMedia({ colorScheme: 'dark' });
+    await openMoney(page, { book: PRINT_BOOK });
+    await page.emulateMedia({ colorScheme: 'dark', reducedMotion: 'reduce' });
+    const monthDoc = await printPdf(page, format);
+    const month = flat(monthDoc);
+    expectPaper(monthDoc, format);
+    expectBlackOnWhite(monthDoc);
+    expect(month).toContain('Spending · December 2026');
+    expect(month).toContain('Sari Mart Luntian');
+    expect(month).toContain('₱6,153.50');
+    expect(month).toContain('$11.00');
+    expect(month).toContain('Currencies are never added together.');
+    expect(month).toContain('* A payment may be in this twice. It is counted each time until you answer.');
+    expect(month).toContain('2 papers are not counted');
+    expect(month).toContain('Corner Hardware Uno');
+    expect(month).toContain('No currency');
+    expect(month).toContain('Undated Stall');
+    expect(month).toContain('No date');
+    for (const chrome of UI_CHROME) expect(month, chrome).not.toContain(chrome);
+
+    await page.getByRole('button', { name: 'Year', exact: true }).click();
+    await expect(total(page, '2026 PHP *')).toBeVisible();
+    const yearDoc = await printPdf(page, format);
+    const year = flat(yearDoc);
+    expectPaper(yearDoc, format);
+    expectBlackOnWhite(yearDoc);
+    expect(year).toContain('Spending · 2026');
+    expect(year).toContain('January');
+    expect(year).toContain('December');
+    expect(year).toContain('2026 PHP *');
+    expect(year).toContain('2026 USD');
+    expect(year).toContain('* A payment may be in this twice.');
+    expect(year).toContain('Currencies are never added together.');
+    expect(year).toContain('1 paper is not counted. Open a month to settle them.');
+    expect(year).toContain('1 paper has no date, so no month.');
+    for (const chrome of UI_CHROME) expect(year, chrome).not.toContain(chrome);
+  });
+}
+
+const pad3 = (n: number) => String(n).padStart(3, '0');
+const printName = (i: number) => {
+  const mark = pad3(i);
+  if (i === 10) return `R${mark} ${'words on a long market stall sign '.repeat(4).trim()} E${mark}`;
+  if (i === 200) return `R${mark}${'x'.repeat(180)}E${mark}`;
+  return `Stall R${mark} E${mark}`;
+};
+const PRINT_MANY: Book = {
+  today: '2026-12-23',
+  papers: Array.from({ length: 300 }, (_, i) => paper(1000 + i, '2026-12-05', printName(i), String(100 + i), { currency: 'USD' })),
+  doubles: [],
+  problems: [],
+};
+
+for (const format of ['A4', 'Letter'] as const) {
+  test(`300 rows break between rows and wrap long shop names, on ${format}`, async ({ page, browserName }) => {
+    test.skip(browserName !== 'chromium', 'PDF output is Chromium only');
+    await openMoney(page, { book: PRINT_MANY });
+    const doc = await printPdf(page, format);
+    expectPaper(doc, format);
+    expectBlackOnWhite(doc);
+    expect(doc.pages.length).toBeGreaterThan(2);
+    expect(doc.text).toContain('Made from 300 papers in your folder.');
+    expect(doc.text).toContain('$748.50');
+    const pagesWith = (needle: string) => doc.pages.flatMap((sheet, at) => (sheet.text.includes(needle) ? [at] : []));
+    let previous = 0;
+    for (let i = 0; i < 300; i += 1) {
+      const mark = pad3(i);
+      const amount = `$${Math.floor((100 + i) / 100)}.${String((100 + i) % 100).padStart(2, '0')}`;
+      const start = pagesWith(`R${mark}`);
+      const end = pagesWith(`E${mark}`);
+      const money = pagesWith(amount);
+      const places = [...new Set([...start, ...end, ...money])];
+      expect(places, `row ${i} (${amount})`).toHaveLength(1);
+      expect(start, `row ${i} start once`).toHaveLength(1);
+      expect(end, `row ${i} end once`).toHaveLength(1);
+      expect(money, `row ${i} amount once`).toHaveLength(1);
+      expect(places[0]!, `row ${i} stays in order`).toBeGreaterThanOrEqual(previous);
+      previous = places[0]!;
+    }
+    expect(previous).toBeGreaterThan(0);
+    for (const i of [10, 200]) {
+      const mark = pad3(i);
+      const sheet = doc.pages.find((candidate) => candidate.text.includes(`R${mark}`))!;
+      const first = sheet.lines.find((line) => line.text.includes(`R${mark}`))!;
+      const last = sheet.lines.find((line) => line.text.includes(`E${mark}`))!;
+      expect(first, `row ${i} has a start line`).toBeTruthy();
+      expect(last, `row ${i} has an end line`).toBeTruthy();
+      expect(last.top - first.top, `row ${i} wraps`).toBeGreaterThan(2.5);
+    }
+  });
+}
 
 const MANY: Book = {
   ...BOOK, doubles: [],

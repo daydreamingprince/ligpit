@@ -1904,7 +1904,7 @@ export function installFakeCore(scenario: Scenario = {}): FakeCore {
     'rotate_file', 'read_again', 'show_in_folder', 'undo_filing', 'undo_import', 'removal_check', 'remove_file',
     'restore_removed', 'get_preview_text', 'get_page_image', 'get_page_count', 'shelf_summary',
     'list_shelf', 'recent_filings', 'search', 'money_get', 'money_set', 'money_undo',
-    'money_book', 'money_decide_double', 'money_save_csv',
+    'money_book', 'money_decide_double', 'money_save_csv', 'money_print',
     'qr_list', 'qr_open', 'qr_image', 'qr_open_link', 'qr_set_labels', 'qr_keep', 'qr_not_code',
   ]);
 
@@ -1914,7 +1914,7 @@ export function installFakeCore(scenario: Scenario = {}): FakeCore {
   const amounts = structuredClone(money.data);
   const unasked = new Map<number, string | null>();
 
-  // The 0.4 Money page's three commands, as `commands/money_book.rs` answers them.
+  // The 0.4 Money page's commands, as `commands/money_book.rs` answers them.
   const pageKind = (kind: string): BookPaper['docKind'] =>
     kind === 'receipt' || kind === 'bill' ? kind : 'unknown';
   const given = (): BookPaper[] => scenario.book?.papers ?? amounts.papers.map((p) => ({
@@ -1991,6 +1991,7 @@ export function installFakeCore(scenario: Scenario = {}): FakeCore {
     money_book: () => bookNow(),
     money_save_csv: (a: Record<string, unknown>) =>
       scenario.cancelSave ? null : joinPath([documents, sanitizeFullComponent(a.suggestedName as string)]),
+    money_print: () => null,
     money_get: (a: Record<string, unknown>) => {
       const view = moneyViewFor(a.id as number);
       if ('error' in view) return failure(view.error.code, view.error.message);
