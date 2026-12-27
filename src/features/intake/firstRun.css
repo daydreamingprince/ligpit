@@ -72,6 +72,10 @@
 .cond-noText .slip-on { position: absolute; top: 8px; rotate: 2deg; }
 .cond-unsupported::before { content: ''; position: absolute; top: 0; right: 0; width: 22%; aspect-ratio: 1; background: linear-gradient(to bottom left, var(--color-window) 50%, #E4D7BD 50%); box-shadow: -2px 2px 4px rgb(60 45 20 / 0.18); }
 .cond-unsupported { align-items: center; }
+/* On a small page with very large text the slip stays on the paper and breaks between words. */
+.sheet .cond { container-type: inline-size; }
+.sheet .slip-on { font-size: min(var(--text-md), 14cqw); padding-inline: min(18px, 6cqw); white-space: normal; text-align: center; }
+.sheet .cond:not(.cond-locked) .slip-on { max-width: 96%; }
 .sheet:has(.cond-locked) .page-caption,
 .sheet:has(.cond-unsupported) .page-caption,
 .mini:has(.cond-locked) .page-caption,
