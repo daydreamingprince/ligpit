@@ -447,3 +447,62 @@ fn shared_form_only_in_a_hidden_annotation_on_the_kept_page_is_refused() {
     let refusal = clean_pdf(&source, &[0]).expect_err("hidden annotation form is not shown on kept page");
     assert_eq!(refusal.code, CleanRefusalCode::SharedHiddenContent);
 }
+
+#[test]
+fn shared_pattern_whose_text_is_cropped_away_on_the_kept_page_is_refused() {
+    let mut doc = Document::with_version("1.7");
+    let pages_id = doc.new_object_id();
+    let font = add_helvetica(&mut doc);
+    let pattern_bytes = b"BT /F1 12 Tf 10 40 Td (SHARED-PATTERN-CROPPED-QUIET-MARK) Tj ET".to_vec();
+    let pattern_id = doc.add_object(lopdf::Stream::new(
+        dictionary! {
+            "Type" => "Pattern",
+            "PatternType" => 1,
+            "PaintType" => 1,
+            "TilingType" => 1,
+            "BBox" => vec![0.into(), 0.into(), 200.into(), 100.into()],
+            "XStep" => 200,
+            "YStep" => 100,
+            "Resources" => dictionary! { "Font" => dictionary! { "F1" => font } },
+        },
+        pattern_bytes,
+    ));
+    let resources = doc.add_object(dictionary! {
+        "Font" => dictionary! { "F1" => font },
+        "Pattern" => dictionary! { "Pt" => pattern_id },
+    });
+    let content = doc.add_object(stream_text(
+        "/Pattern cs /Pt scn 0 0 200 100 re f",
+    ));
+    let mut kept = page_object(
+        pages_id,
+        Some(Object::Reference(resources)),
+        Object::Reference(content),
+        None,
+    );
+    kept.set(
+        "CropBox",
+        vec![0.into(), 400.into(), 612.into(), 792.into()],
+    );
+    let kept_id = doc.add_object(kept);
+    let removed_id = doc.add_object(page_object(
+        pages_id,
+        Some(Object::Reference(resources)),
+        Object::Reference(content),
+        None,
+    ));
+    doc.objects.insert(
+        pages_id,
+        dictionary! {
+            "Type" => "Pages",
+            "Kids" => vec![Object::Reference(kept_id), Object::Reference(removed_id)],
+            "Count" => 2,
+        }
+        .into(),
+    );
+    let catalog = doc.add_object(dictionary! { "Type" => "Catalog", "Pages" => pages_id });
+    doc.trailer.set("Root", catalog);
+    let source = save(&mut doc);
+    let refusal = clean_pdf(&source, &[0]).expect_err("shared pattern text is cropped away on kept page");
+    assert_eq!(refusal.code, CleanRefusalCode::SharedHiddenContent);
+}

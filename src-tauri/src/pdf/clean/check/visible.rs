@@ -634,7 +634,9 @@ pub(super) fn check_shared_view(
         .values()
         .filter_map(|object| match object {
             Object::Stream(s)
-                if matches!(super::b_nm(&s.dict, b"Subtype"), Some(b"Image" | b"Form")) =>
+                if matches!(super::b_nm(&s.dict, b"Subtype"), Some(b"Image" | b"Form"))
+                    || matches!(super::b_nm(&s.dict, b"Type"), Some(b"Pattern"))
+                    || s.dict.get(b"PatternType").is_ok() =>
             {
                 Some(b_fingerprint(s))
             }
