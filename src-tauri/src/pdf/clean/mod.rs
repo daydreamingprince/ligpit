@@ -747,6 +747,44 @@ pub(super) fn valid_even_number_array(object: &Object) -> bool {
     !items.is_empty() && items.len() % 2 == 0 && items.iter().all(is_plain_number)
 }
 
+pub(super) fn decode_parm_key_allowed(key: &[u8]) -> bool {
+    matches!(
+        key,
+        b"Predictor"
+            | b"Colors"
+            | b"BitsPerComponent"
+            | b"Columns"
+            | b"EarlyChange"
+            | b"K"
+            | b"EndOfLine"
+            | b"EncodedByteAlign"
+            | b"Rows"
+            | b"EndOfBlock"
+            | b"BlackIs1"
+            | b"DamagedRowsBeforeError"
+            | b"DamageRowsBeforeError"
+            | b"ColorTransform"
+    )
+}
+
+pub(super) fn valid_decode_parm(key: &[u8], value: &Object) -> bool {
+    match key {
+        b"Predictor" => plain_int(value).is_some_and(|number| (1..=15).contains(&number)),
+        b"Colors" | b"Columns" | b"Rows" => plain_int(value).is_some_and(|number| number > 0),
+        b"BitsPerComponent" => {
+            plain_int(value).is_some_and(|number| matches!(number, 1 | 2 | 4 | 8 | 16))
+        }
+        b"EarlyChange" => plain_int(value).is_some_and(|number| matches!(number, 0 | 1)),
+        b"K" | b"ColorTransform" | b"DamagedRowsBeforeError" | b"DamageRowsBeforeError" => {
+            plain_int(value).is_some()
+        }
+        b"EndOfLine" | b"EncodedByteAlign" | b"EndOfBlock" | b"BlackIs1" => {
+            matches!(value, Object::Boolean(_))
+        }
+        _ => false,
+    }
+}
+
 pub(super) fn positive_number(object: &Object) -> bool {
     match object {
         Object::Integer(value) => *value > 0,

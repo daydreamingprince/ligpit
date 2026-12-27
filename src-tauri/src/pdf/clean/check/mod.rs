@@ -1,9 +1,10 @@
 //! Part B: independent checking of the finished bytes.
 
 use super::{
-    clean_group_dict, fail, non_zero_number, open_source, plain_int, plain_number,
-    positive_number, refusal, rotated_rotate, valid_even_number_array, valid_number_array,
-    valid_user_unit, JoinPage, PageTurn, PdfSource, Res, C, MAX_DECOMP, MAX_DEPTH,
+    clean_group_dict, decode_parm_key_allowed, fail, non_zero_number, open_source, plain_int,
+    plain_number, positive_number, refusal, rotated_rotate, valid_decode_parm,
+    valid_even_number_array, valid_number_array, valid_user_unit, JoinPage, PageTurn, PdfSource,
+    Res, C, MAX_DECOMP, MAX_DEPTH,
 };
 use lopdf::content::{Content, Operation};
 use lopdf::xref::XrefType;

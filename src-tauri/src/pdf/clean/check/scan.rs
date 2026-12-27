@@ -1066,10 +1066,249 @@ impl<'a> SrcScan<'a> {
             }
             result
         } else if subtype.as_deref() == Some(b"Image".as_slice()) {
-            self.support(object, depth + 1)
+            self.image(object, depth + 1)
         } else {
             fail(C::UnsupportedStructure, "XObject is neither Form nor Image")
         }
+    }
+
+    fn image_filter(&mut self, object: &'a Object) -> Res<()> {
+        let doc = self.doc;
+        match b_obj(doc, object)? {
+            Object::Name(_) => Ok(()),
+            Object::Array(items) => {
+                need!(
+                    UnsupportedStructure,
+                    !items.is_empty(),
+                    "image Filter array is empty"
+                );
+                for item in items {
+                    need!(
+                        UnsupportedStructure,
+                        b_obj(doc, item)?.as_name().is_ok(),
+                        "image Filter entry is not a name"
+                    );
+                }
+                Ok(())
+            }
+            _ => fail(
+                C::UnsupportedStructure,
+                "image Filter is not a name or array",
+            ),
+        }
+    }
+
+    fn image_decode_parms_dict(&self, dict: &'a Dictionary) -> Res<()> {
+        let doc = self.doc;
+        for (key, value) in dict.iter() {
+            if !decode_parm_key_allowed(key) {
+                continue;
+            }
+            need!(
+                UnsupportedStructure,
+                valid_decode_parm(key, b_obj(doc, value)?),
+                "DecodeParms field has the wrong type"
+            );
+        }
+        Ok(())
+    }
+
+    fn image_decode_parms(&mut self, object: &'a Object, depth: usize) -> Res<()> {
+        need!(
+            TooDeepOrCyclic,
+            depth <= MAX_DEPTH,
+            "DecodeParms graph is too deep"
+        );
+        let doc = self.doc;
+        match b_obj(doc, object)? {
+            Object::Null => Ok(()),
+            Object::Dictionary(dict) => self.image_decode_parms_dict(dict),
+            Object::Array(items) => {
+                for item in items {
+                    match b_obj(doc, item)? {
+                        Object::Null => {}
+                        Object::Dictionary(dict) => self.image_decode_parms_dict(dict)?,
+                        _ => {
+                            return fail(
+                                C::UnsupportedStructure,
+                                "DecodeParms array entry is not a dictionary or null",
+                            )
+                        }
+                    }
+                }
+                Ok(())
+            }
+            _ => fail(
+                C::UnsupportedStructure,
+                "DecodeParms is not a dictionary or array",
+            ),
+        }
+    }
+
+    fn image(&mut self, object: &'a Object, depth: usize) -> Res<()> {
+        need!(
+            TooDeepOrCyclic,
+            depth <= MAX_DEPTH,
+            "image graph is too deep"
+        );
+        let doc = self.doc;
+        let stream = b_stream(b_obj(doc, object)?)?;
+        need!(
+            UnsupportedStructure,
+            b_nm(&stream.dict, b"Subtype") == Some(b"Image".as_slice()),
+            "XObject is not an Image"
+        );
+        if let Ok(kind) = stream.dict.get(b"Type") {
+            let resolved = b_obj(doc, kind)?;
+            need!(
+                UnsupportedStructure,
+                resolved.as_name().ok() == Some(b"XObject".as_slice()),
+                "image Type is not XObject"
+            );
+        }
+        let mut has_width = false;
+        let mut has_height = false;
+        let mut has_bpc = false;
+        let mut image_mask = false;
+        for (key, value) in stream.dict.iter() {
+            match key.as_slice() {
+                b"Type" | b"Subtype" => {}
+                b"Width" | b"Height" => {
+                    let resolved = b_obj(doc, value)?;
+                    need!(
+                        UnsupportedStructure,
+                        plain_int(resolved).is_some_and(|number| number > 0),
+                        "image Width or Height is not a positive integer"
+                    );
+                    if key.as_slice() == b"Width" {
+                        has_width = true;
+                    } else {
+                        has_height = true;
+                    }
+                }
+                b"BitsPerComponent" => {
+                    let resolved = b_obj(doc, value)?;
+                    need!(
+                        UnsupportedStructure,
+                        plain_int(resolved)
+                            .is_some_and(|number| matches!(number, 1 | 2 | 4 | 8 | 16)),
+                        "image BitsPerComponent is invalid"
+                    );
+                    has_bpc = true;
+                }
+                b"ImageMask" => {
+                    let Object::Boolean(flag) = b_obj(doc, value)? else {
+                        return fail(C::UnsupportedStructure, "image ImageMask is not boolean");
+                    };
+                    image_mask = *flag;
+                }
+                b"ColorSpace" => self.colorspace(value, depth + 1)?,
+                b"Decode" => {
+                    need!(
+                        UnsupportedStructure,
+                        valid_even_number_array(b_obj(doc, value)?),
+                        "image Decode is not a paired number array"
+                    );
+                }
+                b"DecodeParms" => self.image_decode_parms(value, depth + 1)?,
+                b"Filter" => self.image_filter(value)?,
+                b"Intent" => {
+                    need!(
+                        UnsupportedStructure,
+                        b_obj(doc, value)?.as_name().is_ok(),
+                        "image Intent is not a name"
+                    );
+                }
+                b"Interpolate" => {
+                    need!(
+                        UnsupportedStructure,
+                        matches!(b_obj(doc, value)?, Object::Boolean(_)),
+                        "image Interpolate is not boolean"
+                    );
+                }
+                b"Mask" => match b_obj(doc, value)? {
+                    Object::Array(items) => {
+                        need!(
+                            UnsupportedStructure,
+                            !items.is_empty() && items.iter().all(plain_number),
+                            "image Mask is not a number array"
+                        );
+                    }
+                    Object::Stream(_) => self.image(value, depth + 1)?,
+                    _ => {
+                        return fail(
+                            C::UnsupportedStructure,
+                            "image Mask is not a number array or image",
+                        )
+                    }
+                },
+                b"SMask" => {
+                    need!(
+                        UnsupportedStructure,
+                        matches!(b_obj(doc, value)?, Object::Stream(_)),
+                        "image SMask is not an image"
+                    );
+                    self.image(value, depth + 1)?;
+                }
+                b"Alternates" => {
+                    let Object::Array(entries) = b_obj(doc, value)? else {
+                        return fail(
+                            C::UnsupportedStructure,
+                            "image Alternates is not an array",
+                        );
+                    };
+                    for entry in entries {
+                        let Object::Dictionary(entry) = b_obj(doc, entry)? else {
+                            return fail(
+                                C::UnsupportedStructure,
+                                "image alternate is not a dictionary",
+                            );
+                        };
+                        for (entry_key, _) in entry.iter() {
+                            match entry_key.as_slice() {
+                                b"Image" | b"DefaultForPrinting" => {}
+                                b"OC" => {
+                                    return fail(
+                                        C::UnsupportedStructure,
+                                        "image alternates optional content is not supported",
+                                    )
+                                }
+                                _ => {}
+                            }
+                        }
+                        let image = b_req(
+                            entry,
+                            b"Image",
+                            C::UnsupportedStructure,
+                            "image alternate lacks Image",
+                        )?;
+                        self.image(image, depth + 1)?;
+                        if let Ok(flag) = entry.get(b"DefaultForPrinting") {
+                            need!(
+                                UnsupportedStructure,
+                                matches!(b_obj(doc, flag)?, Object::Boolean(_)),
+                                "image alternate DefaultForPrinting is not boolean"
+                            );
+                        }
+                    }
+                }
+                b"OPI" => {
+                    return fail(C::UnsupportedStructure, "image OPI is not supported")
+                }
+                _ => {}
+            }
+        }
+        need!(
+            UnsupportedStructure,
+            has_width && has_height,
+            "image lacks Width or Height"
+        );
+        need!(
+            UnsupportedStructure,
+            has_bpc || image_mask,
+            "image lacks BitsPerComponent"
+        );
+        self.support(object, depth + 1)
     }
 
     fn font(&mut self, object: &'a Object, depth: usize) -> Res<()> {

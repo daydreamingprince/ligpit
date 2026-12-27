@@ -1384,3 +1384,312 @@ fn break_malformed_extgstate_fields_are_refused() {
         assert_eq!(error.code, CleanRefusalCode::UnsupportedStructure, "{label}");
     }
 }
+
+fn stream_dict_mut(doc: &mut Document, id: lopdf::ObjectId) -> &mut lopdf::Dictionary {
+    match doc.get_object_mut(id).expect("stream object") {
+        Object::Stream(stream) => &mut stream.dict,
+        _ => panic!("object is not a stream"),
+    }
+}
+
+fn image_break_fixture(customize: impl FnOnce(&mut Document, lopdf::ObjectId)) -> Vec<u8> {
+    let mut doc = Document::with_version("1.7");
+    let pages_id = doc.new_object_id();
+    let font = add_helvetica(&mut doc);
+    let mut icc_stream = lopdf::Stream::new(
+        dictionary! { "N" => 3, "Alternate" => "DeviceRGB" },
+        icc_profile_with_trailing("IMG-ICC-TRAILING-MARK"),
+    );
+    icc_stream
+        .dict
+        .set("Metadata", Object::string_literal("IMG-ICC-METADATA-MARK"));
+    icc_stream
+        .dict
+        .set("Extra", Object::string_literal("IMG-ICC-EXTRA-MARK"));
+    let icc_id = doc.add_object(icc_stream);
+
+    let mut main_pixels = Vec::new();
+    while main_pixels.len() < 16 * 16 * 3 {
+        main_pixels.extend_from_slice(b"KEEPPIXELDATA");
+    }
+    main_pixels.truncate(16 * 16 * 3);
+    let mut main_stream = lopdf::Stream::new(
+        dictionary! {
+            "Type" => "XObject",
+            "Subtype" => "Image",
+            "Width" => 16,
+            "Height" => 16,
+            "BitsPerComponent" => 8,
+            "ColorSpace" => Object::Array(vec![
+                Object::Name(b"ICCBased".to_vec()),
+                Object::Reference(icc_id),
+            ]),
+            "DecodeParms" => Object::Dictionary(dictionary! {
+                "Predictor" => 1,
+                "Colors" => 3,
+                "BitsPerComponent" => 8,
+                "Columns" => 16,
+                "Extra" => Object::string_literal("IMG-DECODEPARMS-EXTRA-MARK"),
+            }),
+            "Metadata" => Object::string_literal("IMG-METADATA-MARK"),
+            "Extra" => Object::string_literal("IMG-EXTRA-MARK"),
+        },
+        main_pixels,
+    );
+    main_stream.compress().expect("main image compresses");
+    let main_id = doc.add_object(main_stream);
+
+    let mut mask_stream = lopdf::Stream::new(
+        dictionary! {
+            "Type" => "XObject",
+            "Subtype" => "Image",
+            "Width" => 16,
+            "Height" => 16,
+            "BitsPerComponent" => 8,
+            "ColorSpace" => "DeviceGray",
+            "Extra" => Object::string_literal("IMG-SMASK-EXTRA-MARK"),
+        },
+        (0..16 * 16).map(|value| value as u8).collect::<Vec<u8>>(),
+    );
+    mask_stream.compress().expect("mask compresses");
+    let mask_id = doc.add_object(mask_stream);
+
+    let mut thumb_bytes = b"IMG-THUMB-MARK".to_vec();
+    thumb_bytes.resize(64, b'.');
+    let thumb = doc.add_object(lopdf::Stream::new(
+        dictionary! {
+            "Width" => 8,
+            "Height" => 8,
+            "BitsPerComponent" => 8,
+            "ColorSpace" => "DeviceGray",
+        },
+        thumb_bytes,
+    ));
+
+    let mut alt_pixels = Vec::new();
+    while alt_pixels.len() < 8 * 8 * 3 {
+        alt_pixels.extend_from_slice(b"ALTPIXELS");
+    }
+    alt_pixels.truncate(8 * 8 * 3);
+    let mut alt_stream = lopdf::Stream::new(
+        dictionary! {
+            "Type" => "XObject",
+            "Subtype" => "Image",
+            "Width" => 8,
+            "Height" => 8,
+            "BitsPerComponent" => 8,
+            "ColorSpace" => "DeviceRGB",
+            "Extra" => Object::string_literal("IMG-ALT-EXTRA-MARK"),
+            "Thumb" => thumb,
+        },
+        alt_pixels,
+    );
+    alt_stream.compress().expect("alt compresses");
+    let alt_id = doc.add_object(alt_stream);
+
+    let alternates = Object::Array(vec![Object::Dictionary(dictionary! {
+        "Image" => Object::Reference(alt_id),
+        "DefaultForPrinting" => false,
+        "Extra" => Object::string_literal("IMG-ALTERNATES-EXTRA-MARK"),
+    })]);
+    let main_dict = stream_dict_mut(&mut doc, main_id);
+    main_dict.set("SMask", Object::Reference(mask_id));
+    main_dict.set("Alternates", alternates);
+    main_dict.set("Thumb", thumb);
+    customize(&mut doc, main_id);
+
+    let kept_content = doc.add_object(stream_text(
+        "BT /F1 12 Tf 40 730 Td (KEEP-IMAGE-PAGE) Tj ET\n\
+         q 16 0 0 16 40 600 cm /ImK Do Q",
+    ));
+    let resources = doc.add_object(dictionary! {
+        "Font" => dictionary! { "F1" => font },
+        "XObject" => dictionary! { "ImK" => main_id },
+    });
+    let removed_content =
+        doc.add_object(stream_text("BT /F1 12 Tf 40 700 Td (REMOVED-IMAGE-PAGE) Tj ET"));
+    let removed_resources = doc.add_object(dictionary! { "Font" => dictionary! { "F1" => font } });
+    let kept_page = doc.add_object(page_object(
+        pages_id,
+        Some(resources.into()),
+        Object::Reference(kept_content),
+        None,
+    ));
+    let removed_page = doc.add_object(page_object(
+        pages_id,
+        Some(removed_resources.into()),
+        Object::Reference(removed_content),
+        None,
+    ));
+    doc.objects.insert(
+        pages_id,
+        Object::Dictionary(dictionary! {
+            "Type" => "Pages",
+            "Kids" => Object::Array(vec![
+                Object::Reference(kept_page),
+                Object::Reference(removed_page),
+            ]),
+            "Count" => 2,
+        }),
+    );
+    let catalog = doc.add_object(dictionary! { "Type" => "Catalog", "Pages" => pages_id });
+    doc.trailer.set("Root", catalog);
+    save(&mut doc)
+}
+
+#[test]
+fn break_image_extras_and_nested_masks_are_sanitized() {
+    let source = image_break_fixture(|_doc, _id| {});
+    let output = clean_pdf(&source, &[0]).expect("image extras clean");
+    let doc = strict_load(&output);
+    assert_kept_pages_render_same(&source, &[0], &output, "image extras");
+    for marker in [
+        "REMOVED-IMAGE-PAGE",
+        "IMG-METADATA-MARK",
+        "IMG-EXTRA-MARK",
+        "IMG-SMASK-EXTRA-MARK",
+        "IMG-THUMB-MARK",
+        "IMG-ALT-EXTRA-MARK",
+        "IMG-ALTERNATES-EXTRA-MARK",
+        "IMG-DECODEPARMS-EXTRA-MARK",
+        "IMG-ICC-METADATA-MARK",
+        "IMG-ICC-EXTRA-MARK",
+        "IMG-ICC-TRAILING-MARK",
+    ] {
+        assert!(
+            places(&output, marker).is_empty(),
+            "image marker {marker} survived"
+        );
+    }
+    let mut found_main = false;
+    for object in doc.objects.values() {
+        if let Object::Stream(stream) = object {
+            if stream.dict.get(b"Subtype").and_then(Object::as_name).ok()
+                != Some(b"Image".as_slice())
+            {
+                continue;
+            }
+            let keys: Vec<&[u8]> = stream.dict.iter().map(|(k, _)| k.as_slice()).collect();
+            assert!(!keys.contains(&b"Extra".as_slice()), "image Extra kept");
+            assert!(!keys.contains(&b"Metadata".as_slice()), "image Metadata kept");
+            assert!(!keys.contains(&b"Thumb".as_slice()), "image Thumb kept");
+            if let Ok(Object::Array(entries)) = stream.dict.get(b"Alternates") {
+                found_main = true;
+                for entry in entries {
+                    let Object::Dictionary(entry) = entry else {
+                        panic!("alternate entry is not a dictionary");
+                    };
+                    let entry_keys: Vec<&[u8]> =
+                        entry.iter().map(|(k, _)| k.as_slice()).collect();
+                    assert!(
+                        !entry_keys.contains(&b"Extra".as_slice()),
+                        "alternate Extra kept"
+                    );
+                    assert!(entry_keys.contains(&b"Image".as_slice()));
+                }
+            }
+        }
+    }
+    assert!(found_main, "kept image with sanitized alternates exists");
+}
+
+#[test]
+fn break_malformed_image_fields_are_refused() {
+    let cases: Vec<(&str, Vec<u8>)> = vec![
+        (
+            "image width string",
+            image_break_fixture(|doc, id| {
+                stream_dict_mut(doc, id).set("Width", Object::string_literal("IMG-WIDTH-MARK"));
+            }),
+        ),
+        (
+            "image bits wrong",
+            image_break_fixture(|doc, id| {
+                stream_dict_mut(doc, id).set("BitsPerComponent", 7);
+            }),
+        ),
+        (
+            "image SMask string",
+            image_break_fixture(|doc, id| {
+                stream_dict_mut(doc, id)
+                    .set("SMask", Object::string_literal("IMG-SMASK-MARK"));
+            }),
+        ),
+        (
+            "image mask string",
+            image_break_fixture(|doc, id| {
+                stream_dict_mut(doc, id).set("Mask", Object::string_literal("IMG-MASK-MARK"));
+            }),
+        ),
+        (
+            "image DecodeParms string",
+            image_break_fixture(|doc, id| {
+                stream_dict_mut(doc, id)
+                    .set("DecodeParms", Object::string_literal("IMG-DECODEPARMS-MARK"));
+            }),
+        ),
+        (
+            "image Filter integer",
+            image_break_fixture(|doc, id| {
+                stream_dict_mut(doc, id).set("Filter", 7);
+            }),
+        ),
+        (
+            "image ImageMask string",
+            image_break_fixture(|doc, id| {
+                stream_dict_mut(doc, id)
+                    .set("ImageMask", Object::string_literal("IMG-IMAGEMASK-MARK"));
+            }),
+        ),
+        (
+            "image OPI unsupported",
+            image_break_fixture(|doc, id| {
+                stream_dict_mut(doc, id).set(
+                    "OPI",
+                    Object::Dictionary(dictionary! {
+                        "F" => Object::string_literal("IMG-OPI-MARK"),
+                    }),
+                );
+            }),
+        ),
+        (
+            "image alternate missing image",
+            image_break_fixture(|doc, id| {
+                stream_dict_mut(doc, id).set(
+                    "Alternates",
+                    Object::Array(vec![Object::Dictionary(dictionary! {
+                        "DefaultForPrinting" => false,
+                        "Extra" => Object::string_literal("IMG-ALT-MISSING-MARK"),
+                    })]),
+                );
+            }),
+        ),
+        (
+            "image alternate OC",
+            image_break_fixture(|doc, id| {
+                let existing = stream_dict_mut(doc, id)
+                    .get(b"Alternates")
+                    .ok()
+                    .cloned()
+                    .expect("alternates");
+                let Object::Array(mut entries) = existing else {
+                    panic!("alternates array");
+                };
+                if let Object::Dictionary(entry) = &mut entries[0] {
+                    entry.set(
+                        "OC",
+                        Object::Dictionary(dictionary! {
+                            "Type" => "OCG",
+                            "Name" => Object::string_literal("IMG-OC-MARK"),
+                        }),
+                    );
+                }
+                stream_dict_mut(doc, id).set("Alternates", Object::Array(entries));
+            }),
+        ),
+    ];
+    for (label, source) in cases {
+        let error = clean_pdf(&source, &[0]).expect_err(label);
+        assert_eq!(error.code, CleanRefusalCode::UnsupportedStructure, "{label}");
+    }
+}

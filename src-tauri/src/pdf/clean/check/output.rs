@@ -519,13 +519,138 @@ impl<'a> BOutputChecker<'a> {
             self.validate_form_object(object, depth)?;
             Ok(())
         } else if subtype.as_deref() == Some(b"Image".as_slice()) {
-            if self.begin(object)? {
-                return Ok(());
-            }
-            self.validate_image_body(stream, depth)
+            self.validate_image_object(object, depth)
         } else {
             fail(C::UnexpectedEntry, "XObject is neither Form nor Image")
         }
+    }
+
+    fn validate_image_object(&mut self, object: &'a Object, depth: usize) -> Res<()> {
+        need!(
+            TooDeepOrCyclic,
+            depth <= MAX_DEPTH,
+            "image chain is too deep or cyclic"
+        );
+        if self.begin(object)? {
+            return Ok(());
+        }
+        let stream = b_stream(self.resolve(object)?)?;
+        self.validate_image_body(stream, depth)
+    }
+
+    fn validate_image_filter(&mut self, object: &'a Object) -> Res<()> {
+        self.mark_ref(object)?;
+        match self.resolve(object)? {
+            Object::Name(_) => Ok(()),
+            Object::Array(items) => {
+                need!(
+                    UnexpectedStructure,
+                    !items.is_empty(),
+                    "image Filter array is empty"
+                );
+                for item in items {
+                    self.mark_ref(item)?;
+                    need!(
+                        UnexpectedStructure,
+                        self.resolve(item)?.as_name().is_ok(),
+                        "image Filter entry is not a name"
+                    );
+                }
+                Ok(())
+            }
+            _ => fail(
+                C::UnexpectedStructure,
+                "image Filter is not a name or array",
+            ),
+        }
+    }
+
+    fn validate_decode_parms_dict(&mut self, dict: &'a Dictionary) -> Res<()> {
+        for (key, value) in dict.iter() {
+            need!(
+                UnexpectedEntry,
+                decode_parm_key_allowed(key),
+                "unexpected DecodeParms entry"
+            );
+            self.mark_ref(value)?;
+            need!(
+                UnexpectedStructure,
+                valid_decode_parm(key, self.resolve(value)?),
+                "DecodeParms field has the wrong type"
+            );
+        }
+        Ok(())
+    }
+
+    fn validate_decode_parms(&mut self, object: &'a Object, depth: usize) -> Res<()> {
+        need!(
+            TooDeepOrCyclic,
+            depth <= MAX_DEPTH,
+            "DecodeParms graph is too deep"
+        );
+        self.mark_ref(object)?;
+        match self.resolve(object)? {
+            Object::Null => Ok(()),
+            Object::Dictionary(dict) => self.validate_decode_parms_dict(dict),
+            Object::Array(items) => {
+                for item in items {
+                    self.mark_ref(item)?;
+                    match self.resolve(item)? {
+                        Object::Null => {}
+                        Object::Dictionary(dict) => self.validate_decode_parms_dict(dict)?,
+                        _ => {
+                            return fail(
+                                C::UnexpectedStructure,
+                                "DecodeParms array entry is not a dictionary or null",
+                            )
+                        }
+                    }
+                }
+                Ok(())
+            }
+            _ => fail(
+                C::UnexpectedStructure,
+                "DecodeParms is not a dictionary or array",
+            ),
+        }
+    }
+
+    fn validate_image_alternates(&mut self, object: &'a Object, depth: usize) -> Res<()> {
+        need!(
+            TooDeepOrCyclic,
+            depth <= MAX_DEPTH,
+            "image alternate graph is too deep"
+        );
+        self.mark_ref(object)?;
+        let Object::Array(entries) = self.resolve(object)? else {
+            return fail(C::UnexpectedStructure, "image Alternates is not an array");
+        };
+        for entry in entries {
+            self.mark_ref(entry)?;
+            let Object::Dictionary(entry) = self.resolve(entry)? else {
+                return fail(
+                    C::UnexpectedStructure,
+                    "image alternate is not a dictionary",
+                );
+            };
+            b_allowed(entry, &["Image", "DefaultForPrinting"])?;
+            let image = b_req(
+                entry,
+                b"Image",
+                C::UnexpectedEntry,
+                "image alternate lacks Image",
+            )?;
+            self.validate_image_object(image, depth + 1)?;
+            if let Ok(flag) = entry.get(b"DefaultForPrinting") {
+                self.mark_ref(flag)?;
+                need!(
+                    UnexpectedStructure,
+                    matches!(self.resolve(flag)?, Object::Boolean(_)),
+                    "image alternate DefaultForPrinting is not boolean"
+                );
+            }
+        }
+        Ok(())
     }
 
     fn validate_form_object(&mut self, object: &'a Object, depth: usize) -> Res<Vec<u8>> {
@@ -636,15 +761,124 @@ impl<'a> BOutputChecker<'a> {
             b_nm(&stream.dict, b"Subtype") == Some(b"Image".as_slice()),
             "image Subtype is missing or wrong"
         );
+        if let Ok(kind) = stream.dict.get(b"Type") {
+            self.mark_ref(kind)?;
+            need!(
+                UnexpectedEntry,
+                self.resolve(kind)?.as_name().ok() == Some(b"XObject".as_slice()),
+                "image Type is missing or wrong"
+            );
+        }
+        let mut has_width = false;
+        let mut has_height = false;
+        let mut has_bpc = false;
+        let mut image_mask = false;
+        for (key, value) in stream.dict.iter() {
+            match key.as_slice() {
+                b"Type" | b"Subtype" | b"Length" => {}
+                b"Width" | b"Height" => {
+                    self.mark_ref(value)?;
+                    need!(
+                        UnexpectedStructure,
+                        plain_int(self.resolve(value)?).is_some_and(|number| number > 0),
+                        "image Width or Height is not a positive integer"
+                    );
+                    if key.as_slice() == b"Width" {
+                        has_width = true;
+                    } else {
+                        has_height = true;
+                    }
+                }
+                b"BitsPerComponent" => {
+                    self.mark_ref(value)?;
+                    need!(
+                        UnexpectedStructure,
+                        plain_int(self.resolve(value)?)
+                            .is_some_and(|number| matches!(number, 1 | 2 | 4 | 8 | 16)),
+                        "image BitsPerComponent is invalid"
+                    );
+                    has_bpc = true;
+                }
+                b"ImageMask" => {
+                    self.mark_ref(value)?;
+                    let Object::Boolean(flag) = self.resolve(value)? else {
+                        return fail(
+                            C::UnexpectedStructure,
+                            "image ImageMask is not boolean",
+                        );
+                    };
+                    image_mask = *flag;
+                }
+                b"ColorSpace" => self.validate_colorspace(value, depth + 1)?,
+                b"Decode" => {
+                    self.mark_ref(value)?;
+                    need!(
+                        UnexpectedStructure,
+                        valid_even_number_array(self.resolve(value)?),
+                        "image Decode is not a paired number array"
+                    );
+                }
+                b"DecodeParms" => self.validate_decode_parms(value, depth + 1)?,
+                b"Filter" => self.validate_image_filter(value)?,
+                b"Intent" => {
+                    self.mark_ref(value)?;
+                    need!(
+                        UnexpectedStructure,
+                        self.resolve(value)?.as_name().is_ok(),
+                        "image Intent is not a name"
+                    );
+                }
+                b"Interpolate" => {
+                    self.mark_ref(value)?;
+                    need!(
+                        UnexpectedStructure,
+                        matches!(self.resolve(value)?, Object::Boolean(_)),
+                        "image Interpolate is not boolean"
+                    );
+                }
+                b"Mask" => {
+                    if matches!(self.resolve(value)?, Object::Array(_)) {
+                        self.mark_ref(value)?;
+                        let Object::Array(items) = self.resolve(value)? else {
+                            unreachable!("checked above");
+                        };
+                        need!(
+                            UnexpectedStructure,
+                            !items.is_empty() && items.iter().all(plain_number),
+                            "image Mask is not a number array"
+                        );
+                    } else if matches!(self.resolve(value)?, Object::Stream(_)) {
+                        self.validate_image_object(value, depth + 1)?;
+                    } else {
+                        return fail(
+                            C::UnexpectedStructure,
+                            "image Mask is not a number array or image",
+                        );
+                    }
+                }
+                b"SMask" => {
+                    need!(
+                        UnexpectedStructure,
+                        matches!(self.resolve(value)?, Object::Stream(_)),
+                        "image SMask is not an image"
+                    );
+                    self.validate_image_object(value, depth + 1)?;
+                }
+                b"Alternates" => self.validate_image_alternates(value, depth + 1)?,
+                _ => return fail(C::UnexpectedEntry, "unexpected image entry"),
+            }
+        }
         need!(
             UnexpectedEntry,
-            b_int(&stream.dict, b"Width").is_some() && b_int(&stream.dict, b"Height").is_some(),
+            has_width && has_height,
             "image lacks Width or Height"
         );
+        need!(
+            UnexpectedEntry,
+            has_bpc || image_mask,
+            "image lacks BitsPerComponent"
+        );
         self.check_stream_fp(stream)?;
-        for (_, value) in stream.dict.iter() {
-            self.validate_support(value, depth + 1)?;
-        }
         Ok(())
     }
 

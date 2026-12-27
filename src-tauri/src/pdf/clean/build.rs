@@ -354,41 +354,302 @@ impl Cleaner<'_, '_> {
         result
     }
 
+    fn import_filter(&mut self, value: &Object) -> Res<Object> {
+        let (_, resolved) = self.deref_id(value)?;
+        match resolved {
+            Object::Name(name) => Ok(Object::Name(name)),
+            Object::Array(items) => {
+                need!(
+                    UnsupportedStructure,
+                    !items.is_empty(),
+                    "image Filter array is empty"
+                );
+                let mut clean = Vec::with_capacity(items.len());
+                for item in &items {
+                    let (_, resolved) = self.deref_id(item)?;
+                    let name = resolved.as_name().map_err(|_| {
+                        refusal(C::UnsupportedStructure, "image Filter entry is not a name")
+                    })?;
+                    clean.push(Object::Name(name.to_vec()));
+                }
+                Ok(Object::Array(clean))
+            }
+            _ => fail(
+                C::UnsupportedStructure,
+                "image Filter is not a name or array",
+            ),
+        }
+    }
+
+    fn clean_decode_parms_dict(&self, dict: &Dictionary) -> Res<Object> {
+        let mut fresh = Dictionary::new();
+        for (key, value) in dict.iter() {
+            if !decode_parm_key_allowed(key) {
+                continue;
+            }
+            let (_, resolved) = self.deref_id(value)?;
+            need!(
+                UnsupportedStructure,
+                valid_decode_parm(key, &resolved),
+                "DecodeParms field has the wrong type"
+            );
+            fresh.set(key.clone(), resolved);
+        }
+        Ok(Object::Dictionary(fresh))
+    }
+
+    fn import_decode_parms(&mut self, value: &Object, depth: usize) -> Res<Object> {
+        need!(
+            TooDeepOrCyclic,
+            depth <= MAX_DEPTH,
+            "DecodeParms graph is too deep"
+        );
+        let (_, resolved) = self.deref_id(value)?;
+        match resolved {
+            Object::Null => Ok(Object::Null),
+            Object::Dictionary(dict) => self.clean_decode_parms_dict(&dict),
+            Object::Array(items) => {
+                let mut clean = Vec::with_capacity(items.len());
+                for item in &items {
+                    let (_, entry) = self.deref_id(item)?;
+                    match entry {
+                        Object::Null => clean.push(Object::Null),
+                        Object::Dictionary(dict) => {
+                            clean.push(self.clean_decode_parms_dict(&dict)?);
+                        }
+                        _ => {
+                            return fail(
+                                C::UnsupportedStructure,
+                                "DecodeParms array entry is not a dictionary or null",
+                            )
+                        }
+                    }
+                }
+                Ok(Object::Array(clean))
+            }
+            _ => fail(
+                C::UnsupportedStructure,
+                "DecodeParms is not a dictionary or array",
+            ),
+        }
+    }
+
     // Keep picture data and its original filter so pixels and embedded metadata stay unchanged.
     pub(super) fn import_image(&mut self, value: &Object) -> Res<Object> {
-        let stream = match self.deref_id(value)?.1 {
-            Object::Stream(stream) => stream,
-            _ => return fail(C::UnsupportedStructure, "image XObject is not a stream"),
+        self.import_image_at(value, 0)
+    }
+
+    fn import_image_at(&mut self, value: &Object, depth: usize) -> Res<Object> {
+        need!(
+            TooDeepOrCyclic,
+            depth <= MAX_DEPTH,
+            "image graph is too deep"
+        );
+        let (id, resolved) = self.deref_id(value)?;
+        let Object::Stream(stream) = resolved else {
+            return fail(C::UnsupportedStructure, "image XObject is not a stream");
         };
         need!(
             UnsupportedStructure,
             nm(&stream.dict, b"Subtype") == Some(b"Image".as_slice()),
             "XObject is not an Image"
         );
-        let mut fresh = Dictionary::new();
-        self.copy_keys(
-            &mut fresh,
-            &stream.dict,
-            &[
-                "Type",
-                "Subtype",
-                "Width",
-                "Height",
-                "BitsPerComponent",
-                "ColorSpace",
-                "Decode",
-                "DecodeParms",
-                "Filter",
-                "Intent",
-                "Interpolate",
-                "ImageMask",
-                "Mask",
-                "SMask",
-                "Alternates",
-            ],
-        )?;
-        let id = self.out_add(Stream::new(fresh, stream.content.clone()))?;
-        Ok(Object::Reference(id))
+        if let Ok(kind) = stream.dict.get(b"Type") {
+            let (_, kind) = self.deref_id(kind)?;
+            need!(
+                UnsupportedStructure,
+                kind.as_name().ok() == Some(b"XObject".as_slice()),
+                "image Type is not XObject"
+            );
+        }
+        self.enter_content(id)?;
+        let result = (|| {
+            let mut fresh = Dictionary::new();
+            if stream.dict.get(b"Type").is_ok() {
+                fresh.set("Type", Object::Name(b"XObject".to_vec()));
+            }
+            fresh.set("Subtype", Object::Name(b"Image".to_vec()));
+            let mut has_width = false;
+            let mut has_height = false;
+            let mut has_bpc = false;
+            let mut image_mask = false;
+            for (key, value) in stream.dict.iter() {
+                match key.as_slice() {
+                    b"Type" | b"Subtype" => {}
+                    b"Width" | b"Height" => {
+                        let (_, resolved) = self.deref_id(value)?;
+                        need!(
+                            UnsupportedStructure,
+                            plain_int(&resolved).is_some_and(|number| number > 0),
+                            "image Width or Height is not a positive integer"
+                        );
+                        if key.as_slice() == b"Width" {
+                            has_width = true;
+                        } else {
+                            has_height = true;
+                        }
+                        fresh.set(key.clone(), resolved);
+                    }
+                    b"BitsPerComponent" => {
+                        let (_, resolved) = self.deref_id(value)?;
+                        need!(
+                            UnsupportedStructure,
+                            plain_int(&resolved)
+                                .is_some_and(|number| matches!(number, 1 | 2 | 4 | 8 | 16)),
+                            "image BitsPerComponent is invalid"
+                        );
+                        has_bpc = true;
+                        fresh.set("BitsPerComponent", resolved);
+                    }
+                    b"ImageMask" => {
+                        let (_, resolved) = self.deref_id(value)?;
+                        let Object::Boolean(flag) = resolved else {
+                            return fail(C::UnsupportedStructure, "image ImageMask is not boolean");
+                        };
+                        image_mask = flag;
+                        fresh.set("ImageMask", Object::Boolean(flag));
+                    }
+                    b"ColorSpace" => {
+                        let colorspace = self.import_colorspace_at(value, depth + 1)?;
+                        fresh.set("ColorSpace", colorspace);
+                    }
+                    b"Decode" => {
+                        let (_, resolved) = self.deref_id(value)?;
+                        need!(
+                            UnsupportedStructure,
+                            valid_even_number_array(&resolved),
+                            "image Decode is not a paired number array"
+                        );
+                        fresh.set("Decode", resolved);
+                    }
+                    b"DecodeParms" => {
+                        let decoded = self.import_decode_parms(value, depth + 1)?;
+                        fresh.set("DecodeParms", decoded);
+                    }
+                    b"Filter" => {
+                        let filter = self.import_filter(value)?;
+                        fresh.set("Filter", filter);
+                    }
+                    b"Intent" => {
+                        let (_, resolved) = self.deref_id(value)?;
+                        let name = resolved.as_name().map_err(|_| {
+                            refusal(C::UnsupportedStructure, "image Intent is not a name")
+                        })?;
+                        fresh.set("Intent", Object::Name(name.to_vec()));
+                    }
+                    b"Interpolate" => {
+                        let (_, resolved) = self.deref_id(value)?;
+                        need!(
+                            UnsupportedStructure,
+                            matches!(resolved, Object::Boolean(_)),
+                            "image Interpolate is not boolean"
+                        );
+                        fresh.set("Interpolate", resolved);
+                    }
+                    b"Mask" => {
+                        let (_, resolved) = self.deref_id(value)?;
+                        match resolved {
+                            Object::Array(items) => {
+                                need!(
+                                    UnsupportedStructure,
+                                    !items.is_empty() && items.iter().all(plain_number),
+                                    "image Mask is not a number array"
+                                );
+                                fresh.set("Mask", Object::Array(items));
+                            }
+                            Object::Stream(_) => {
+                                let mask = self.import_image_at(value, depth + 1)?;
+                                fresh.set("Mask", mask);
+                            }
+                            _ => {
+                                return fail(
+                                    C::UnsupportedStructure,
+                                    "image Mask is not a number array or image",
+                                )
+                            }
+                        }
+                    }
+                    b"SMask" => {
+                        let (_, resolved) = self.deref_id(value)?;
+                        need!(
+                            UnsupportedStructure,
+                            matches!(resolved, Object::Stream(_)),
+                            "image SMask is not an image"
+                        );
+                        let mask = self.import_image_at(value, depth + 1)?;
+                        fresh.set("SMask", mask);
+                    }
+                    b"Alternates" => {
+                        let (_, resolved) = self.deref_id(value)?;
+                        let Object::Array(entries) = resolved else {
+                            return fail(
+                                C::UnsupportedStructure,
+                                "image Alternates is not an array",
+                            );
+                        };
+                        let mut clean = Vec::with_capacity(entries.len());
+                        for entry in entries {
+                            let (_, entry) = self.deref_id(&entry)?;
+                            let Object::Dictionary(entry) = entry else {
+                                return fail(
+                                    C::UnsupportedStructure,
+                                    "image alternate is not a dictionary",
+                                );
+                            };
+                            let mut out = Dictionary::new();
+                            let image = req(
+                                &entry,
+                                b"Image",
+                                C::UnsupportedStructure,
+                                "image alternate lacks Image",
+                            )?;
+                            out.set("Image", self.import_image_at(image, depth + 1)?);
+                            if let Ok(flag) = entry.get(b"DefaultForPrinting") {
+                                let (_, flag) = self.deref_id(flag)?;
+                                need!(
+                                    UnsupportedStructure,
+                                    matches!(flag, Object::Boolean(_)),
+                                    "image alternate DefaultForPrinting is not boolean"
+                                );
+                                out.set("DefaultForPrinting", flag);
+                            }
+                            for (entry_key, _) in entry.iter() {
+                                match entry_key.as_slice() {
+                                    b"Image" | b"DefaultForPrinting" => {}
+                                    b"OC" => {
+                                        return fail(
+                                            C::UnsupportedStructure,
+                                            "image alternates optional content is not supported",
+                                        )
+                                    }
+                                    _ => {}
+                                }
+                            }
+                            clean.push(Object::Dictionary(out));
+                        }
+                        fresh.set("Alternates", Object::Array(clean));
+                    }
+                    b"OPI" => {
+                        return fail(C::UnsupportedStructure, "image OPI is not supported")
+                    }
+                    _ => {}
+                }
+            }
+            need!(
+                UnsupportedStructure,
+                has_width && has_height,
+                "image lacks Width or Height"
+            );
+            need!(
+                UnsupportedStructure,
+                has_bpc || image_mask,
+                "image lacks BitsPerComponent"
+            );
+            let id = self.out_add(Stream::new(fresh, stream.content.clone()))?;
+            Ok(Object::Reference(id))
+        })();
+        self.leave_content(id);
+        result
     }
 
     pub(super) fn import_pattern(
