@@ -19,7 +19,6 @@ use std::time::{Duration, Instant};
 enum EndReason {
     Stopped,
     Expired,
-    TooManyAttempts,
 }
 
 struct Upload {
@@ -45,7 +44,7 @@ pub struct Session {
     limits: Limits,
     last_activity: Instant,
     ended: Option<EndReason>,
-    failed_proofs: u32,
+    failed_proofs: BTreeMap<IpAddr, u32>,
     uploads: BTreeMap<[u8; 16], Upload>,
     pending: BTreeMap<[u8; 16], u64>,
     seen_uploads: HashSet<[u8; 16]>,
@@ -62,7 +61,7 @@ impl fmt::Debug for Session {
             .field("uploads", &self.uploads.len())
             .field("completed_photos", &self.completed_photos)
             .field("completed_bytes", &self.completed_bytes)
-            .field("failed_proofs", &self.failed_proofs)
+            .field("failed_proofs", &self.failed_proofs.values().sum::<u32>())
             .finish()
     }
 }
@@ -101,7 +100,7 @@ impl Session {
             limits: options.limits,
             last_activity,
             ended: None,
-            failed_proofs: 0,
+            failed_proofs: BTreeMap::new(),
             uploads: BTreeMap::new(),
             pending: BTreeMap::new(),
             seen_uploads: HashSet::new(),
@@ -121,7 +120,6 @@ impl Session {
             return Err(match reason {
                 EndReason::Stopped => SnapError::Stopped,
                 EndReason::Expired => SnapError::Expired,
-                EndReason::TooManyAttempts => SnapError::TooManyAttempts,
             });
         }
         let now = self.clock.now();
@@ -150,6 +148,7 @@ impl Session {
             upload.drop_data();
         }
         self.pending.clear();
+        self.failed_proofs.clear();
         self.seen_uploads.clear();
     }
 
@@ -170,7 +169,7 @@ impl Session {
     }
 
     pub fn failed_proofs(&self) -> u32 {
-        self.failed_proofs
+        self.failed_proofs.values().sum()
     }
 
     pub fn upload_count(&self) -> usize {
@@ -202,14 +201,32 @@ impl Session {
         self.server_random.ok_or(SnapError::Stopped)
     }
 
-    /// Checks the phone's proof. Wrong proofs are counted; the session ends on
-    /// the last allowed one. Returns the server's proof of the same secret.
+    /// Checks the phone's proof for one peer address. Wrong proofs are counted
+    /// per peer; after the last allowed one that peer is refused while the
+    /// session stays open for another phone. Returns the server's proof.
     pub fn verify_hello(
         &mut self,
         phone_random: &[u8; 32],
         proof: &[u8; 32],
     ) -> Result<[u8; 32], SnapError> {
+        self.verify_hello_from(
+            IpAddr::V4(std::net::Ipv4Addr::new(192, 0, 2, 1)),
+            phone_random,
+            proof,
+        )
+    }
+
+    pub fn verify_hello_from(
+        &mut self,
+        peer: IpAddr,
+        phone_random: &[u8; 32],
+        proof: &[u8; 32],
+    ) -> Result<[u8; 32], SnapError> {
         self.check_active()?;
+        let attempts = self.failed_proofs.get(&peer).copied().unwrap_or(0);
+        if attempts >= self.limits.max_failed_proofs {
+            return Err(SnapError::TooManyAttempts);
+        }
         if self
             .paired_phone
             .is_some_and(|paired| paired != *phone_random)
@@ -219,9 +236,9 @@ impl Session {
         let secret = self.secret_bytes()?;
         let server_random = self.server_random_bytes()?;
         if !protocol::verify_phone_proof(&secret, &server_random, phone_random, proof) {
-            self.failed_proofs = self.failed_proofs.saturating_add(1);
-            if self.failed_proofs >= self.limits.max_failed_proofs {
-                self.end(EndReason::TooManyAttempts);
+            let attempts = self.failed_proofs.entry(peer).or_insert(0);
+            *attempts = attempts.saturating_add(1);
+            if *attempts >= self.limits.max_failed_proofs {
                 return Err(SnapError::TooManyAttempts);
             }
             return Err(SnapError::WrongProof);

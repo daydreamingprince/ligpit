@@ -207,7 +207,7 @@ async fn serve_connection(
     ip: Ipv4Addr,
     port: u16,
     config: ServerConfig,
-    _peer: IpAddr,
+    peer: IpAddr,
 ) -> Result<(), ()> {
     let (head, leftover) =
         match tokio::time::timeout(config.header_timeout, read_head(&mut stream)).await {
@@ -288,7 +288,7 @@ async fn serve_connection(
             PLACEHOLDER_CSS.as_bytes().to_vec(),
         ),
         ("GET", "/api/hello") => handle_hello_challenge(&session),
-        ("POST", "/api/hello") => handle_hello_proof(&session, &body),
+        ("POST", "/api/hello") => handle_hello_proof(&session, peer, &body),
         ("POST", "/api/piece") => handle_piece(&session, &body),
         ("POST", "/api/done") => handle_done(&session, &body).await,
         _ => (

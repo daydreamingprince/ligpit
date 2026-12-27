@@ -117,7 +117,7 @@ fn phone_proves_knowledge_and_server_proves_back_without_sending_the_secret() {
 }
 
 #[test]
-fn wrong_proof_is_counted_and_the_session_ends_after_five() {
+fn wrong_proofs_refuse_that_peer_and_keep_the_session_open() {
     let dir = tempfile::tempdir().unwrap();
     let clock = FakeClock::new();
     let mut session = test_session(dir.path(), dir.path(), clock);
@@ -131,10 +131,16 @@ fn wrong_proof_is_counted_and_the_session_ends_after_five() {
     }
     let err = session.verify_hello(&phone, &fixed(0x44)).unwrap_err();
     assert_eq!(err, SnapError::TooManyAttempts);
-    assert!(!session.is_active());
+    assert!(
+        session.is_active(),
+        "wrong proofs must not end the whole session"
+    );
     let good = protocol::phone_proof(&fixed(0x11), &fixed(0x22), &phone);
-    assert!(session.verify_hello(&phone, &good).is_err());
-    assert!(session.server_random().is_err());
+    assert_eq!(
+        session.verify_hello(&phone, &good).unwrap_err(),
+        SnapError::TooManyAttempts
+    );
+    assert!(session.server_random().is_ok());
 }
 
 #[test]

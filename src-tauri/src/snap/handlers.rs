@@ -5,6 +5,7 @@ use super::protocol::PIECE_PLAIN_MAX;
 use super::session::Session;
 use super::types::SnapError;
 use serde::Deserialize;
+use std::net::IpAddr;
 use std::sync::Mutex;
 
 fn json_response(body: String) -> (u16, &'static str, Vec<u8>) {
@@ -63,6 +64,7 @@ struct HelloRequest {
 
 pub(crate) fn handle_hello_proof(
     session: &Mutex<Session>,
+    peer: IpAddr,
     body: &[u8],
 ) -> (u16, &'static str, Vec<u8>) {
     let Ok(request) = serde_json::from_slice::<HelloRequest>(body) else {
@@ -75,7 +77,7 @@ pub(crate) fn handle_hello_proof(
         return error_response(SnapError::BadRequest);
     };
     let mut guard = session.lock().unwrap_or_else(|p| p.into_inner());
-    match guard.verify_hello(&phone_random, &proof) {
+    match guard.verify_hello_from(peer, &phone_random, &proof) {
         Ok(server_proof) => {
             json_response(format!("{{\"proof\":\"{}\"}}", hex_encode(&server_proof)))
         }
