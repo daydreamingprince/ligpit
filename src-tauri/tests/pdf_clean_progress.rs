@@ -165,9 +165,7 @@ fn stopping_between_pages_cancels_and_leaves_no_file() {
 }
 
 fn build_picture_link_pages(prefix: &str) -> Vec<u8> {
-    use common::pdf_clean_fixtures::{
-        add_helvetica, marker_image, page_object, save, stream_text,
-    };
+    use common::pdf_clean_fixtures::{add_helvetica, marker_image, page_object, save, stream_text};
     use lopdf::{dictionary, Document, Object};
     let mut doc = Document::with_version("1.7");
     let pages_id = doc.new_object_id();
@@ -232,7 +230,10 @@ fn stopping_a_picture_and_link_job_halfway_leaves_no_file_or_temp_file() {
     .expect_err("stopped picture/link file job");
     assert_eq!(refusal.code, CleanRefusalCode::Cancelled);
     assert_eq!(seen, vec![(0, 2), (1, 2)]);
-    assert!(!destination.exists(), "stopped job must leave no output file");
+    assert!(
+        !destination.exists(),
+        "stopped job must leave no output file"
+    );
     assert_eq!(
         fs::read_dir(directory.path())
             .expect("temp dir readable")

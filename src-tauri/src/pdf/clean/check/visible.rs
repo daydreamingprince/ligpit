@@ -240,7 +240,13 @@ fn object_digest(doc: &Document, object: &Object) -> Res<Vec<u8>> {
             }
             Object::Stream(stream) => {
                 hasher.write_u8(8);
-                walk(doc, &Object::Dictionary(stream.dict.clone()), depth + 1, active, hasher)?;
+                walk(
+                    doc,
+                    &Object::Dictionary(stream.dict.clone()),
+                    depth + 1,
+                    active,
+                    hasher,
+                )?;
                 let print = b_fingerprint(stream);
                 hasher.write_usize(print.len());
                 hasher.write(&print);
@@ -388,10 +394,8 @@ impl<'a> Walker<'a> {
                                 .ok()
                                 .or_else(|| image.dict.get(b"ColorSpace").ok());
                             if let Some(Object::Name(name)) = space {
-                                if !matches!(
-                                    name.as_slice(),
-                                    b"G" | b"RGB" | b"CMYK" | b"I"
-                                ) && !super::b_standard_cs(name)
+                                if !matches!(name.as_slice(), b"G" | b"RGB" | b"CMYK" | b"I")
+                                    && !super::b_standard_cs(name)
                                     && b_resource(doc, res, b"ColorSpace", name).is_ok()
                                 {
                                     self.record_resource(view, res, b"ColorSpace", name)?;
@@ -680,8 +684,7 @@ pub(super) fn check_shared_view(
             if kept.iter().any(|(k, _)| k.word_streams.contains(words)) {
                 need!(
                     SharedHiddenContent,
-                    kept
-                        .iter()
+                    kept.iter()
                         .any(|(k, _)| k.word_streams.contains(words) && k.env == gone.env),
                     "shared text is rendered with different resources on a removed page"
                 );

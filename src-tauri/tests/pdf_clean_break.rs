@@ -151,9 +151,8 @@ fn break_helper_finds_notes_forms_links_metadata_filenames_and_font_codes() {
     let acroform = doc.add_object(dictionary! {
         "Fields" => vec![Object::Reference(field)],
     });
-    let mut metadata = compressed_stream(
-        b"<?xpacket begin=''?><x:xmpmeta>METADATA-STREAM-MARK</x:xmpmeta>",
-    );
+    let mut metadata =
+        compressed_stream(b"<?xpacket begin=''?><x:xmpmeta>METADATA-STREAM-MARK</x:xmpmeta>");
     metadata.dict.set("Type", "Metadata");
     metadata.dict.set("Subtype", "XML");
     let metadata = doc.add_object(metadata);
@@ -194,7 +193,10 @@ fn break_helper_finds_notes_forms_links_metadata_filenames_and_font_codes() {
 
     let has = |marker: &str, label: &str| {
         let found = places(&source, marker);
-        assert!(found.contains(&label), "{marker}: {label} missing from {found:?}");
+        assert!(
+            found.contains(&label),
+            "{marker}: {label} missing from {found:?}"
+        );
     };
     has("NOTE-VALUE-MARK", "string");
     has("FORM-VALUE-MARK", "string");
@@ -213,13 +215,23 @@ fn break_helper_finds_notes_forms_links_metadata_filenames_and_font_codes() {
 fn break_helper_reads_object_stream_members() {
     let fixture = common::pdf_clean_fixtures_more::build_object_stream_fixture();
     assert!(fixture.source.windows(7).any(|w| w == b"/ObjStm"));
-    for marker in ["REMOVED-OBJSTREAM-TEXT", "OBJSTM-GHOST-MARK", "OBJSTM-INFO-MARK"] {
+    for marker in [
+        "REMOVED-OBJSTREAM-TEXT",
+        "OBJSTM-GHOST-MARK",
+        "OBJSTM-INFO-MARK",
+    ] {
         let found = places(&fixture.source, marker);
-        assert!(!found.is_empty(), "{marker} missing from object-stream source");
+        assert!(
+            !found.is_empty(),
+            "{marker} missing from object-stream source"
+        );
     }
 }
 
-fn page_fixture(kept_page: impl FnOnce(&mut Document, &mut lopdf::Dictionary), removed_marker: &str) -> Vec<u8> {
+fn page_fixture(
+    kept_page: impl FnOnce(&mut Document, &mut lopdf::Dictionary),
+    removed_marker: &str,
+) -> Vec<u8> {
     let mut doc = Document::with_version("1.7");
     let pages_id = doc.new_object_id();
     let font = add_helvetica(&mut doc);
@@ -286,14 +298,11 @@ fn break_page_boxes_are_strict_and_user_unit_and_group_survive_sanitized() {
     let doc = strict_load(&output);
     let page_id = doc.get_pages()[&1];
     let page = doc.get_dictionary(page_id).expect("page");
-    let user_unit = page
-        .get(b"UserUnit")
-        .ok()
-        .and_then(|v| match v {
-            Object::Real(value) => Some(*value as f64),
-            Object::Integer(value) => Some(*value as f64),
-            _ => None,
-        });
+    let user_unit = page.get(b"UserUnit").ok().and_then(|v| match v {
+        Object::Real(value) => Some(*value as f64),
+        Object::Integer(value) => Some(*value as f64),
+        _ => None,
+    });
     assert_eq!(user_unit, Some(2.0));
     let group = page
         .get(b"Group")
@@ -336,12 +345,7 @@ fn break_malformed_page_boxes_user_unit_and_group_are_refused() {
                     let marker = doc.add_object(Object::string_literal("CROPBOX-REF-MARK"));
                     page.set(
                         "CropBox",
-                        vec![
-                            0.into(),
-                            0.into(),
-                            612.into(),
-                            Object::Reference(marker),
-                        ],
+                        vec![0.into(), 0.into(), 612.into(), Object::Reference(marker)],
                     );
                 },
                 "REMOVED-PAGE-MARK",
@@ -416,7 +420,11 @@ fn break_malformed_page_boxes_user_unit_and_group_are_refused() {
     ];
     for (label, source) in bad_cases {
         let error = clean_pdf(&source, &[0]).expect_err(label);
-        assert_eq!(error.code, CleanRefusalCode::UnsupportedStructure, "{label}");
+        assert_eq!(
+            error.code,
+            CleanRefusalCode::UnsupportedStructure,
+            "{label}"
+        );
     }
 }
 
@@ -428,9 +436,12 @@ fn annotation_fixture(
     let pages_id = doc.new_object_id();
     let font = add_helvetica(&mut doc);
     let resources = doc.add_object(dictionary! { "Font" => dictionary! { "F1" => font } });
-    let kept_content = doc.add_object(stream_text("BT /F1 12 Tf 40 700 Td (KEEP-ANNOT-PAGE) Tj ET"));
-    let removed_content =
-        doc.add_object(stream_text("BT /F1 12 Tf 40 700 Td (REMOVED-ANNOT-TEXT) Tj ET"));
+    let kept_content = doc.add_object(stream_text(
+        "BT /F1 12 Tf 40 700 Td (KEEP-ANNOT-PAGE) Tj ET",
+    ));
+    let removed_content = doc.add_object(stream_text(
+        "BT /F1 12 Tf 40 700 Td (REMOVED-ANNOT-TEXT) Tj ET",
+    ));
     let mut annot = if link {
         dictionary! {
             "Type" => "Annot",
@@ -511,12 +522,7 @@ fn break_annotations_refuse_non_plain_fields() {
                 let marker = doc.add_object(Object::string_literal("LINK-RECT-REF-MARK"));
                 annot.set(
                     "Rect",
-                    vec![
-                        0.into(),
-                        0.into(),
-                        50.into(),
-                        Object::Reference(marker),
-                    ],
+                    vec![0.into(), 0.into(), 50.into(), Object::Reference(marker)],
                 );
             }),
         ),
@@ -570,7 +576,11 @@ fn break_annotations_refuse_non_plain_fields() {
     ];
     for (label, source) in cases {
         let error = clean_pdf(&source, &[0]).expect_err(label);
-        assert_eq!(error.code, CleanRefusalCode::UnsupportedStructure, "{label}");
+        assert_eq!(
+            error.code,
+            CleanRefusalCode::UnsupportedStructure,
+            "{label}"
+        );
     }
 }
 
@@ -580,10 +590,12 @@ fn break_annotation_extras_and_removed_notes_are_dropped() {
     let pages_id = doc.new_object_id();
     let font = add_helvetica(&mut doc);
     let resources = doc.add_object(dictionary! { "Font" => dictionary! { "F1" => font } });
-    let kept_content =
-        doc.add_object(stream_text("BT /F1 12 Tf 40 700 Td (KEEP-ANNOT-EXTRAS) Tj ET"));
-    let removed_content =
-        doc.add_object(stream_text("BT /F1 12 Tf 40 700 Td (REMOVED-ANNOT-PAGE) Tj ET"));
+    let kept_content = doc.add_object(stream_text(
+        "BT /F1 12 Tf 40 700 Td (KEEP-ANNOT-EXTRAS) Tj ET",
+    ));
+    let removed_content = doc.add_object(stream_text(
+        "BT /F1 12 Tf 40 700 Td (REMOVED-ANNOT-PAGE) Tj ET",
+    ));
     let form = form_xobject(
         &mut doc,
         "0 1 0 rg 10 10 80 80 re f",
@@ -712,7 +724,10 @@ fn break_annotation_extras_and_removed_notes_are_dropped() {
         "DROPPED-NOTE-TITLE-MARK",
         "DROPPED-NOTE-CONTENTS-MARK",
     ] {
-        assert!(places(&output, marker).is_empty(), "annotation marker {marker} survived");
+        assert!(
+            places(&output, marker).is_empty(),
+            "annotation marker {marker} survived"
+        );
     }
     let doc = strict_load(&output);
     let page_id = doc.get_pages()[&1];
@@ -732,7 +747,12 @@ fn form_break_fixture(customize: impl FnOnce(&mut Document, &mut lopdf::Dictiona
     let kept_content = doc.add_object(stream_text(
         "q 1 0 0 1 40 600 cm /Fm Do Q BT /F1 12 Tf 40 700 Td (KEEP-FORM-PAGE) Tj ET",
     ));
-    let form_id = form_xobject(&mut doc, "0 0 1 rg 0 0 20 20 re f", None, [0.0, 0.0, 20.0, 20.0]);
+    let form_id = form_xobject(
+        &mut doc,
+        "0 0 1 rg 0 0 20 20 re f",
+        None,
+        [0.0, 0.0, 20.0, 20.0],
+    );
     let mut form_stream = match doc.objects.remove(&form_id).expect("form") {
         Object::Stream(stream) => stream,
         _ => panic!("form is not a stream"),
@@ -743,8 +763,9 @@ fn form_break_fixture(customize: impl FnOnce(&mut Document, &mut lopdf::Dictiona
         "Font" => dictionary! { "F1" => font },
         "XObject" => dictionary! { "Fm" => form_id },
     });
-    let removed_content =
-        doc.add_object(stream_text("BT /F1 12 Tf 40 700 Td (REMOVED-FORM-PAGE) Tj ET"));
+    let removed_content = doc.add_object(stream_text(
+        "BT /F1 12 Tf 40 700 Td (REMOVED-FORM-PAGE) Tj ET",
+    ));
     let removed_resources = doc.add_object(dictionary! { "Font" => dictionary! { "F1" => font } });
     let kept_page = doc.add_object(page_object(
         pages_id,
@@ -799,8 +820,9 @@ fn pattern_break_fixture(customize: impl FnOnce(&mut Document, &mut lopdf::Dicti
         "Font" => dictionary! { "F1" => font },
         "Pattern" => dictionary! { "Pat" => pattern_id },
     });
-    let removed_content =
-        doc.add_object(stream_text("BT /F1 12 Tf 40 700 Td (REMOVED-PATTERN-PAGE) Tj ET"));
+    let removed_content = doc.add_object(stream_text(
+        "BT /F1 12 Tf 40 700 Td (REMOVED-PATTERN-PAGE) Tj ET",
+    ));
     let removed_resources = doc.add_object(dictionary! { "Font" => dictionary! { "F1" => font } });
     let kept_page = doc.add_object(page_object(
         pages_id,
@@ -833,7 +855,13 @@ fn pattern_break_fixture(customize: impl FnOnce(&mut Document, &mut lopdf::Dicti
 fn find_form_dict<'a>(doc: &'a Document) -> &'a lopdf::Dictionary {
     for object in doc.objects.values() {
         if let Object::Stream(stream) = object {
-            if stream.dict.get(b"Subtype").ok().and_then(|v| v.as_name().ok()) == Some(b"Form") {
+            if stream
+                .dict
+                .get(b"Subtype")
+                .ok()
+                .and_then(|v| v.as_name().ok())
+                == Some(b"Form")
+            {
                 return &stream.dict;
             }
         }
@@ -849,7 +877,10 @@ fn break_form_and_pattern_extras_are_sanitized() {
             b"<x>FORM-METADATA-MARK</x>".to_vec(),
         ));
         form.set("FormType", 1);
-        form.set("Matrix", vec![1.into(), 0.into(), 0.into(), 1.into(), 0.into(), 0.into()]);
+        form.set(
+            "Matrix",
+            vec![1.into(), 0.into(), 0.into(), 1.into(), 0.into(), 0.into()],
+        );
         form.set("Metadata", Object::Reference(metadata));
         form.set("Extra", Object::string_literal("FORM-EXTRA-MARK"));
         form.set(
@@ -873,7 +904,10 @@ fn break_form_and_pattern_extras_are_sanitized() {
         "FORM-EXTRA-MARK",
         "FORM-GROUP-EXTRA-MARK",
     ] {
-        assert!(places(&output, marker).is_empty(), "form marker {marker} survived");
+        assert!(
+            places(&output, marker).is_empty(),
+            "form marker {marker} survived"
+        );
     }
     let doc = strict_load(&output);
     let form = find_form_dict(&doc);
@@ -886,10 +920,19 @@ fn break_form_and_pattern_extras_are_sanitized() {
     assert!(!keys.contains(&b"Extra".as_slice()));
     assert!(keys.contains(&b"S".as_slice()));
     assert!(keys.contains(&b"CS".as_slice()));
-    assert_eq!(form.get(b"Matrix").ok().and_then(|v| v.as_array().ok()).map(|a| a.len()), Some(6));
+    assert_eq!(
+        form.get(b"Matrix")
+            .ok()
+            .and_then(|v| v.as_array().ok())
+            .map(|a| a.len()),
+        Some(6)
+    );
 
     let pattern_source = pattern_break_fixture(|_doc, pattern| {
-        pattern.set("Matrix", vec![1.into(), 0.into(), 0.into(), 1.into(), 0.into(), 0.into()]);
+        pattern.set(
+            "Matrix",
+            vec![1.into(), 0.into(), 0.into(), 1.into(), 0.into(), 0.into()],
+        );
         pattern.set("Metadata", Object::string_literal("PATTERN-METADATA-MARK"));
         pattern.set("Extra", Object::string_literal("PATTERN-EXTRA-MARK"));
         pattern.set(
@@ -908,7 +951,10 @@ fn break_form_and_pattern_extras_are_sanitized() {
         "PATTERN-METADATA-MARK",
         "PATTERN-EXTRA-MARK",
     ] {
-        assert!(places(&output, marker).is_empty(), "pattern marker {marker} survived");
+        assert!(
+            places(&output, marker).is_empty(),
+            "pattern marker {marker} survived"
+        );
     }
 }
 
@@ -972,7 +1018,11 @@ fn break_malformed_form_and_pattern_fields_are_refused() {
     ];
     for (label, source) in form_cases {
         let error = clean_pdf(&source, &[0]).expect_err(label);
-        assert_eq!(error.code, CleanRefusalCode::UnsupportedStructure, "{label}");
+        assert_eq!(
+            error.code,
+            CleanRefusalCode::UnsupportedStructure,
+            "{label}"
+        );
     }
 
     let pattern_cases: Vec<(&str, Vec<u8>)> = vec![
@@ -1005,7 +1055,10 @@ fn break_malformed_form_and_pattern_fields_are_refused() {
         (
             "pattern PaintType string",
             pattern_break_fixture(|_doc, pattern| {
-                pattern.set("PaintType", Object::string_literal("PATTERN-PAINTTYPE-MARK"));
+                pattern.set(
+                    "PaintType",
+                    Object::string_literal("PATTERN-PAINTTYPE-MARK"),
+                );
             }),
         ),
         (
@@ -1029,7 +1082,11 @@ fn break_malformed_form_and_pattern_fields_are_refused() {
     ];
     for (label, source) in pattern_cases {
         let error = clean_pdf(&source, &[0]).expect_err(label);
-        assert_eq!(error.code, CleanRefusalCode::UnsupportedStructure, "{label}");
+        assert_eq!(
+            error.code,
+            CleanRefusalCode::UnsupportedStructure,
+            "{label}"
+        );
     }
 }
 
@@ -1069,8 +1126,9 @@ fn shading_break_fixture(customize: impl FnOnce(&mut Document, &mut lopdf::Dicti
         "Font" => dictionary! { "F1" => font },
         "Shading" => dictionary! { "Sh" => shading_id },
     });
-    let removed_content =
-        doc.add_object(stream_text("BT /F1 12 Tf 40 700 Td (REMOVED-SHADING-PAGE) Tj ET"));
+    let removed_content = doc.add_object(stream_text(
+        "BT /F1 12 Tf 40 700 Td (REMOVED-SHADING-PAGE) Tj ET",
+    ));
     let removed_resources = doc.add_object(dictionary! { "Font" => dictionary! { "F1" => font } });
     let kept_page = doc.add_object(page_object(
         pages_id,
@@ -1111,7 +1169,9 @@ fn icc_profile_with_trailing(marker: &str) -> Vec<u8> {
     profile
 }
 
-fn colorspace_break_fixture(customize: impl FnOnce(&mut Document, &mut lopdf::Dictionary)) -> Vec<u8> {
+fn colorspace_break_fixture(
+    customize: impl FnOnce(&mut Document, &mut lopdf::Dictionary),
+) -> Vec<u8> {
     let mut doc = Document::with_version("1.7");
     let pages_id = doc.new_object_id();
     let font = add_helvetica(&mut doc);
@@ -1127,8 +1187,12 @@ fn colorspace_break_fixture(customize: impl FnOnce(&mut Document, &mut lopdf::Di
         },
         icc_profile_with_trailing("ICC-TRAILING-MARK"),
     );
-    icc_stream.dict.set("Metadata", Object::string_literal("ICC-METADATA-MARK"));
-    icc_stream.dict.set("Extra", Object::string_literal("ICC-EXTRA-MARK"));
+    icc_stream
+        .dict
+        .set("Metadata", Object::string_literal("ICC-METADATA-MARK"));
+    icc_stream
+        .dict
+        .set("Extra", Object::string_literal("ICC-EXTRA-MARK"));
     let mut resources_dict = dictionary! {
         "Font" => dictionary! { "F1" => font },
         "ColorSpace" => dictionary! {
@@ -1146,8 +1210,9 @@ fn colorspace_break_fixture(customize: impl FnOnce(&mut Document, &mut lopdf::Di
     };
     customize(&mut doc, &mut resources_dict);
     let resources = doc.add_object(resources_dict);
-    let removed_content =
-        doc.add_object(stream_text("BT /F1 12 Tf 40 700 Td (REMOVED-COLORSPACE-PAGE) Tj ET"));
+    let removed_content = doc.add_object(stream_text(
+        "BT /F1 12 Tf 40 700 Td (REMOVED-COLORSPACE-PAGE) Tj ET",
+    ));
     let removed_resources = doc.add_object(dictionary! { "Font" => dictionary! { "F1" => font } });
     let kept_page = doc.add_object(page_object(
         pages_id,
@@ -1259,14 +1324,20 @@ fn break_malformed_shading_colorspace_and_function_are_refused() {
             shading_break_fixture(|_doc, shading| {
                 shading.set(
                     "Extend",
-                    vec![Object::Boolean(true), Object::string_literal("SHADING-EXTEND-MARK")],
+                    vec![
+                        Object::Boolean(true),
+                        Object::string_literal("SHADING-EXTEND-MARK"),
+                    ],
                 );
             }),
         ),
         (
             "shading Background string",
             shading_break_fixture(|_doc, shading| {
-                shading.set("Background", Object::string_literal("SHADING-BACKGROUND-MARK"));
+                shading.set(
+                    "Background",
+                    Object::string_literal("SHADING-BACKGROUND-MARK"),
+                );
             }),
         ),
         (
@@ -1313,7 +1384,11 @@ fn break_malformed_shading_colorspace_and_function_are_refused() {
     ];
     for (label, source) in shading_cases {
         let error = clean_pdf(&source, &[0]).expect_err(label);
-        assert_eq!(error.code, CleanRefusalCode::UnsupportedStructure, "{label}");
+        assert_eq!(
+            error.code,
+            CleanRefusalCode::UnsupportedStructure,
+            "{label}"
+        );
     }
 
     let mut bad_icc = colorspace_break_fixture(|_doc, _resources| {});
@@ -1347,8 +1422,9 @@ fn break_malformed_shading_colorspace_and_function_are_refused() {
     assert_eq!(error.code, CleanRefusalCode::UnsupportedStructure);
 }
 
-
-fn extgstate_break_fixture(customize: impl FnOnce(&mut Document, &mut lopdf::Dictionary)) -> Vec<u8> {
+fn extgstate_break_fixture(
+    customize: impl FnOnce(&mut Document, &mut lopdf::Dictionary),
+) -> Vec<u8> {
     let mut doc = Document::with_version("1.7");
     let pages_id = doc.new_object_id();
     let font = add_helvetica(&mut doc);
@@ -1390,8 +1466,9 @@ fn extgstate_break_fixture(customize: impl FnOnce(&mut Document, &mut lopdf::Dic
         "Font" => dictionary! { "F1" => font },
         "ExtGState" => dictionary! { "GSK" => gs_id },
     });
-    let removed_content =
-        doc.add_object(stream_text("BT /F1 12 Tf 40 700 Td (REMOVED-EXTGSTATE-PAGE) Tj ET"));
+    let removed_content = doc.add_object(stream_text(
+        "BT /F1 12 Tf 40 700 Td (REMOVED-EXTGSTATE-PAGE) Tj ET",
+    ));
     let removed_resources = doc.add_object(dictionary! { "Font" => dictionary! { "F1" => font } });
     let kept_page = doc.add_object(page_object(
         pages_id,
@@ -1518,7 +1595,11 @@ fn break_malformed_extgstate_fields_are_refused() {
     ];
     for (label, source) in cases {
         let error = clean_pdf(&source, &[0]).expect_err(label);
-        assert_eq!(error.code, CleanRefusalCode::UnsupportedStructure, "{label}");
+        assert_eq!(
+            error.code,
+            CleanRefusalCode::UnsupportedStructure,
+            "{label}"
+        );
     }
 }
 
@@ -1643,8 +1724,9 @@ fn image_break_fixture(customize: impl FnOnce(&mut Document, lopdf::ObjectId)) -
         "Font" => dictionary! { "F1" => font },
         "XObject" => dictionary! { "ImK" => main_id },
     });
-    let removed_content =
-        doc.add_object(stream_text("BT /F1 12 Tf 40 700 Td (REMOVED-IMAGE-PAGE) Tj ET"));
+    let removed_content = doc.add_object(stream_text(
+        "BT /F1 12 Tf 40 700 Td (REMOVED-IMAGE-PAGE) Tj ET",
+    ));
     let removed_resources = doc.add_object(dictionary! { "Font" => dictionary! { "F1" => font } });
     let kept_page = doc.add_object(page_object(
         pages_id,
@@ -1708,7 +1790,10 @@ fn break_image_extras_and_nested_masks_are_sanitized() {
             }
             let keys: Vec<&[u8]> = stream.dict.iter().map(|(k, _)| k.as_slice()).collect();
             assert!(!keys.contains(&b"Extra".as_slice()), "image Extra kept");
-            assert!(!keys.contains(&b"Metadata".as_slice()), "image Metadata kept");
+            assert!(
+                !keys.contains(&b"Metadata".as_slice()),
+                "image Metadata kept"
+            );
             assert!(!keys.contains(&b"Thumb".as_slice()), "image Thumb kept");
             if let Ok(Object::Array(entries)) = stream.dict.get(b"Alternates") {
                 found_main = true;
@@ -1716,8 +1801,7 @@ fn break_image_extras_and_nested_masks_are_sanitized() {
                     let Object::Dictionary(entry) = entry else {
                         panic!("alternate entry is not a dictionary");
                     };
-                    let entry_keys: Vec<&[u8]> =
-                        entry.iter().map(|(k, _)| k.as_slice()).collect();
+                    let entry_keys: Vec<&[u8]> = entry.iter().map(|(k, _)| k.as_slice()).collect();
                     assert!(
                         !entry_keys.contains(&b"Extra".as_slice()),
                         "alternate Extra kept"
@@ -1748,8 +1832,7 @@ fn break_malformed_image_fields_are_refused() {
         (
             "image SMask string",
             image_break_fixture(|doc, id| {
-                stream_dict_mut(doc, id)
-                    .set("SMask", Object::string_literal("IMG-SMASK-MARK"));
+                stream_dict_mut(doc, id).set("SMask", Object::string_literal("IMG-SMASK-MARK"));
             }),
         ),
         (
@@ -1761,8 +1844,10 @@ fn break_malformed_image_fields_are_refused() {
         (
             "image DecodeParms string",
             image_break_fixture(|doc, id| {
-                stream_dict_mut(doc, id)
-                    .set("DecodeParms", Object::string_literal("IMG-DECODEPARMS-MARK"));
+                stream_dict_mut(doc, id).set(
+                    "DecodeParms",
+                    Object::string_literal("IMG-DECODEPARMS-MARK"),
+                );
             }),
         ),
         (
@@ -1827,7 +1912,11 @@ fn break_malformed_image_fields_are_refused() {
     ];
     for (label, source) in cases {
         let error = clean_pdf(&source, &[0]).expect_err(label);
-        assert_eq!(error.code, CleanRefusalCode::UnsupportedStructure, "{label}");
+        assert_eq!(
+            error.code,
+            CleanRefusalCode::UnsupportedStructure,
+            "{label}"
+        );
     }
 }
 
@@ -1840,9 +1929,7 @@ struct SimpleFontParts {
     to_unicode: lopdf::ObjectId,
 }
 
-fn simple_font_break_fixture(
-    customize: impl FnOnce(&mut Document, SimpleFontParts),
-) -> Vec<u8> {
+fn simple_font_break_fixture(customize: impl FnOnce(&mut Document, SimpleFontParts)) -> Vec<u8> {
     let mut doc = Document::with_version("1.7");
     let pages_id = doc.new_object_id();
     let helvetica = add_helvetica(&mut doc);
@@ -1896,12 +1983,14 @@ fn simple_font_break_fixture(
         },
     );
     let kept_content = doc.add_object(stream_text("BT /F2 18 Tf 48 720 Td (AB) Tj ET"));
-    let removed_content =
-        doc.add_object(stream_text("BT /F1 14 Tf 48 720 Td (REMOVED-FONT-PAGE) Tj ET"));
+    let removed_content = doc.add_object(stream_text(
+        "BT /F1 14 Tf 48 720 Td (REMOVED-FONT-PAGE) Tj ET",
+    ));
     let kept_resources = doc.add_object(dictionary! {
         "Font" => dictionary! { "F1" => helvetica, "F2" => font },
     });
-    let removed_resources = doc.add_object(dictionary! { "Font" => dictionary! { "F1" => helvetica } });
+    let removed_resources =
+        doc.add_object(dictionary! { "Font" => dictionary! { "F1" => helvetica } });
     let kept_page = doc.add_object(page_object(
         pages_id,
         Some(kept_resources.into()),
@@ -1958,15 +2047,19 @@ fn id_with_subtype(doc: &Document, subtype: &[u8]) -> lopdf::ObjectId {
             }
             _ => None,
         })
-        .unwrap_or_else(|| panic!("font with subtype {:?} missing", String::from_utf8_lossy(subtype)))
+        .unwrap_or_else(|| {
+            panic!(
+                "font with subtype {:?} missing",
+                String::from_utf8_lossy(subtype)
+            )
+        })
 }
 
 #[test]
 fn break_font_extras_are_dropped_and_kept_font_programs_stay() {
     let source = simple_font_break_fixture(|doc, parts| {
         let font_metadata = doc.add_object(stream_text("<x>FONT-METADATA-MARK</x>"));
-        let descriptor_metadata =
-            doc.add_object(stream_text("<x>DESCRIPTOR-METADATA-MARK</x>"));
+        let descriptor_metadata = doc.add_object(stream_text("<x>DESCRIPTOR-METADATA-MARK</x>"));
         dict_mut(doc, parts.font).set("Metadata", Object::Reference(font_metadata));
         dict_mut(doc, parts.font).set(
             "PieceInfo",
@@ -1978,10 +2071,11 @@ fn break_font_extras_are_dropped_and_kept_font_programs_stay() {
         );
         dict_mut(doc, parts.font).set("Private", Object::string_literal("FONT-PRIVATE-MARK"));
         dict_mut(doc, parts.font).set("Extra", Object::string_literal("FONT-EXTRA-MARK"));
-        dict_mut(doc, parts.descriptor)
-            .set("Metadata", Object::Reference(descriptor_metadata));
-        dict_mut(doc, parts.descriptor)
-            .set("PieceInfo", Object::string_literal("DESCRIPTOR-PIECEINFO-MARK"));
+        dict_mut(doc, parts.descriptor).set("Metadata", Object::Reference(descriptor_metadata));
+        dict_mut(doc, parts.descriptor).set(
+            "PieceInfo",
+            Object::string_literal("DESCRIPTOR-PIECEINFO-MARK"),
+        );
         dict_mut(doc, parts.descriptor)
             .set("Private", Object::string_literal("DESCRIPTOR-PRIVATE-MARK"));
         dict_mut(doc, parts.descriptor)
@@ -2078,8 +2172,10 @@ fn break_malformed_font_fields_are_refused() {
         (
             "font descriptor not dictionary",
             simple_font_break_fixture(|doc, parts| {
-                dict_mut(doc, parts.font)
-                    .set("FontDescriptor", Object::string_literal("FONT-DESCRIPTOR-MARK"));
+                dict_mut(doc, parts.font).set(
+                    "FontDescriptor",
+                    Object::string_literal("FONT-DESCRIPTOR-MARK"),
+                );
             }),
         ),
         (
@@ -2118,15 +2214,16 @@ fn break_malformed_font_fields_are_refused() {
         (
             "font encoding Differences starts with name",
             simple_font_break_fixture(|doc, parts| {
-                dict_mut(doc, parts.encoding)
-                    .set("Differences", vec![Object::Name(b"A".to_vec())]);
+                dict_mut(doc, parts.encoding).set("Differences", vec![Object::Name(b"A".to_vec())]);
             }),
         ),
         (
             "font ToUnicode string",
             simple_font_break_fixture(|doc, parts| {
-                dict_mut(doc, parts.font)
-                    .set("ToUnicode", Object::string_literal("FONT-TOUNICODE-STRING-MARK"));
+                dict_mut(doc, parts.font).set(
+                    "ToUnicode",
+                    Object::string_literal("FONT-TOUNICODE-STRING-MARK"),
+                );
             }),
         ),
         (
@@ -2155,8 +2252,10 @@ fn break_malformed_font_fields_are_refused() {
         "type0 DescendantFonts string",
         rewrite_pdf(&base_type0, |doc| {
             let type0 = id_with_subtype(doc, b"Type0");
-            dict_mut(doc, type0)
-                .set("DescendantFonts", Object::string_literal("TYPE0-DESCENDANTS-MARK"));
+            dict_mut(doc, type0).set(
+                "DescendantFonts",
+                Object::string_literal("TYPE0-DESCENDANTS-MARK"),
+            );
         }),
     ));
     cases.push((
@@ -2204,8 +2303,7 @@ fn break_malformed_font_fields_are_refused() {
         "cidfont DW string",
         rewrite_pdf(&base_type0, |doc| {
             let cid = id_with_subtype(doc, b"CIDFontType2");
-            dict_mut(doc, cid)
-                .set("DW", Object::string_literal("CID-DW-MARK"));
+            dict_mut(doc, cid).set("DW", Object::string_literal("CID-DW-MARK"));
         }),
     ));
     cases.push((
@@ -2243,8 +2341,9 @@ fn break_malformed_font_fields_are_refused() {
             Object::Reference(content),
             None,
         ));
-        let removed_content =
-            doc.add_object(stream_text("BT /F1 18 Tf 48 735 Td (REMOVED-TYPE3-PAGE) Tj ET"));
+        let removed_content = doc.add_object(stream_text(
+            "BT /F1 18 Tf 48 735 Td (REMOVED-TYPE3-PAGE) Tj ET",
+        ));
         let removed_resources =
             doc.add_object(dictionary! { "Font" => dictionary! { "F1" => helvetica } });
         let removed = doc.add_object(page_object(
@@ -2309,7 +2408,11 @@ fn break_malformed_font_fields_are_refused() {
     ));
     for (label, source) in cases {
         let error = clean_pdf(&source, &[0]).expect_err(label);
-        assert_eq!(error.code, CleanRefusalCode::UnsupportedStructure, "{label}");
+        assert_eq!(
+            error.code,
+            CleanRefusalCode::UnsupportedStructure,
+            "{label}"
+        );
     }
 }
 
@@ -2334,20 +2437,26 @@ fn break_shared_font_extras_are_dropped_but_shared_font_content_stays() {
             Object::Reference(id) => id,
             _ => panic!("descriptor reference"),
         };
-        dict_mut(doc, descriptor_id)
-            .set("Extra", Object::string_literal("SHARED-DESCRIPTOR-EXTRA-MARK"));
-        dict_mut(doc, descriptor_id)
-            .set("Private", Object::string_literal("SHARED-DESCRIPTOR-PRIVATE-MARK"));
+        dict_mut(doc, descriptor_id).set(
+            "Extra",
+            Object::string_literal("SHARED-DESCRIPTOR-EXTRA-MARK"),
+        );
+        dict_mut(doc, descriptor_id).set(
+            "Private",
+            Object::string_literal("SHARED-DESCRIPTOR-PRIVATE-MARK"),
+        );
         let Object::Dictionary(encoding) = dict_mut(doc, font)
             .get_mut(b"Encoding")
             .expect("shared encoding")
         else {
             panic!("shared encoding dictionary");
         };
-        encoding.set("Extra", Object::string_literal("SHARED-ENCODING-EXTRA-MARK"));
+        encoding.set(
+            "Extra",
+            Object::string_literal("SHARED-ENCODING-EXTRA-MARK"),
+        );
     });
-    let cleaned =
-        clean_pdf_detailed(&source, &fixture.keep).expect("shared font extras clean");
+    let cleaned = clean_pdf_detailed(&source, &fixture.keep).expect("shared font extras clean");
     assert!(cleaned.kept_shared_font, "shared TrueType font is flagged");
     strict_load(&cleaned.bytes);
     assert_kept_pages_render_same(&source, &fixture.keep, &cleaned.bytes, "shared font extras");
@@ -2486,9 +2595,7 @@ fn break_marked_content_extras_and_optional_names_are_dropped() {
         );
     }
     let doc = strict_load(&output);
-    let page = doc
-        .get_dictionary(doc.get_pages()[&1])
-        .expect("kept page");
+    let page = doc.get_dictionary(doc.get_pages()[&1]).expect("kept page");
     let resources = page
         .get(b"Resources")
         .ok()
@@ -2527,7 +2634,8 @@ fn break_malformed_marked_content_properties_are_refused() {
         (
             "property MCID string",
             marked_content_fixture(|doc, property| {
-                let Object::Dictionary(dict) = doc.get_object_mut(property).expect("property") else {
+                let Object::Dictionary(dict) = doc.get_object_mut(property).expect("property")
+                else {
                     panic!("property dictionary");
                 };
                 dict.set("MCID", Object::string_literal("MCID-STRING-MARK"));
@@ -2536,7 +2644,8 @@ fn break_malformed_marked_content_properties_are_refused() {
         (
             "property MCID array",
             marked_content_fixture(|doc, property| {
-                let Object::Dictionary(dict) = doc.get_object_mut(property).expect("property") else {
+                let Object::Dictionary(dict) = doc.get_object_mut(property).expect("property")
+                else {
                     panic!("property dictionary");
                 };
                 dict.set("MCID", vec![0.into()]);
@@ -2545,7 +2654,8 @@ fn break_malformed_marked_content_properties_are_refused() {
         (
             "property MCID real",
             marked_content_fixture(|doc, property| {
-                let Object::Dictionary(dict) = doc.get_object_mut(property).expect("property") else {
+                let Object::Dictionary(dict) = doc.get_object_mut(property).expect("property")
+                else {
                     panic!("property dictionary");
                 };
                 dict.set("MCID", 1.5);
@@ -2554,7 +2664,8 @@ fn break_malformed_marked_content_properties_are_refused() {
         (
             "property ActualText integer",
             marked_content_fixture(|doc, property| {
-                let Object::Dictionary(dict) = doc.get_object_mut(property).expect("property") else {
+                let Object::Dictionary(dict) = doc.get_object_mut(property).expect("property")
+                else {
                     panic!("property dictionary");
                 };
                 dict.set("ActualText", 7);
@@ -2563,7 +2674,8 @@ fn break_malformed_marked_content_properties_are_refused() {
         (
             "property ActualText dictionary",
             marked_content_fixture(|doc, property| {
-                let Object::Dictionary(dict) = doc.get_object_mut(property).expect("property") else {
+                let Object::Dictionary(dict) = doc.get_object_mut(property).expect("property")
+                else {
                     panic!("property dictionary");
                 };
                 dict.set(
@@ -2578,7 +2690,8 @@ fn break_malformed_marked_content_properties_are_refused() {
             "property ActualText stream",
             marked_content_fixture(|doc, property| {
                 let stream = doc.add_object(stream_text(indirect_stream_marker));
-                let Object::Dictionary(dict) = doc.get_object_mut(property).expect("property") else {
+                let Object::Dictionary(dict) = doc.get_object_mut(property).expect("property")
+                else {
                     panic!("property dictionary");
                 };
                 dict.set("ActualText", Object::Reference(stream));
@@ -2587,7 +2700,8 @@ fn break_malformed_marked_content_properties_are_refused() {
         (
             "property Alt name",
             marked_content_fixture(|doc, property| {
-                let Object::Dictionary(dict) = doc.get_object_mut(property).expect("property") else {
+                let Object::Dictionary(dict) = doc.get_object_mut(property).expect("property")
+                else {
                     panic!("property dictionary");
                 };
                 dict.set("Alt", Object::Name(b"ALT-NAME-MARK".to_vec()));
@@ -2596,7 +2710,8 @@ fn break_malformed_marked_content_properties_are_refused() {
         (
             "property E array",
             marked_content_fixture(|doc, property| {
-                let Object::Dictionary(dict) = doc.get_object_mut(property).expect("property") else {
+                let Object::Dictionary(dict) = doc.get_object_mut(property).expect("property")
+                else {
                     panic!("property dictionary");
                 };
                 dict.set("E", vec![Object::string_literal("E-ARRAY-MARK")]);
@@ -2605,7 +2720,8 @@ fn break_malformed_marked_content_properties_are_refused() {
         (
             "property Lang boolean",
             marked_content_fixture(|doc, property| {
-                let Object::Dictionary(dict) = doc.get_object_mut(property).expect("property") else {
+                let Object::Dictionary(dict) = doc.get_object_mut(property).expect("property")
+                else {
                     panic!("property dictionary");
                 };
                 dict.set("Lang", Object::Boolean(true));
@@ -2615,7 +2731,8 @@ fn break_malformed_marked_content_properties_are_refused() {
             "property Alt indirect number",
             marked_content_fixture(|doc, property| {
                 let number = doc.add_object(Object::Integer(indirect_number));
-                let Object::Dictionary(dict) = doc.get_object_mut(property).expect("property") else {
+                let Object::Dictionary(dict) = doc.get_object_mut(property).expect("property")
+                else {
                     panic!("property dictionary");
                 };
                 dict.set("Alt", Object::Reference(number));
@@ -2624,10 +2741,13 @@ fn break_malformed_marked_content_properties_are_refused() {
     ];
     for (label, source) in cases {
         let error = clean_pdf(&source, &[0]).expect_err(label);
-        assert_eq!(error.code, CleanRefusalCode::UnsupportedStructure, "{label}");
+        assert_eq!(
+            error.code,
+            CleanRefusalCode::UnsupportedStructure,
+            "{label}"
+        );
     }
 }
-
 
 fn hidden_optional_content_fixture(hidden: bool) -> Vec<u8> {
     let mut doc = Document::with_version("1.7");
@@ -2711,9 +2831,10 @@ fn inline_image_fixture(entries: &str) -> Vec<u8> {
     let mut inline = format!("q 24 0 0 24 500 720 cm\nBI {entries} ID ").into_bytes();
     inline.extend_from_slice(&[10u8; 12]);
     inline.extend_from_slice(b" EI Q");
-    let kept_content = doc.add_object(stream_text(
-        &format!("q\n{}\nQ", String::from_utf8_lossy(&inline)),
-    ));
+    let kept_content = doc.add_object(stream_text(&format!(
+        "q\n{}\nQ",
+        String::from_utf8_lossy(&inline)
+    )));
     let removed_content = doc.add_object(stream_text(
         "BT /F1 12 Tf 40 700 Td (REMOVED-INLINE-PAGE-MARK) Tj ET",
     ));
@@ -2814,6 +2935,10 @@ fn break_inline_marked_content_extras_and_bad_fields_are_refused() {
     ] {
         let source = inline_property_fixture(entry);
         let error = clean_pdf(&source, &[0]).expect_err(entry);
-        assert_eq!(error.code, CleanRefusalCode::UnsupportedStructure, "{entry}");
+        assert_eq!(
+            error.code,
+            CleanRefusalCode::UnsupportedStructure,
+            "{entry}"
+        );
     }
 }

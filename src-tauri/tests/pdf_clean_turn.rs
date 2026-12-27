@@ -156,9 +156,7 @@ fn a_non_right_angle_source_rotate_is_refused_when_turning() {
 }
 
 fn build_turn_picture_link_pages() -> Vec<u8> {
-    use common::pdf_clean_fixtures::{
-        add_helvetica, marker_image, page_object, save, stream_text,
-    };
+    use common::pdf_clean_fixtures::{add_helvetica, marker_image, page_object, save, stream_text};
     use lopdf::{dictionary, Document, Object};
     let mut doc = Document::with_version("1.7");
     let pages_id = doc.new_object_id();
@@ -238,7 +236,11 @@ fn turns_with_pictures_and_links_match_reference_rotation() {
             page.get(b"Rotate").ok().and_then(|v| v.as_i64().ok()),
             *rotate
         );
-        let annots = page.get(b"Annots").expect("link annots").as_array().unwrap();
+        let annots = page
+            .get(b"Annots")
+            .expect("link annots")
+            .as_array()
+            .unwrap();
         assert_eq!(annots.len(), 1);
     }
 }

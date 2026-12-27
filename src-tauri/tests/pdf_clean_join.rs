@@ -111,9 +111,7 @@ fn join_refuses_empty_or_out_of_range_choices() {
 }
 
 fn build_join_picture_link_fixture(prefix: &str) -> Vec<u8> {
-    use common::pdf_clean_fixtures::{
-        add_helvetica, marker_image, page_object, save, stream_text,
-    };
+    use common::pdf_clean_fixtures::{add_helvetica, marker_image, page_object, save, stream_text};
     use lopdf::{dictionary, Document, Object};
     let mut doc = Document::with_version("1.7");
     let pages_id = doc.new_object_id();

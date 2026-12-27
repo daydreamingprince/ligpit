@@ -272,7 +272,8 @@ fn shared_content_whose_kept_font_hides_the_removed_words_is_refused() {
     let catalog = doc.add_object(dictionary! { "Type" => "Catalog", "Pages" => pages_id });
     doc.trailer.set("Root", catalog);
     let source = save(&mut doc);
-    let refusal = clean_pdf(&source, &[0]).expect_err("the shared words are hidden on the kept page");
+    let refusal =
+        clean_pdf(&source, &[0]).expect_err("the shared words are hidden on the kept page");
     assert_eq!(refusal.code, CleanRefusalCode::SharedHiddenContent);
 }
 
@@ -444,7 +445,8 @@ fn shared_form_only_in_a_hidden_annotation_on_the_kept_page_is_refused() {
     let catalog = doc.add_object(dictionary! { "Type" => "Catalog", "Pages" => pages_id });
     doc.trailer.set("Root", catalog);
     let source = save(&mut doc);
-    let refusal = clean_pdf(&source, &[0]).expect_err("hidden annotation form is not shown on kept page");
+    let refusal =
+        clean_pdf(&source, &[0]).expect_err("hidden annotation form is not shown on kept page");
     assert_eq!(refusal.code, CleanRefusalCode::SharedHiddenContent);
 }
 
@@ -471,9 +473,7 @@ fn shared_pattern_whose_text_is_cropped_away_on_the_kept_page_is_refused() {
         "Font" => dictionary! { "F1" => font },
         "Pattern" => dictionary! { "Pt" => pattern_id },
     });
-    let content = doc.add_object(stream_text(
-        "/Pattern cs /Pt scn 0 0 200 100 re f",
-    ));
+    let content = doc.add_object(stream_text("/Pattern cs /Pt scn 0 0 200 100 re f"));
     let mut kept = page_object(
         pages_id,
         Some(Object::Reference(resources)),
@@ -503,6 +503,7 @@ fn shared_pattern_whose_text_is_cropped_away_on_the_kept_page_is_refused() {
     let catalog = doc.add_object(dictionary! { "Type" => "Catalog", "Pages" => pages_id });
     doc.trailer.set("Root", catalog);
     let source = save(&mut doc);
-    let refusal = clean_pdf(&source, &[0]).expect_err("shared pattern text is cropped away on kept page");
+    let refusal =
+        clean_pdf(&source, &[0]).expect_err("shared pattern text is cropped away on kept page");
     assert_eq!(refusal.code, CleanRefusalCode::SharedHiddenContent);
 }

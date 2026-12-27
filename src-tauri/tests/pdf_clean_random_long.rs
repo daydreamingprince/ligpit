@@ -37,14 +37,16 @@ fn check_shape(output: &[u8], expected_pages: usize, context: &str) {
         "{context}: output page count"
     );
     assert_eq!(doc.revision_count(), 1, "{context}: one revision");
-    assert_eq!(
-        doc.xref_section_count,
-        1,
-        "{context}: one xref section"
-    );
+    assert_eq!(doc.xref_section_count, 1, "{context}: one xref section");
 }
 
-fn check_markers(output: &[u8], absent: &[String], kept: &[String], context: &str, stats: &mut Stats) {
+fn check_markers(
+    output: &[u8],
+    absent: &[String],
+    kept: &[String],
+    context: &str,
+    stats: &mut Stats,
+) {
     let mut all: Vec<&str> = absent.iter().map(String::as_str).collect();
     let absent_count = all.len();
     all.extend(kept.iter().map(String::as_str));
@@ -67,11 +69,7 @@ fn check_markers(output: &[u8], absent: &[String], kept: &[String], context: &st
     stats.kept_markers += kept.len();
 }
 
-fn compare_pixels(
-    before: (u32, u32, Vec<u8>),
-    after: (u32, u32, Vec<u8>),
-    context: &str,
-) {
+fn compare_pixels(before: (u32, u32, Vec<u8>), after: (u32, u32, Vec<u8>), context: &str) {
     assert_eq!(before.0, after.0, "{context}: width changed");
     assert_eq!(before.1, after.1, "{context}: height changed");
     let differing = before
@@ -130,12 +128,7 @@ fn run_single(rng: &mut SplitMix64, case: u32, stats: &mut Stats) {
             let selected: BTreeSet<usize> = keep.iter().copied().collect();
             let (absent, kept) = expected_markers(&source, &selected);
             check_markers(&output, &absent, &kept, &context, stats);
-            assert_kept_pages_render_same(
-                &source.bytes,
-                &keep,
-                &output,
-                &context,
-            );
+            assert_kept_pages_render_same(&source.bytes, &keep, &output, &context);
             stats.pages_compared += keep.len();
             stats.cleaned += 1;
         }
@@ -216,7 +209,9 @@ fn run_join(rng: &mut SplitMix64, case: u32, stats: &mut Stats) {
                 compare_pixels(
                     before,
                     after,
-                    &format!("{context}: output page {out_index} from source {source_index} page {page}"),
+                    &format!(
+                        "{context}: output page {out_index} from source {source_index} page {page}"
+                    ),
                 );
                 stats.pages_compared += 1;
             }
@@ -297,4 +292,3 @@ fn clean_random_long_search_part() {
         stats.cases
     );
 }
-

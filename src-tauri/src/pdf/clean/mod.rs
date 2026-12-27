@@ -796,10 +796,7 @@ pub(super) fn positive_number(object: &Object) -> bool {
 pub(super) fn simple_encoding_name(name: &[u8]) -> bool {
     matches!(
         name,
-        b"WinAnsiEncoding"
-            | b"MacRomanEncoding"
-            | b"MacExpertEncoding"
-            | b"StandardEncoding"
+        b"WinAnsiEncoding" | b"MacRomanEncoding" | b"MacExpertEncoding" | b"StandardEncoding"
     )
 }
 
@@ -1013,9 +1010,7 @@ pub(super) fn valid_cid_w2_array(object: &Object) -> bool {
         };
         match entry {
             Object::Array(entries) => {
-                if entries.is_empty()
-                    || entries.len() % 3 != 0
-                    || !entries.iter().all(plain_number)
+                if entries.is_empty() || entries.len() % 3 != 0 || !entries.iter().all(plain_number)
                 {
                     return false;
                 }
@@ -1045,11 +1040,7 @@ pub(super) fn valid_cid_w2_array(object: &Object) -> bool {
 pub(super) fn valid_cid_system_info(dict: &Dictionary) -> bool {
     matches!(dict.get(b"Registry"), Ok(Object::String(_, _)))
         && matches!(dict.get(b"Ordering"), Ok(Object::String(_, _)))
-        && dict
-            .get(b"Supplement")
-            .ok()
-            .and_then(plain_int)
-            .is_some()
+        && dict.get(b"Supplement").ok().and_then(plain_int).is_some()
 }
 
 pub(super) fn clean_group_dict(dict: &Dictionary) -> Res<Dictionary> {

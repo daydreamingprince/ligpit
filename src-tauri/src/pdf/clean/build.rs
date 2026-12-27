@@ -629,9 +629,7 @@ impl Cleaner<'_, '_> {
                         }
                         fresh.set("Alternates", Object::Array(clean));
                     }
-                    b"OPI" => {
-                        return fail(C::UnsupportedStructure, "image OPI is not supported")
-                    }
+                    b"OPI" => return fail(C::UnsupportedStructure, "image OPI is not supported"),
                     _ => {}
                 }
             }
@@ -681,8 +679,7 @@ impl Cleaner<'_, '_> {
                     if let Ok(value) = stream.dict.get(key) {
                         need!(
                             UnsupportedStructure,
-                            plain_int(value)
-                                .is_some_and(|number| allowed.contains(&number)),
+                            plain_int(value).is_some_and(|number| allowed.contains(&number)),
                             "pattern integer field is out of range"
                         );
                     }
@@ -829,7 +826,9 @@ impl Cleaner<'_, '_> {
         let shading_type = match dict.get(b"ShadingType") {
             Ok(value) => plain_int(value)
                 .filter(|number| (1..=7).contains(number))
-                .ok_or_else(|| refusal(C::UnsupportedStructure, "shading ShadingType is invalid"))?,
+                .ok_or_else(|| {
+                    refusal(C::UnsupportedStructure, "shading ShadingType is invalid")
+                })?,
             Err(_) => return fail(C::UnsupportedStructure, "shading lacks ShadingType"),
         };
         let mut fresh = Dictionary::new();
@@ -845,7 +844,10 @@ impl Cleaner<'_, '_> {
             C::UnsupportedStructure,
             "shading lacks ColorSpace",
         )?;
-        fresh.set("ColorSpace", self.import_colorspace_at(colorspace, depth + 1)?);
+        fresh.set(
+            "ColorSpace",
+            self.import_colorspace_at(colorspace, depth + 1)?,
+        );
         if let Ok(value) = dict.get(b"Background") {
             need!(
                 UnsupportedStructure,
@@ -972,7 +974,12 @@ impl Cleaner<'_, '_> {
                         );
                         let colorant = items[1]
                             .as_name()
-                            .map_err(|_| refusal(C::UnsupportedStructure, "Separation colorant is not a name"))?
+                            .map_err(|_| {
+                                refusal(
+                                    C::UnsupportedStructure,
+                                    "Separation colorant is not a name",
+                                )
+                            })?
                             .to_vec();
                         let base = self.import_colorspace_at(&items[2], depth + 1)?;
                         let tint = self.import_function_at(&items[3], depth + 1)?;
@@ -1002,7 +1009,8 @@ impl Cleaner<'_, '_> {
                         );
                         let mut clean_names = Vec::with_capacity(names.len());
                         for name in names {
-                            clean_names.push(Object::Name(name.as_name().expect("checked").to_vec()));
+                            clean_names
+                                .push(Object::Name(name.as_name().expect("checked").to_vec()));
                         }
                         let base = self.import_colorspace_at(&items[2], depth + 1)?;
                         let tint = self.import_function_at(&items[3], depth + 1)?;
@@ -1026,11 +1034,11 @@ impl Cleaner<'_, '_> {
                         let base = self.import_colorspace_at(&items[1], depth + 1)?;
                         let hival = plain_int(&items[2])
                             .filter(|value| (0..=255).contains(value))
-                            .ok_or_else(|| refusal(C::UnsupportedStructure, "Indexed hival is invalid"))?;
+                            .ok_or_else(|| {
+                                refusal(C::UnsupportedStructure, "Indexed hival is invalid")
+                            })?;
                         let lookup = match &items[3] {
-                            Object::String(bytes, format) => {
-                                Object::String(bytes.clone(), *format)
-                            }
+                            Object::String(bytes, format) => Object::String(bytes.clone(), *format),
                             Object::Stream(stream) => {
                                 let bytes = self.decode(stream)?;
                                 let id = self.out_add(Stream::new(Dictionary::new(), bytes))?;
@@ -1188,10 +1196,7 @@ impl Cleaner<'_, '_> {
             };
             let mut clean = Dictionary::new();
             for (name, space) in colorants.iter() {
-                clean.set(
-                    name.clone(),
-                    self.import_colorspace_at(space, depth + 1)?,
-                );
+                clean.set(name.clone(), self.import_colorspace_at(space, depth + 1)?);
             }
             fresh.set("Colorants", Object::Dictionary(clean));
         }
@@ -1258,7 +1263,10 @@ impl Cleaner<'_, '_> {
     fn import_icc_stream(&mut self, value: &Object, depth: usize) -> Res<Object> {
         let (_, resolved) = self.deref_id(value)?;
         let Object::Stream(stream) = resolved else {
-            return fail(C::UnsupportedStructure, "ICCBased colour space is not a stream");
+            return fail(
+                C::UnsupportedStructure,
+                "ICCBased colour space is not a stream",
+            );
         };
         let n = match stream.dict.get(b"N") {
             Ok(value) => plain_int(value)
@@ -1385,7 +1393,10 @@ impl Cleaner<'_, '_> {
                     "sampled function lacks Size",
                 )?;
                 let Object::Array(size_items) = size else {
-                    return fail(C::UnsupportedStructure, "sampled function Size is not an array");
+                    return fail(
+                        C::UnsupportedStructure,
+                        "sampled function Size is not an array",
+                    );
                 };
                 need!(
                     UnsupportedStructure,
@@ -1624,7 +1635,8 @@ impl Cleaner<'_, '_> {
                         Object::Array(items) => {
                             need!(
                                 UnsupportedStructure,
-                                !items.is_empty() && items.iter().all(|item| item.as_name().is_ok()),
+                                !items.is_empty()
+                                    && items.iter().all(|item| item.as_name().is_ok()),
                                 "ExtGState BM array is invalid"
                             );
                         }
@@ -1669,7 +1681,10 @@ impl Cleaner<'_, '_> {
                                     b"S" => {
                                         let (_, resolved) = self.deref_id(mask_value)?;
                                         let name = resolved.as_name().map_err(|_| {
-                                            refusal(C::UnsupportedStructure, "soft mask S is not a name")
+                                            refusal(
+                                                C::UnsupportedStructure,
+                                                "soft mask S is not a name",
+                                            )
                                         })?;
                                         out.set("S", Object::Name(name.to_vec()));
                                     }

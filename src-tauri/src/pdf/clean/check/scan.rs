@@ -184,8 +184,7 @@ impl<'a> SrcScan<'a> {
                     };
                     need!(
                         UnsupportedStructure,
-                        dashes.iter().all(plain_number)
-                            && plain_number(b_obj(doc, &items[1])?),
+                        dashes.iter().all(plain_number) && plain_number(b_obj(doc, &items[1])?),
                         "ExtGState dash entries are not numbers"
                     );
                 }
@@ -481,7 +480,10 @@ impl<'a> SrcScan<'a> {
                     "sampled function lacks Size",
                 )?;
                 let Object::Array(size_items) = size else {
-                    return fail(C::UnsupportedStructure, "sampled function Size is not an array");
+                    return fail(
+                        C::UnsupportedStructure,
+                        "sampled function Size is not an array",
+                    );
                 };
                 need!(
                     UnsupportedStructure,
@@ -751,8 +753,8 @@ impl<'a> SrcScan<'a> {
                             Ok(value) => plain_int(value)
                                 .filter(|count| (1..=4).contains(count))
                                 .ok_or_else(|| {
-                                    refusal(C::UnsupportedStructure, "ICCBased N is invalid")
-                                })?,
+                                refusal(C::UnsupportedStructure, "ICCBased N is invalid")
+                            })?,
                             Err(_) => {
                                 return fail(C::UnsupportedStructure, "ICCBased stream lacks N")
                             }
@@ -919,7 +921,9 @@ impl<'a> SrcScan<'a> {
         let shading_type = match dict.get(b"ShadingType") {
             Ok(value) => plain_int(value)
                 .filter(|number| (1..=7).contains(number))
-                .ok_or_else(|| refusal(C::UnsupportedStructure, "shading ShadingType is invalid"))?,
+                .ok_or_else(|| {
+                    refusal(C::UnsupportedStructure, "shading ShadingType is invalid")
+                })?,
             Err(_) => return fail(C::UnsupportedStructure, "shading lacks ShadingType"),
         };
         let colorspace = b_req(
@@ -1261,10 +1265,7 @@ impl<'a> SrcScan<'a> {
                 }
                 b"Alternates" => {
                     let Object::Array(entries) = b_obj(doc, value)? else {
-                        return fail(
-                            C::UnsupportedStructure,
-                            "image Alternates is not an array",
-                        );
+                        return fail(C::UnsupportedStructure, "image Alternates is not an array");
                     };
                     for entry in entries {
                         let Object::Dictionary(entry) = b_obj(doc, entry)? else {
@@ -1301,9 +1302,7 @@ impl<'a> SrcScan<'a> {
                         }
                     }
                 }
-                b"OPI" => {
-                    return fail(C::UnsupportedStructure, "image OPI is not supported")
-                }
+                b"OPI" => return fail(C::UnsupportedStructure, "image OPI is not supported"),
                 _ => {}
             }
         }
@@ -1400,8 +1399,7 @@ impl<'a> SrcScan<'a> {
                     if let Ok(length) = stream.dict.get(key) {
                         need!(
                             UnsupportedStructure,
-                            plain_int(b_obj(doc, length)?)
-                                .is_some_and(|number| number >= 0),
+                            plain_int(b_obj(doc, length)?).is_some_and(|number| number >= 0),
                             "font program length is invalid"
                         );
                     }
@@ -1473,10 +1471,7 @@ impl<'a> SrcScan<'a> {
         for key in [b"FontFamily".as_slice(), b"CharSet"] {
             if let Ok(string_obj) = dict.get(key) {
                 let Object::String(bytes, _) = b_obj(doc, string_obj)? else {
-                    return fail(
-                        C::UnsupportedStructure,
-                        "FontDescriptor string is invalid",
-                    );
+                    return fail(C::UnsupportedStructure, "FontDescriptor string is invalid");
                 };
                 self.usage.strings.insert(bytes.clone());
             }
@@ -1532,11 +1527,8 @@ impl<'a> SrcScan<'a> {
             (b"FontFile3", true),
         ] {
             if let Ok(stream) = dict.get(key) {
-                let print = self.font_stream(
-                    stream,
-                    FontStreamKind::Program { font_file3 },
-                    depth + 1,
-                )?;
+                let print =
+                    self.font_stream(stream, FontStreamKind::Program { font_file3 }, depth + 1)?;
                 prints.push(print);
             }
         }
@@ -1562,15 +1554,30 @@ impl<'a> SrcScan<'a> {
         );
         let first = b_obj(
             doc,
-            b_req(dict, b"FirstChar", C::UnsupportedStructure, "font lacks FirstChar")?,
+            b_req(
+                dict,
+                b"FirstChar",
+                C::UnsupportedStructure,
+                "font lacks FirstChar",
+            )?,
         )?;
         let last = b_obj(
             doc,
-            b_req(dict, b"LastChar", C::UnsupportedStructure, "font lacks LastChar")?,
+            b_req(
+                dict,
+                b"LastChar",
+                C::UnsupportedStructure,
+                "font lacks LastChar",
+            )?,
         )?;
         let widths = b_obj(
             doc,
-            b_req(dict, b"Widths", C::UnsupportedStructure, "font lacks Widths")?,
+            b_req(
+                dict,
+                b"Widths",
+                C::UnsupportedStructure,
+                "font lacks Widths",
+            )?,
         )?;
         need!(
             UnsupportedStructure,

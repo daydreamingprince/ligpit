@@ -97,7 +97,10 @@ fn merge_resources(target: &mut Dictionary, source: &Dictionary) {
 fn text_block(marker: &str, rng: &mut SplitMix64) -> String {
     match rng.below(5) {
         0 => format!("BT /F1 14 Tf 32 465 Td ({marker}) Tj ET\n"),
-        1 => format!("BT /F1 14 Tf 32 465 Td <{}> Tj ET\n", hex_of(marker.as_bytes())),
+        1 => format!(
+            "BT /F1 14 Tf 32 465 Td <{}> Tj ET\n",
+            hex_of(marker.as_bytes())
+        ),
         2 => {
             let split = marker.len() / 2;
             format!(
@@ -110,10 +113,7 @@ fn text_block(marker: &str, rng: &mut SplitMix64) -> String {
             "BT /F1 14 Tf 32 465 Td ({}) Tj ET\n",
             octal_of(marker.as_bytes())
         ),
-        _ => format!(
-            "BT /F1 14 Tf 32 465 Td <{}> Tj ET\n",
-            utf16be_hex(marker)
-        ),
+        _ => format!("BT /F1 14 Tf 32 465 Td <{}> Tj ET\n", utf16be_hex(marker)),
     }
 }
 
@@ -146,10 +146,7 @@ pub fn generate_source(rng: &mut SplitMix64, case: u32, doc_tag: u8) -> Generate
 
     for page in 0..page_count {
         let page_id = doc.new_object_id();
-        let mut visible = vec![
-            shared_image_marker.clone(),
-            shared_form_marker.clone(),
-        ];
+        let mut visible = vec![shared_image_marker.clone(), shared_form_marker.clone()];
         let mut links = Vec::new();
         let mut annots = Vec::new();
         let mut content = String::new();
@@ -163,9 +160,7 @@ pub fn generate_source(rng: &mut SplitMix64, case: u32, doc_tag: u8) -> Generate
             let type3_marker = marker(rng, case, doc_tag, page, 0x11);
             let font = type3_font(
                 &mut doc,
-                &format!(
-                    "% {type3_marker}\n700 0 0 0 700 700 d1 0 0.4 1 rg 80 80 540 540 re f"
-                ),
+                &format!("% {type3_marker}\n700 0 0 0 700 700 d1 0 0.4 1 rg 80 80 540 540 re f"),
                 None,
             );
             let name = format!("T3{page}");
@@ -240,9 +235,7 @@ pub fn generate_source(rng: &mut SplitMix64, case: u32, doc_tag: u8) -> Generate
                     Object::Reference(tint),
                 ]),
             );
-            content.push_str(&format!(
-                "q /CS{page} cs 1 scn 20 200 60 30 re f Q\n"
-            ));
+            content.push_str(&format!("q /CS{page} cs 1 scn 20 200 60 30 re f Q\n"));
             visible.push(spot_marker);
         }
 
@@ -476,10 +469,7 @@ pub fn generate_source(rng: &mut SplitMix64, case: u32, doc_tag: u8) -> Generate
         );
         vec![Object::Reference(group_a), Object::Reference(group_b)]
     } else {
-        page_ids
-            .iter()
-            .map(|id| Object::Reference(*id))
-            .collect()
+        page_ids.iter().map(|id| Object::Reference(*id)).collect()
     };
     let mut pages_dict = dictionary! {
         "Type" => "Pages",
@@ -492,9 +482,8 @@ pub fn generate_source(rng: &mut SplitMix64, case: u32, doc_tag: u8) -> Generate
     doc.objects.insert(pages_id, pages_dict.into());
 
     let catalog_meta_marker = marker(rng, case, doc_tag, 0, 0x20);
-    let mut metadata = compressed_stream(
-        format!("<x:xmpmeta>{catalog_meta_marker}</x:xmpmeta>").as_bytes(),
-    );
+    let mut metadata =
+        compressed_stream(format!("<x:xmpmeta>{catalog_meta_marker}</x:xmpmeta>").as_bytes());
     metadata.dict.set("Type", "Metadata");
     metadata.dict.set("Subtype", "XML");
     let metadata = doc.add_object(metadata);
@@ -663,8 +652,5 @@ pub fn expected_markers(
             absent.insert(marker.clone());
         }
     }
-    (
-        absent.into_iter().collect(),
-        kept.into_iter().collect(),
-    )
+    (absent.into_iter().collect(), kept.into_iter().collect())
 }

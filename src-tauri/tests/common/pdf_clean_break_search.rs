@@ -234,7 +234,10 @@ impl<'a> Lexer<'a> {
                 other => out.push(other),
             }
         }
-        Tok::Str { bytes: out, escaped }
+        Tok::Str {
+            bytes: out,
+            escaped,
+        }
     }
 
     fn hex(&mut self) -> Tok {
@@ -303,7 +306,8 @@ impl<'a> Lexer<'a> {
                         if self.pos >= self.bytes.len() {
                             break;
                         }
-                        if self.bytes[self.pos] == b'>' && self.bytes.get(self.pos + 1) == Some(&b'>')
+                        if self.bytes[self.pos] == b'>'
+                            && self.bytes.get(self.pos + 1) == Some(&b'>')
                         {
                             self.pos += 2;
                             break;
@@ -751,14 +755,7 @@ fn walk_object(
         Object::Name(bytes) => check_blob(marker, bytes, "name", found),
         Object::Array(items) => {
             for item in items {
-                walk_object(
-                    item,
-                    marker,
-                    found,
-                    decoded_streams,
-                    content_streams,
-                    fonts,
-                );
+                walk_object(item, marker, found, decoded_streams, content_streams, fonts);
             }
         }
         Object::Dictionary(dict) => {
@@ -794,7 +791,11 @@ fn walk_object(
             }
         }
         Object::Stream(stream) => {
-            let kind = if stream.dict.get(b"Subtype").ok().and_then(|v| v.as_name().ok())
+            let kind = if stream
+                .dict
+                .get(b"Subtype")
+                .ok()
+                .and_then(|v| v.as_name().ok())
                 == Some(b"Image".as_slice())
             {
                 "image-stream"
@@ -891,8 +892,7 @@ fn scan_raw_tokens(bytes: &[u8], marker: &Marker, found: &mut Vec<&'static str>)
                                 b'0'..=b'7' => {
                                     let mut value = (next - b'0') as u32;
                                     for _ in 0..2 {
-                                        if cursor < limit
-                                            && (b'0'..=b'7').contains(&bytes[cursor])
+                                        if cursor < limit && (b'0'..=b'7').contains(&bytes[cursor])
                                         {
                                             value = value * 8 + (bytes[cursor] - b'0') as u32;
                                             cursor += 1;
@@ -1085,8 +1085,7 @@ pub fn places_many(pdf_bytes: &[u8], markers: &[&str]) -> Vec<Vec<&'static str>>
                 &mut fonts,
             );
             content_streams_by_marker[index] = content_streams;
-            decoders_by_marker[index] =
-                collect_decoders(&doc, marker, &fonts, &mut found[index]);
+            decoders_by_marker[index] = collect_decoders(&doc, marker, &fonts, &mut found[index]);
         }
         for (index, marker) in built.iter().enumerate() {
             for stream in &content_streams_by_marker[index] {
@@ -1108,8 +1107,7 @@ pub fn places_many(pdf_bytes: &[u8], markers: &[&str]) -> Vec<Vec<&'static str>>
                 for decoder in decoders {
                     let decoded = decode_font(decoder, &run.bytes);
                     if !decoded.is_empty()
-                        && (marker.plain(decoded.as_bytes())
-                            || marker.utf16(decoded.as_bytes()))
+                        && (marker.plain(decoded.as_bytes()) || marker.utf16(decoded.as_bytes()))
                     {
                         add(&mut found[index], "font-code");
                         if run.split {
@@ -1207,9 +1205,7 @@ pub fn places_many(pdf_bytes: &[u8], markers: &[&str]) -> Vec<Vec<&'static str>>
 }
 
 pub fn places(pdf_bytes: &[u8], marker: &str) -> Vec<&'static str> {
-    places_many(pdf_bytes, &[marker])
-        .pop()
-        .unwrap_or_default()
+    places_many(pdf_bytes, &[marker]).pop().unwrap_or_default()
 }
 
 pub fn assert_absent(pdf_bytes: &[u8], markers: &[&str], context: &str) {

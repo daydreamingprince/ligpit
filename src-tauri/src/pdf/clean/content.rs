@@ -104,7 +104,11 @@ impl Cleaner<'_, '_> {
                         }
                         _ => false,
                     };
-                    need!(UnsupportedStructure, valid, "inline image Filter is invalid");
+                    need!(
+                        UnsupportedStructure,
+                        valid,
+                        "inline image Filter is invalid"
+                    );
                 }
                 b"IM" | b"ImageMask" => {
                     let Object::Boolean(flag) = value else {

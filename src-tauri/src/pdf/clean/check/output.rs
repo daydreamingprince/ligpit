@@ -163,7 +163,10 @@ impl<'a> BOutputChecker<'a> {
             );
         }
         if page.get(b"UserUnit").ok() != expected.user_unit.as_ref() {
-            return fail(C::Verification, "page UserUnit differs from the source page");
+            return fail(
+                C::Verification,
+                "page UserUnit differs from the source page",
+            );
         }
         if page.get(b"Group").ok() != expected.group.as_ref() {
             return fail(C::Verification, "page Group differs from the source page");
@@ -847,9 +850,9 @@ impl<'a> BOutputChecker<'a> {
             "CIDSystemInfo is invalid"
         );
         for key in [b"Registry".as_slice(), b"Ordering"] {
-            let value = dict.get(key).map_err(|_| {
-                refusal(C::UnexpectedStructure, "CIDSystemInfo string is invalid")
-            })?;
+            let value = dict
+                .get(key)
+                .map_err(|_| refusal(C::UnexpectedStructure, "CIDSystemInfo string is invalid"))?;
             let Object::String(bytes, _) = value else {
                 return fail(C::UnexpectedStructure, "CIDSystemInfo string is invalid");
             };
@@ -930,12 +933,7 @@ impl<'a> BOutputChecker<'a> {
         Ok(())
     }
 
-    fn validate_cidfont(
-        &mut self,
-        dict: &'a Dictionary,
-        subtype: &[u8],
-        depth: usize,
-    ) -> Res<()> {
+    fn validate_cidfont(&mut self, dict: &'a Dictionary, subtype: &[u8], depth: usize) -> Res<()> {
         let mut allowed = vec![
             "Type",
             "Subtype",
@@ -955,7 +953,12 @@ impl<'a> BOutputChecker<'a> {
             allowed.push("CIDToGIDMap");
         }
         b_allowed(dict, &allowed)?;
-        let base = b_req(dict, b"BaseFont", C::UnexpectedEntry, "CIDFont lacks BaseFont")?;
+        let base = b_req(
+            dict,
+            b"BaseFont",
+            C::UnexpectedEntry,
+            "CIDFont lacks BaseFont",
+        )?;
         need!(
             UnexpectedStructure,
             base.as_name().is_ok(),
@@ -1055,7 +1058,12 @@ impl<'a> BOutputChecker<'a> {
                 "Type3 Name is not a name"
             );
         }
-        let bbox = b_req(dict, b"FontBBox", C::UnexpectedEntry, "Type3 font lacks FontBBox")?;
+        let bbox = b_req(
+            dict,
+            b"FontBBox",
+            C::UnexpectedEntry,
+            "Type3 font lacks FontBBox",
+        )?;
         need!(
             UnexpectedStructure,
             valid_number_array(bbox, Some(4)),
@@ -1424,10 +1432,7 @@ impl<'a> BOutputChecker<'a> {
                 b"ImageMask" => {
                     self.mark_ref(value)?;
                     let Object::Boolean(flag) = self.resolve(value)? else {
-                        return fail(
-                            C::UnexpectedStructure,
-                            "image ImageMask is not boolean",
-                        );
+                        return fail(C::UnexpectedStructure, "image ImageMask is not boolean");
                     };
                     image_mask = *flag;
                 }
@@ -1890,9 +1895,17 @@ impl<'a> BOutputChecker<'a> {
         }
         match function_type {
             0 => {
-                let size = b_req(dict, b"Size", C::UnexpectedEntry, "sampled function lacks Size")?;
+                let size = b_req(
+                    dict,
+                    b"Size",
+                    C::UnexpectedEntry,
+                    "sampled function lacks Size",
+                )?;
                 let Object::Array(size_items) = size else {
-                    return fail(C::UnexpectedStructure, "sampled function Size is not an array");
+                    return fail(
+                        C::UnexpectedStructure,
+                        "sampled function Size is not an array",
+                    );
                 };
                 need!(
                     UnexpectedStructure,
@@ -1939,7 +1952,12 @@ impl<'a> BOutputChecker<'a> {
                         );
                     }
                 }
-                let exponent = b_req(dict, b"N", C::UnexpectedEntry, "exponential function lacks N")?;
+                let exponent = b_req(
+                    dict,
+                    b"N",
+                    C::UnexpectedEntry,
+                    "exponential function lacks N",
+                )?;
                 need!(
                     UnexpectedStructure,
                     positive_number(exponent),
@@ -2095,7 +2113,9 @@ impl<'a> BOutputChecker<'a> {
                             self.validate_support(value, depth + 1)?;
                         }
                     }
-                    Object::Reference(_) => self.validate_indexed_lookup_stream(&items[3], depth + 1)?,
+                    Object::Reference(_) => {
+                        self.validate_indexed_lookup_stream(&items[3], depth + 1)?
+                    }
                     _ => {
                         return fail(
                             C::UnexpectedStructure,
@@ -2370,9 +2390,9 @@ impl<'a> BOutputChecker<'a> {
         b_allowed(
             dict,
             &[
-                "Type", "LW", "LC", "LJ", "ML", "D", "RI", "OP", "op", "OPM", "Font", "BG",
-                "BG2", "UCR", "UCR2", "TR", "TR2", "FL", "SM", "SA", "BM", "SMask", "CA", "ca",
-                "AIS", "TK",
+                "Type", "LW", "LC", "LJ", "ML", "D", "RI", "OP", "op", "OPM", "Font", "BG", "BG2",
+                "UCR", "UCR2", "TR", "TR2", "FL", "SM", "SA", "BM", "SMask", "CA", "ca", "AIS",
+                "TK",
             ],
         )?;
         for (key, value) in dict.iter() {
@@ -2435,7 +2455,9 @@ impl<'a> BOutputChecker<'a> {
                     };
                     need!(
                         UnexpectedStructure,
-                        dashes.iter().all(|item| matches!(item, Object::Integer(_) | Object::Real(_)))
+                        dashes
+                            .iter()
+                            .all(|item| matches!(item, Object::Integer(_) | Object::Real(_)))
                             && plain_number(self.resolve(&items[1])?),
                         "ExtGState dash entries are not numbers"
                     );
@@ -2447,7 +2469,8 @@ impl<'a> BOutputChecker<'a> {
                         Object::Array(items) => {
                             need!(
                                 UnexpectedStructure,
-                                !items.is_empty() && items.iter().all(|item| item.as_name().is_ok()),
+                                !items.is_empty()
+                                    && items.iter().all(|item| item.as_name().is_ok()),
                                 "ExtGState BM array is invalid"
                             );
                         }
@@ -2505,9 +2528,7 @@ impl<'a> BOutputChecker<'a> {
                                 self.validate_function(value, depth + 1)?;
                             }
                         }
-                        _ => {
-                            return fail(C::UnexpectedStructure, "soft mask has an unknown form")
-                        }
+                        _ => return fail(C::UnexpectedStructure, "soft mask has an unknown form"),
                     }
                 }
                 b"BG" | b"BG2" | b"UCR" | b"UCR2" | b"TR2" => {
@@ -2520,12 +2541,7 @@ impl<'a> BOutputChecker<'a> {
                         self.validate_function(value, depth + 1)?;
                     }
                 }
-                _ => {
-                    return fail(
-                        C::UnexpectedEntry,
-                        "unexpected graphics state entry",
-                    )
-                }
+                _ => return fail(C::UnexpectedEntry, "unexpected graphics state entry"),
             }
         }
         Ok(())

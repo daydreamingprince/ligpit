@@ -232,7 +232,10 @@ impl Cleaner<'_, '_> {
         );
         let (_, value) = self.deref_id(value)?;
         let Object::Dictionary(dict) = value else {
-            return fail(C::UnsupportedStructure, "FontDescriptor is not a dictionary");
+            return fail(
+                C::UnsupportedStructure,
+                "FontDescriptor is not a dictionary",
+            );
         };
         if let Ok(kind) = dict.get(b"Type") {
             let (_, kind) = self.deref_id(kind)?;
@@ -266,16 +269,17 @@ impl Cleaner<'_, '_> {
         for key in [b"FontStretch".as_slice(), b"Style"] {
             if let Ok(value) = dict.get(key) {
                 let (_, value) = self.deref_id(value)?;
-                let name = value
-                    .as_name()
-                    .map_err(|_| refusal(C::UnsupportedStructure, "FontDescriptor name is invalid"))?;
+                let name = value.as_name().map_err(|_| {
+                    refusal(C::UnsupportedStructure, "FontDescriptor name is invalid")
+                })?;
                 fresh.set(key.to_vec(), Object::Name(name.to_vec()));
             }
         }
         if let Ok(value) = dict.get(b"Flags") {
             let (_, value) = self.deref_id(value)?;
-            let number = plain_int(&value)
-                .ok_or_else(|| refusal(C::UnsupportedStructure, "FontDescriptor Flags is invalid"))?;
+            let number = plain_int(&value).ok_or_else(|| {
+                refusal(C::UnsupportedStructure, "FontDescriptor Flags is invalid")
+            })?;
             fresh.set("Flags", Object::Integer(number));
         }
         for key in [
@@ -557,7 +561,10 @@ impl Cleaner<'_, '_> {
             fresh.set(key.to_vec(), value.clone());
         }
         let Some(supplement) = dict.get(b"Supplement").ok().and_then(plain_int) else {
-            return fail(C::UnsupportedStructure, "CIDSystemInfo Supplement is invalid");
+            return fail(
+                C::UnsupportedStructure,
+                "CIDSystemInfo Supplement is invalid",
+            );
         };
         fresh.set("Supplement", Object::Integer(supplement));
         Ok(Object::Dictionary(fresh))
