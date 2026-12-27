@@ -86,6 +86,139 @@ fn break_helper_finds_every_encoding_and_keeps_pixels() {
     let _ = places_many(&source, &["PLAINMARK", "REMOVED"]);
 }
 
+#[test]
+fn break_helper_finds_notes_forms_links_metadata_filenames_and_font_codes() {
+    let mut doc = Document::with_version("1.7");
+    let pages_id = doc.new_object_id();
+    let font = doc.add_object(dictionary! {
+        "Type" => "Font",
+        "Subtype" => "Type1",
+        "BaseFont" => "MadeUpCodeFont",
+        "Encoding" => dictionary! {
+            "Type" => "Encoding",
+            "Differences" => vec![
+                Object::Integer(1),
+                Object::Name(b"F".to_vec()),
+                Object::Name(b"O".to_vec()),
+                Object::Name(b"N".to_vec()),
+                Object::Name(b"T".to_vec()),
+                Object::Name(b"C".to_vec()),
+                Object::Name(b"O".to_vec()),
+                Object::Name(b"D".to_vec()),
+                Object::Name(b"E".to_vec()),
+            ],
+        },
+    });
+    let content = doc.add_object(stream_text(
+        "BT /F1 12 Tf 40 700 Td <0102030405060708> Tj ET",
+    ));
+    let resources = doc.add_object(dictionary! { "Font" => dictionary! { "F1" => font } });
+    let note = doc.add_object(dictionary! {
+        "Type" => "Annot",
+        "Subtype" => "Text",
+        "Rect" => vec![0.into(), 0.into(), 20.into(), 20.into()],
+        "Contents" => Object::string_literal("NOTE-VALUE-MARK"),
+    });
+    let link = doc.add_object(dictionary! {
+        "Type" => "Annot",
+        "Subtype" => "Link",
+        "Rect" => vec![20.into(), 20.into(), 120.into(), 40.into()],
+        "A" => dictionary! {
+            "S" => "URI",
+            "URI" => Object::string_literal("https://example.invalid/LINK-ADDRESS-MARK"),
+        },
+    });
+    let page = doc.add_object(page_object(
+        pages_id,
+        Some(Object::Reference(resources)),
+        Object::Reference(content),
+        Some(vec![Object::Reference(note), Object::Reference(link)]),
+    ));
+    doc.objects.insert(
+        pages_id,
+        dictionary! {
+            "Type" => "Pages",
+            "Kids" => vec![Object::Reference(page)],
+            "Count" => 1,
+        }
+        .into(),
+    );
+    let field = doc.add_object(dictionary! {
+        "FT" => "Tx",
+        "T" => Object::string_literal("FORM-NAME-MARK"),
+        "V" => Object::string_literal("FORM-VALUE-MARK"),
+    });
+    let acroform = doc.add_object(dictionary! {
+        "Fields" => vec![Object::Reference(field)],
+    });
+    let mut metadata = compressed_stream(
+        b"<?xpacket begin=''?><x:xmpmeta>METADATA-STREAM-MARK</x:xmpmeta>",
+    );
+    metadata.dict.set("Type", "Metadata");
+    metadata.dict.set("Subtype", "XML");
+    let metadata = doc.add_object(metadata);
+    let embedded = doc.add_object(compressed_stream(b"FILE-CONTENT-MARK"));
+    let filespec = doc.add_object(dictionary! {
+        "Type" => "Filespec",
+        "F" => Object::string_literal("FILE-NAME-MARK"),
+        "UF" => Object::string_literal("FILE-NAME-MARK"),
+        "EF" => dictionary! { "F" => embedded },
+    });
+    let names = doc.add_object(dictionary! {
+        "EmbeddedFiles" => dictionary! {
+            "Names" => vec![
+                Object::string_literal("FILE-NAME-MARK"),
+                Object::Reference(filespec),
+            ],
+        },
+    });
+    let catalog = doc.add_object(dictionary! {
+        "Type" => "Catalog",
+        "Pages" => pages_id,
+        "AcroForm" => acroform,
+        "Metadata" => metadata,
+        "Names" => names,
+    });
+    doc.trailer.set("Root", catalog);
+    let mut le = vec![0xff, 0xfe];
+    for unit in "UTF16LE-MARK".encode_utf16() {
+        le.extend_from_slice(&unit.to_le_bytes());
+    }
+    let info = doc.add_object(dictionary! {
+        "Title" => Object::string_literal("TITLE-MARK"),
+        "Author" => Object::string_literal("AUTHOR-MARK"),
+        "Subject" => Object::String(le, lopdf::StringFormat::Hexadecimal),
+    });
+    doc.trailer.set("Info", info);
+    let source = save(&mut doc);
+
+    let has = |marker: &str, label: &str| {
+        let found = places(&source, marker);
+        assert!(found.contains(&label), "{marker}: {label} missing from {found:?}");
+    };
+    has("NOTE-VALUE-MARK", "string");
+    has("FORM-VALUE-MARK", "string");
+    has("FORM-NAME-MARK", "string");
+    has("LINK-ADDRESS-MARK", "string");
+    has("TITLE-MARK", "string");
+    has("AUTHOR-MARK", "string");
+    has("UTF16LE-MARK", "utf-16");
+    has("FILE-NAME-MARK", "string");
+    has("FILE-CONTENT-MARK", "stream-decoded");
+    has("METADATA-STREAM-MARK", "metadata-stream");
+    has("FONTCODE", "font-code");
+}
+
+#[test]
+fn break_helper_reads_object_stream_members() {
+    let fixture = common::pdf_clean_fixtures_more::build_object_stream_fixture();
+    assert!(fixture.source.windows(7).any(|w| w == b"/ObjStm"));
+    for marker in ["REMOVED-OBJSTREAM-TEXT", "OBJSTM-GHOST-MARK", "OBJSTM-INFO-MARK"] {
+        let found = places(&fixture.source, marker);
+        assert!(!found.is_empty(), "{marker} missing from object-stream source");
+    }
+}
+
 fn page_fixture(kept_page: impl FnOnce(&mut Document, &mut lopdf::Dictionary), removed_marker: &str) -> Vec<u8> {
     let mut doc = Document::with_version("1.7");
     let pages_id = doc.new_object_id();

@@ -361,6 +361,13 @@ impl<'a> Lexer<'a> {
     }
 }
 
+fn walk_all_tokens(bytes: &[u8], marker: &Marker, found: &mut Vec<&'static str>) {
+    let mut lexer = Lexer::new(bytes);
+    while let Some(tok) = lexer.value() {
+        walk_token(&tok, marker, found);
+    }
+}
+
 fn walk_token(tok: &Tok, marker: &Marker, found: &mut Vec<&'static str>) {
     match tok {
         Tok::Str { bytes, escaped } => {
@@ -822,6 +829,15 @@ fn walk_object(
                 if is_tounicode {
                     check_blob(marker, &decoded, "font-cmap", found);
                 }
+                let is_objstm = stream
+                    .dict
+                    .get(b"Type")
+                    .ok()
+                    .and_then(|v| v.as_name().ok())
+                    .is_some_and(|name| name == b"ObjStm");
+                if is_objstm {
+                    walk_all_tokens(&decoded, marker, found);
+                }
                 if kind != "image-stream" {
                     content_streams.push(decoded.clone());
                 }
@@ -959,42 +975,50 @@ fn inherited_resources(doc: &Document, page_id: ObjectId) -> Option<Dictionary> 
     None
 }
 
-fn collect_decoders(doc: &Document, marker: &Marker, found: &mut Vec<&'static str>) -> Vec<FontDecoder> {
+fn collect_decoders(
+    doc: &Document,
+    marker: &Marker,
+    extra_fonts: &[Dictionary],
+    found: &mut Vec<&'static str>,
+) -> Vec<FontDecoder> {
     let mut decoders = Vec::new();
-    for object in doc.objects.values() {
-        if let Object::Dictionary(dict) = object {
-            let subtype = dict
-                .get(b"Subtype")
-                .ok()
-                .and_then(|value| value.as_name().ok());
-            if subtype.is_some_and(|name| {
-                matches!(
-                    name,
-                    b"Type0"
-                        | b"Type1"
-                        | b"TrueType"
-                        | b"Type3"
-                        | b"MMType1"
-                        | b"CIDFontType0"
-                        | b"CIDFontType2"
-                )
-            }) {
-                let decoder = font_decoder(doc, dict);
-                if !decoder.map.is_empty() {
-                    // Decode every ToUnicode target too, including mappings that
-                    // are not used by any visible text run.
-                    for text in decoder.map.values() {
-                        if marker.plain(text.as_bytes()) || marker.utf16(text.as_bytes()) {
-                            add(found, "font-cmap-target");
-                        }
+    let mut add_font = |dict: &Dictionary| {
+        let subtype = dict
+            .get(b"Subtype")
+            .ok()
+            .and_then(|value| value.as_name().ok());
+        if subtype.is_some_and(|name| {
+            matches!(
+                name,
+                b"Type0"
+                    | b"Type1"
+                    | b"TrueType"
+                    | b"Type3"
+                    | b"MMType1"
+                    | b"CIDFontType0"
+                    | b"CIDFontType2"
+            )
+        }) {
+            let decoder = font_decoder(doc, dict);
+            if !decoder.map.is_empty() {
+                // Decode every ToUnicode target too, including mappings that
+                // are not used by any visible text run.
+                for text in decoder.map.values() {
+                    if marker.plain(text.as_bytes()) || marker.utf16(text.as_bytes()) {
+                        add(found, "font-cmap-target");
                     }
-                    decoders.push(decoder);
                 }
+                decoders.push(decoder);
             }
         }
+    };
+    for object in doc.objects.values() {
+        if let Object::Dictionary(dict) = object {
+            add_font(dict);
+        }
     }
-    if let Ok(catalog) = doc.catalog() {
-        let _ = catalog;
+    for dict in extra_fonts {
+        add_font(dict);
     }
     decoders
 }
@@ -1061,8 +1085,8 @@ pub fn places_many(pdf_bytes: &[u8], markers: &[&str]) -> Vec<Vec<&'static str>>
                 &mut fonts,
             );
             content_streams_by_marker[index] = content_streams;
-            decoders_by_marker[index] = collect_decoders(&doc, marker, &mut found[index]);
-            let _ = fonts;
+            decoders_by_marker[index] =
+                collect_decoders(&doc, marker, &fonts, &mut found[index]);
         }
         for (index, marker) in built.iter().enumerate() {
             for stream in &content_streams_by_marker[index] {
