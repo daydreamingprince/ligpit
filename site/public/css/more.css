@@ -202,3 +202,26 @@ code{font:500 .92em var(--font-mono)}
  .sheet dl div{grid-template-columns:minmax(0,1fr);gap:2px}
  .closed .label{font-size:13px;padding-left:6px}
 }
+
+/* ---- the currency the paper does not say ---- */
+/* the choice lies where the note was, so the card keeps its height and the room holds still */
+.cur-box{display:grid;margin-top:var(--space-3)}
+.cur-box>*{grid-area:1/1}
+.curs{display:flex;gap:4px;align-self:start}
+.curs[hidden]{display:none}
+.curs:not([hidden])+.cur-note{visibility:hidden}
+.curs button{flex:1;min-width:0;min-height:36px;border-radius:var(--radius-md);background:var(--color-kraft);color:var(--color-kraft-ink);font:600 var(--text-sm) var(--font-mono)}
+.curs button[aria-pressed="true"]{background:var(--color-ink);color:var(--color-window)}
+.cur-note{min-height:44px;font-size:var(--text-sm);color:var(--color-ink-secondary)}
+.check-say button.cur-ask:disabled{opacity:1}
+@media (pointer:coarse){.curs button{min-height:44px}}
+
+/* ---- QR codes ---- */
+.codes .wrap{display:flex;flex-wrap:wrap;align-items:center;justify-content:center;gap:var(--space-6)}
+.codes-say{max-width:30rem}
+.kinds{list-style:none;display:flex;flex-wrap:wrap;gap:6px;margin-top:var(--space-4)}
+.kinds li{padding:3px 9px;border:1px solid var(--color-hairline);border-radius:var(--radius-md);font:500 var(--text-sm) var(--font-mono)}
+.kinds li.on{background:var(--color-ink);border-color:var(--color-ink);color:var(--color-window)}
+.code-shot{width:min(100%,15rem);margin:0;padding:14px 14px 12px;background:var(--color-sheet);color:var(--color-sheet-ink);box-shadow:var(--shadow-low);text-align:center;font-size:var(--text-sm)}
+.code-pic{display:block;width:100%;height:auto;margin-bottom:8px}
+html:is(.film,.still) .code-shot{display:none}

@@ -29,6 +29,8 @@ function failureWords(why: Failure, version: string, windows: boolean): { title:
       return { title: 'Ligpit couldn’t save the update', line: 'Check its folder and try again.', act: 'Try again' };
     case 'installFailed':
       return { title: 'Ligpit couldn’t install the update', line: 'Ligpit is still working with your papers.', act: 'Try again' };
+    case 'unfinished':
+      return { title: 'The update didn’t finish', line: 'Ligpit is still working with your papers.', act: 'Try again' };
     case 'openFailed':
       return { title: 'Ligpit was updated, but couldn’t open itself again', line: 'Close Ligpit and open it again.' };
     case 'noUpdate':
@@ -62,7 +64,8 @@ function spoken(phase: UpdatePhase, windows: boolean): string {
     case 'failed': {
       if (phase.aside) return phase.why === 'openFailed' ? '' : 'Update put aside.';
       const words = failureWords(phase.why, phase.version, windows);
-      if (phase.why === 'openFailed') return `${words.title}. ${words.line}`;
+      // An installer that stopped half way may have changed files, so no promise there.
+      if (phase.why === 'openFailed' || phase.why === 'unfinished') return `${words.title}. ${words.line}`;
       return `${words.title}. ${words.line} Nothing on your computer has changed.`;
     }
   }
@@ -227,7 +230,7 @@ export function UpdateSlip({ source, onSeeNews, soundOn = () => false, windows =
                 <h2>{failed.title}</h2>
                 <p>
                   {failed.line}
-                  {phase.why === 'openFailed' ? '' : ' Nothing on your computer has changed.'}
+                  {phase.why === 'openFailed' || phase.why === 'unfinished' ? '' : ' Nothing on your computer has changed.'}
                 </p>
               </div>
               <div className="upd-acts">

@@ -465,8 +465,79 @@ fn saved_text_reading_current(vault: &Path, sha256: &str) -> Option<Reading> {
     Some(reading)
 }
 
+/// Waiting jobs in two first-in-first-out lines. Normal readings always run
+/// before old code checks, and adding a job never walks either line.
+#[derive(Default)]
+struct JobLine {
+    current: VecDeque<Job>,
+    current_paths: HashSet<PathBuf>,
+    old_checks: VecDeque<Job>,
+}
+
+impl JobLine {
+    fn new() -> Self {
+        Self::default()
+    }
+
+    fn is_empty(&self) -> bool {
+        self.current.is_empty() && self.old_checks.is_empty()
+    }
+
+    fn only_old_work_left(&self) -> bool {
+        self.current.is_empty()
+    }
+
+    fn push(&mut self, job: Job) {
+        if job.keep_state {
+            self.old_checks.push_back(job);
+        } else {
+            self.current_paths.insert(job.path.clone());
+            self.current.push_back(job);
+        }
+    }
+
+    fn pop_front(&mut self) -> Option<Job> {
+        if let Some(job) = self.current.pop_front() {
+            self.current_paths.remove(&job.path);
+            return Some(job);
+        }
+        self.old_checks.pop_front()
+    }
+
+    fn has_current(&self, path: &Path) -> bool {
+        self.current_paths.contains(path)
+    }
+
+    fn remove_path(&mut self, path: &Path) {
+        let before = self.current.len();
+        self.current.retain(|job| job.path != path);
+        if self.current.len() != before {
+            self.current_paths.remove(path);
+        }
+        self.old_checks.retain(|job| job.path != path);
+    }
+
+    fn remove_old_check(&mut self, path: &Path) -> bool {
+        let before = self.old_checks.len();
+        self.old_checks.retain(|job| job.path != path);
+        self.old_checks.len() != before
+    }
+
+    fn clear(&mut self) {
+        self.current.clear();
+        self.current_paths.clear();
+        self.old_checks.clear();
+    }
+
+    #[cfg(debug_assertions)]
+    fn remove_current(&mut self) -> Vec<PathBuf> {
+        self.current_paths.clear();
+        self.current.drain(..).map(|job| job.path).collect()
+    }
+}
+
 struct State {
-    queue: VecDeque<Job>,
+    queue: JobLine,
     cancelled: bool,
     active: usize,
     active_paths: HashSet<PathBuf>,
@@ -484,12 +555,14 @@ struct State {
     recheck_after: HashSet<PathBuf>,
     /// True while the background scanner is looking through saved readings.
     unmarked_scan_active: bool,
+    #[cfg(debug_assertions)]
+    workers_held: bool,
 }
 
 impl State {
     fn new() -> Self {
         Self {
-            queue: VecDeque::new(),
+            queue: JobLine::new(),
             cancelled: false,
             active: 0,
             active_paths: HashSet::new(),
@@ -506,6 +579,8 @@ impl State {
             rerun_after: HashSet::new(),
             recheck_after: HashSet::new(),
             unmarked_scan_active: false,
+            #[cfg(debug_assertions)]
+            workers_held: false,
         }
     }
 
@@ -515,7 +590,6 @@ impl State {
         let known = &self.known;
         self.order.retain(|path| known.contains_key(path));
         self.completed = 0;
-        self.scheduled_paths.clear();
     }
 }
 
@@ -690,7 +764,12 @@ fn schedule_jobs(inner: &Inner, jobs: Vec<Job>) {
         if state.cancelled {
             return;
         }
-        if state.active == 0 && state.queue.is_empty() && jobs.iter().any(|job| !job.keep_state) {
+        let only_old_work_left = state.queue.only_old_work_left()
+            && !state
+                .known
+                .values()
+                .any(|entry| matches!(entry.state, OcrFileState::Queued | OcrFileState::Running));
+        if only_old_work_left && jobs.iter().any(|job| !job.keep_state) {
             state.start_new_batch();
         }
         let mut added_paths = Vec::new();
@@ -699,14 +778,14 @@ fn schedule_jobs(inner: &Inner, jobs: Vec<Job>) {
             if !state.scheduled_paths.insert(job.path.clone()) {
                 if was_cancelled && state.active_paths.contains(&job.path) {
                     state.rerun_after.insert(job.path.clone());
-                } else if !state.queue.iter().any(|queued| queued.path == job.path) {
-                    // Scheduled but no longer waiting in line: a worker holds it.
+                } else if state.active_paths.contains(&job.path) {
+                    // Scheduled and no longer waiting in line: a worker holds it.
                     state.recheck_after.insert(job.path.clone());
                 }
                 continue;
             }
             if job.keep_state {
-                state.queue.push_back(job);
+                state.queue.push(job);
                 continue;
             }
             if !state.known.contains_key(&job.path) {
@@ -740,7 +819,7 @@ fn schedule_jobs(inner: &Inner, jobs: Vec<Job>) {
                 );
             }
             added_paths.push(job.path.clone());
-            state.queue.push_back(job);
+            state.queue.push(job);
         }
         let mut events = Vec::new();
         if let Some(first) = added_paths.first() {
@@ -881,6 +960,24 @@ fn fit_reading_for_save(
     saved
 }
 
+/// True when saving this reading only notes that it was checked: no code was
+/// found and nothing that was saved before changes.
+fn only_adds_check_mark(
+    old: Option<&metadata::OcrRecordFull>,
+    new: &metadata::OcrRecord,
+    rotation: Option<i32>,
+    check: &CodeCheckOutcome,
+) -> bool {
+    let no_code = matches!(check, CodeCheckOutcome::Checked(codes) if codes.is_empty());
+    no_code
+        && old.is_some_and(|(old, old_rotation, _)| {
+            *old_rotation == rotation
+                && old.text == new.text
+                && old.state == new.state
+                && old.engine == new.engine
+        })
+}
+
 fn finish_reading(
     inner: &Inner,
     job: &Job,
@@ -983,22 +1080,30 @@ fn finish_reading(
         );
         return true;
     }
-    let old_reading = metadata::read_ocr_record(&inner.vault, sha256)
+    let old_saved = metadata::read_ocr_record_full(&inner.vault, sha256)
         .ok()
         .flatten();
-    let old_time = old_reading
+    let old_time = old_saved
         .as_ref()
-        .filter(|old| old.text == reading.text && old.state == reading.state_name)
+        .filter(|(old, _, _)| old.text == reading.text && old.state == reading.state_name)
         .and_then(|_| std::fs::metadata(metadata::ocr_path(&inner.vault, sha256)).ok())
         .and_then(|meta| meta.modified().ok());
-    let write_result = metadata::write_ocr_record_checked_with_qr(
+    let record = metadata::OcrRecord {
+        engine: reading.engine.clone(),
+        state: reading.state_name.to_string(),
+        text: reading.text.clone(),
+    };
+    let save = if job.keep_state
+        && only_adds_check_mark(old_saved.as_ref(), &record, reading.rotation, &check)
+    {
+        metadata::write_ocr_record_check_mark
+    } else {
+        metadata::write_ocr_record_checked_with_qr
+    };
+    let write_result = save(
         &inner.vault,
         sha256,
-        &metadata::OcrRecord {
-            engine: reading.engine.clone(),
-            state: reading.state_name.to_string(),
-            text: reading.text.clone(),
-        },
+        &record,
         reading.rotation,
         code_check,
         has_code,
@@ -1081,7 +1186,9 @@ fn finish_reading(
     };
     {
         let mut state = lock_state(inner);
-        state.force_paths.remove(&job.path);
+        if !job.keep_state || reading.fresh {
+            state.force_paths.remove(&job.path);
+        }
     }
     if job.keep_state {
         return false;
@@ -1724,9 +1831,18 @@ fn process_job(inner: &Inner, job: &Job, observed_hash: &Mutex<Option<String>>) 
         return false;
     }
 
+    #[cfg(debug_assertions)]
+    testing::wait_before_force_read(&job.path);
     let force = {
-        let state = lock_state(inner);
-        state.force_paths.contains(&job.path)
+        let mut state = lock_state(inner);
+        let force = state.force_paths.contains(&job.path);
+        if force {
+            // This reading will use fresh words, so it answers any Read again
+            // request made before this check. A request made after the check
+            // still leaves its rerun behind.
+            state.rerun_after.remove(&job.path);
+        }
+        force
     };
     let candidate_outcome = if force {
         take_candidate_ready(inner, &sha256);
@@ -1756,7 +1872,7 @@ fn process_job(inner: &Inner, job: &Job, observed_hash: &Mutex<Option<String>>) 
         Err(error)
     } else if let Some(cached) = cached {
         code_check = if metadata::code_check_is_current(cached.code_check) {
-            CodeCheckOutcome::Checked(Vec::new())
+            CodeCheckOutcome::NotChecked
         } else {
             check_codes_in_bytes(&bytes, rotation)
         };
@@ -1890,11 +2006,12 @@ fn retry_waiting_after_wake(inner: &Arc<Inner>) {
                 entry.state = OcrFileState::Queued;
                 entry.detail = None;
             }
-            state.queue.push_back(Job {
+            let job = Job {
                 path: path.clone(),
                 rel_path,
                 keep_state: false,
-            });
+            };
+            state.queue.push(job);
             requeued.push(path);
         }
     }
@@ -2252,6 +2369,14 @@ fn worker_loop(inner: Arc<Inner>) {
                 if state.cancelled {
                     return;
                 }
+                #[cfg(debug_assertions)]
+                if state.workers_held {
+                    state = match inner.changed.wait(state) {
+                        Ok(guard) => guard,
+                        Err(poisoned) => poisoned.into_inner(),
+                    };
+                    continue;
+                }
                 if let Some(job) = state.queue.pop_front() {
                     state.active += 1;
                     state.active_paths.insert(job.path.clone());
@@ -2295,6 +2420,11 @@ fn worker_loop(inner: Arc<Inner>) {
                 && !state.cancelled
                 && !state.cancelled_paths.contains(&job.path);
             if rerun && state.scheduled_paths.insert(job.path.clone()) {
+                // A Read again request made while this job ran owns the next reading,
+                // even if finishing this job cleared the flag.
+                if asked {
+                    state.force_paths.insert(job.path.clone());
+                }
                 if let Some(entry) = state.known.get_mut(&job.path) {
                     let old_state = entry.state;
                     entry.state = OcrFileState::Queued;
@@ -2314,11 +2444,12 @@ fn worker_loop(inner: Arc<Inner>) {
                         },
                     );
                 }
-                state.queue.push_back(Job {
+                let again = Job {
                     path: job.path.clone(),
                     rel_path: job.rel_path.clone(),
-                    keep_state: job.keep_state,
-                });
+                    keep_state: job.keep_state && !asked,
+                };
+                state.queue.push(again);
             }
             drop(state);
         }
@@ -2436,7 +2567,7 @@ impl OcrQueue {
             state.force_paths.remove(&resolved);
             state.rerun_after.remove(&resolved);
             state.recheck_after.remove(&resolved);
-            state.queue.retain(|job| job.path != resolved);
+            state.queue.remove_path(&resolved);
             if !state.active_paths.contains(&resolved) {
                 state.scheduled_paths.remove(&resolved);
             }
@@ -2705,11 +2836,16 @@ impl OcrQueue {
             return;
         }
         state.force_paths.insert(resolved.clone());
+        // A paper still in line for its old code check is read now instead.
+        if state.queue.remove_old_check(&resolved) {
+            state.scheduled_paths.remove(&resolved);
+        }
         if state.scheduled_paths.contains(&resolved) {
-            if state
-                .known
-                .get(&resolved)
-                .is_some_and(|entry| entry.state == OcrFileState::Running)
+            if state.active_paths.contains(&resolved)
+                || state
+                    .known
+                    .get(&resolved)
+                    .is_some_and(|entry| entry.state == OcrFileState::Running)
             {
                 state.rerun_after.insert(resolved);
             }
@@ -2750,6 +2886,24 @@ impl OcrQueue {
             self.inner.vault.join(path)
         };
         lock_state(&self.inner).scheduled_paths.contains(&resolved)
+    }
+
+    /// True when this path has a full reading queued or running now, not only
+    /// its background old-code check.
+    pub(crate) fn is_reading_for(&self, path: &Path) -> bool {
+        let resolved = if path.is_absolute() {
+            path.to_path_buf()
+        } else {
+            self.inner.vault.join(path)
+        };
+        let state = lock_state(&self.inner);
+        if !state.scheduled_paths.contains(&resolved) {
+            return false;
+        }
+        state.queue.has_current(&resolved)
+            || state.known.get(&resolved).is_some_and(|entry| {
+                matches!(entry.state, OcrFileState::Queued | OcrFileState::Running)
+            })
     }
 
     /// Returns a snapshot of per-file and overall progress.
@@ -2940,7 +3094,7 @@ impl Drop for OcrQueue {
 
 #[cfg(debug_assertions)]
 pub mod testing {
-    use super::{lock_state, OcrQueue};
+    use super::{fallback_rel_path, lock_state, relative_path, schedule_jobs, Job, OcrQueue};
     use std::collections::HashSet;
     use std::path::{Path, PathBuf};
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -3003,6 +3157,52 @@ pub mod testing {
     /// Number of hash serialization locks (bounded stripes, not one per file).
     pub fn sha_lock_count(queue: &OcrQueue) -> usize {
         lock_state(&queue.inner).sha_stripes.len()
+    }
+
+    /// Test hook: keeps workers from taking jobs, so a test can measure or
+    /// inspect a waiting line without files being read.
+    pub fn hold_workers(queue: &OcrQueue, hold: bool) {
+        {
+            let mut state = lock_state(&queue.inner);
+            state.workers_held = hold;
+        }
+        if !hold {
+            queue.inner.changed.notify_all();
+        }
+    }
+
+    /// Test hook: puts old code checks in line without making files or
+    /// running the background scanner.
+    pub fn enqueue_old_checks(queue: &OcrQueue, paths: Vec<PathBuf>) {
+        let jobs = paths
+            .into_iter()
+            .map(|path| {
+                let resolved = if path.is_absolute() {
+                    path
+                } else {
+                    queue.inner.vault.join(path)
+                };
+                let rel_path = relative_path(&queue.inner.vault, &resolved)
+                    .unwrap_or_else(|| fallback_rel_path(&resolved));
+                Job {
+                    path: resolved,
+                    rel_path,
+                    keep_state: true,
+                }
+            })
+            .collect();
+        schedule_jobs(&queue.inner, jobs);
+    }
+
+    /// Test hook: drops waiting readings while keeping old code checks in line.
+    pub fn clear_waiting_reads(queue: &OcrQueue) {
+        let mut state = lock_state(&queue.inner);
+        for path in state.queue.remove_current() {
+            state.scheduled_paths.remove(&path);
+        }
+        state.known.clear();
+        state.order.clear();
+        state.completed = 0;
     }
 
     fn unmarked_scan_gate() -> &'static (Mutex<bool>, std::sync::Condvar) {
@@ -3084,6 +3284,31 @@ pub mod testing {
     }
 
     static UNMARKED_MARK_PAUSE: Mutex<Option<(Arc<MarkPause>, String)>> = Mutex::new(None);
+
+    static FORCE_READ_PAUSE: Mutex<Option<(Arc<MarkPause>, PathBuf)>> = Mutex::new(None);
+
+    /// Test hook: pauses a reading after it became active and before it reads
+    /// whether Read again asked for fresh words.
+    pub fn pause_before_force_read(path: &Path) -> Arc<MarkPause> {
+        let pause = Arc::new(MarkPause::new());
+        *FORCE_READ_PAUSE.lock().unwrap_or_else(|p| p.into_inner()) =
+            Some((Arc::clone(&pause), path.to_path_buf()));
+        pause
+    }
+
+    pub(crate) fn wait_before_force_read(path: &Path) {
+        let pause = {
+            let mut slot = FORCE_READ_PAUSE.lock().unwrap_or_else(|p| p.into_inner());
+            if slot.as_ref().is_some_and(|(_, wanted)| wanted == path) {
+                slot.take().map(|(pause, _)| pause)
+            } else {
+                None
+            }
+        };
+        if let Some(pause) = pause {
+            pause.enter();
+        }
+    }
 
     /// Test hook: pauses the background code-check scan after reading one OCR
     /// header and before it takes that record's changed time and size.
@@ -3263,5 +3488,39 @@ mod qr_mark_thread_tests {
         assert_eq!(shown.contains_sign_in_code, None);
         drop(guard);
         crate::qr::clear_sign_in_pending(&vault, &sha);
+    }
+}
+
+#[cfg(test)]
+mod check_mark_tests {
+    use super::*;
+
+    fn record(text: &str) -> metadata::OcrRecord {
+        metadata::OcrRecord {
+            engine: Some("mock".to_string()),
+            state: "done".to_string(),
+            text: text.to_string(),
+        }
+    }
+
+    #[test]
+    fn only_an_unchanged_reading_with_no_code_is_a_check_mark() {
+        let old = (record("Invented line"), Some(90), None);
+        let none = CodeCheckOutcome::Checked(Vec::new());
+        let new = record("Invented line");
+        assert!(only_adds_check_mark(Some(&old), &new, Some(90), &none));
+        assert!(!only_adds_check_mark(None, &new, Some(90), &none));
+        assert!(!only_adds_check_mark(
+            Some(&old),
+            &record("Invented"),
+            Some(90),
+            &none
+        ));
+        assert!(!only_adds_check_mark(Some(&old), &new, None, &none));
+        let unsure = CodeCheckOutcome::CouldNotCheck {
+            codes: Vec::new(),
+            seen: true,
+        };
+        assert!(!only_adds_check_mark(Some(&old), &new, Some(90), &unsure));
     }
 }

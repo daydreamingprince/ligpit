@@ -6,8 +6,8 @@ const read = (...versions: string[]) => parseChangelog(`# Samples\n\n${versions.
 
 export const threeVersions = () =>
   read(
-    version('0.3.0', '2027-04-18', '### Added\n\n- Sample: a seventh drawer for **letters**.\n- Sample: filed papers can be renamed from the large preview.\n\n### Fixed\n\n- Sample: dates written as `03/04/27` are marked for checking.\n\n### Known problems\n\n- Sample: very wide scans can look small in the pile.\n\n### For developers\n\n- Sample: see [the notes](https://example.com/notes) for details.'),
-    version('0.2.0', '2027-02-02', 'Sample: this version was about amounts.\n\n### Added\n\n- Sample: amounts on receipts.\n\n### Known problems\n\n- Sample: two currencies on one paper need checking by hand.'),
+    version('9.3.0', '2027-04-18', '### Added\n\n- Sample: a seventh drawer for **letters**.\n- Sample: filed papers can be renamed from the large preview.\n\n### Fixed\n\n- Sample: dates written as `03/04/27` are marked for checking.\n\n### Known problems\n\n- Sample: very wide scans can look small in the pile.\n\n### For developers\n\n- Sample: see [the notes](https://example.com/notes) for details.'),
+    version('9.2.0', '2027-02-02', 'Sample: this version was about amounts.\n\n### Added\n\n- Sample: amounts on receipts.\n\n### Known problems\n\n- Sample: two currencies on one paper need checking by hand.'),
     version('0.1.0', '2027-01-09', '### Added\n\n- Sample: the first version.'),
   );
 

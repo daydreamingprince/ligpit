@@ -639,18 +639,26 @@ impl VaultSession {
         });
     }
 
-    pub(crate) fn stop_scan_retry(&self) {
+    /// Stops the second tries and says what they were still waiting for.
+    pub(crate) fn stop_scan_retry(&self) -> Vec<vault_mod::RetryTarget> {
         let handle = self
             .scan_retry
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .take();
-        if let Some(mut handle) = handle {
-            handle.shared.cancel(&handle.cancel);
-            if let Some(thread) = handle.thread.take() {
-                let _ = thread.join();
-            }
+        let Some(mut handle) = handle else {
+            return Vec::new();
+        };
+        handle.shared.cancel(&handle.cancel);
+        if let Some(thread) = handle.thread.take() {
+            let _ = thread.join();
         }
+        let state = handle
+            .shared
+            .state
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        state.targets.clone()
     }
 
     /// Stops the reading queue and progress thread without waiting for a long
