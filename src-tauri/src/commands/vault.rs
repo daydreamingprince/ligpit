@@ -406,6 +406,7 @@ impl AppState {
                 }
             }
         }
+        self.discard_pending_pdf_saves();
         let previous_session = {
             let inner = self
                 .inner

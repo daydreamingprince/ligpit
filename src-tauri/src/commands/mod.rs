@@ -1378,6 +1378,7 @@ impl AppState {
     }
 
     fn set_status_no_session(&self, status: VaultStatus) {
+        self.discard_pending_pdf_saves();
         let mut inner = self
             .inner
             .lock()
@@ -1480,6 +1481,7 @@ impl AppState {
         recovery: Vec<VaultIssue>,
         retry_targets: Vec<vault_mod::RetryTarget>,
     ) -> Result<(VaultSession, VaultStatus), CommandError> {
+        self.discard_pending_pdf_saves();
         self.stop_away_timer();
         {
             let mut inner = self
@@ -1816,7 +1818,8 @@ impl AppState {
         reading || importing || storage || self.gates.is_busy()
     }
 
-    pub(crate) fn close_for_exit(&self) {
+    pub fn close_for_exit(&self) {
+        self.discard_pending_pdf_saves();
         self.stop_away_timer();
         if let Some(session) = self.session_opt() {
             session.close();
@@ -1826,6 +1829,7 @@ impl AppState {
     /// Opens the same Vault again after an install failed before the app
     /// could be replaced or closed, so the desk keeps working.
     pub(crate) fn reopen_after_failed_install(&self, root: &Path) -> bool {
+        self.discard_pending_pdf_saves();
         let _maintenance = self.lock_lifecycle();
         let old = {
             let mut inner = self

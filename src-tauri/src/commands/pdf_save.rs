@@ -74,6 +74,7 @@ pub(crate) struct PdfSaveJobs {
 struct PdfSaveJobsState {
     active: HashMap<String, Arc<AtomicBool>>,
     pending_cancelled: Vec<String>,
+    pending: HashMap<String, PreparedPdfSave>,
 }
 
 pub(crate) struct PdfSaveJobGuard<'a> {
@@ -92,8 +93,33 @@ impl Drop for PdfSaveJobGuard<'_> {
     }
 }
 
+struct PreparedPdfSave {
+    vault_root: PathBuf,
+    prepared: Vec<PreparedFile>,
+    temps: Vec<TempOutput>,
+    temp_rels: Vec<String>,
+    journal: SaveJournal,
+    sources: Vec<LoadedSource>,
+}
+
+impl Drop for PreparedPdfSave {
+    fn drop(&mut self) {
+        let _ = self.journal.remove();
+    }
+}
+
 impl PdfSaveJobs {
-    fn begin(&self, job_id: &str) -> Result<(Arc<AtomicBool>, PdfSaveJobGuard<'_>), CommandError> {
+    fn begin(
+        &self,
+        job_id: &str,
+    ) -> Result<
+        (
+            Arc<AtomicBool>,
+            PdfSaveJobGuard<'_>,
+            Option<PreparedPdfSave>,
+        ),
+        CommandError,
+    > {
         if job_id.is_empty() {
             return Err(save_failed());
         }
@@ -104,6 +130,7 @@ impl PdfSaveJobs {
         if state.active.contains_key(job_id) {
             return Err(save_failed());
         }
+        let old_pending = state.pending.remove(job_id);
         let cancelled = match state
             .pending_cancelled
             .iter()
@@ -124,12 +151,90 @@ impl PdfSaveJobs {
                 jobs: self,
                 job_id: job_id.to_string(),
             },
+            old_pending,
         ))
     }
 
-    fn cancel(&self, job_id: &str) {
+    fn begin_place(
+        &self,
+        job_id: &str,
+    ) -> Result<(PreparedPdfSave, Arc<AtomicBool>, PdfSaveJobGuard<'_>), CommandError> {
         if job_id.is_empty() {
-            return;
+            return Err(save_failed());
+        }
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if state.active.contains_key(job_id) {
+            return Err(save_failed());
+        }
+        let Some(pending) = state.pending.remove(job_id) else {
+            let was_cancelled = match state
+                .pending_cancelled
+                .iter()
+                .position(|pending| pending == job_id)
+            {
+                Some(index) => {
+                    state.pending_cancelled.remove(index);
+                    true
+                }
+                None => false,
+            };
+            return Err(if was_cancelled {
+                cancelled()
+            } else {
+                save_failed()
+            });
+        };
+        if let Some(index) = state
+            .pending_cancelled
+            .iter()
+            .position(|candidate| candidate == job_id)
+        {
+            state.pending_cancelled.remove(index);
+            return Err(cancelled());
+        }
+        let flag = Arc::new(AtomicBool::new(false));
+        state.active.insert(job_id.to_string(), Arc::clone(&flag));
+        drop(state);
+        Ok((
+            pending,
+            flag,
+            PdfSaveJobGuard {
+                jobs: self,
+                job_id: job_id.to_string(),
+            },
+        ))
+    }
+
+    fn stash(&self, job_id: &str, pending: PreparedPdfSave) -> Option<PreparedPdfSave> {
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        state.pending.insert(job_id.to_string(), pending)
+    }
+
+    fn take_pending(&self, job_id: &str) -> Option<PreparedPdfSave> {
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        state.pending.remove(job_id)
+    }
+
+    fn take_all_pending(&self) -> Vec<PreparedPdfSave> {
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        state.pending.drain().map(|(_, pending)| pending).collect()
+    }
+
+    fn cancel(&self, job_id: &str) -> Option<PreparedPdfSave> {
+        if job_id.is_empty() {
+            return None;
         }
         let mut state = self
             .state
@@ -137,19 +242,21 @@ impl PdfSaveJobs {
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         if let Some(flag) = state.active.get(job_id) {
             flag.store(true, Ordering::SeqCst);
-            return;
+            return None;
         }
+        let pending = state.pending.remove(job_id);
         if state
             .pending_cancelled
             .iter()
             .any(|pending| pending == job_id)
         {
-            return;
+            return pending;
         }
         if state.pending_cancelled.len() >= MAX_PENDING_PDF_SAVE_CANCELS {
             state.pending_cancelled.remove(0);
         }
         state.pending_cancelled.push(job_id.to_string());
+        pending
     }
 }
 
@@ -177,6 +284,10 @@ fn page_out_of_range() -> CommandError {
 
 fn cancelled() -> CommandError {
     CommandError::new("cancelled", "Cancelled. No new file was saved.")
+}
+
+fn needs_font_warning() -> CommandError {
+    CommandError::new("needsFontWarning", "Some letter shapes stay in the file.")
 }
 
 fn map_clean_refusal(error: CleanRefusal) -> CommandError {
@@ -780,7 +891,116 @@ impl AppState {
 
     /// Asks a running save to stop after its current step.
     pub fn cancel_pdf_job(&self, job_id: &str) {
-        self.pdf_save_jobs.cancel(job_id);
+        let pending = self.pdf_save_jobs.cancel(job_id);
+        drop(pending);
+    }
+
+    /// Removes every checked file kept aside for a font warning.
+    pub(crate) fn discard_pending_pdf_saves(&self) {
+        let pending = self.pdf_save_jobs.take_all_pending();
+        drop(pending);
+    }
+
+    fn discard_pending_pdf_save(&self, job_id: &str) {
+        let pending = self.pdf_save_jobs.take_pending(job_id);
+        drop(pending);
+    }
+
+    fn place_prepared_pdf_save(
+        &self,
+        session: &Arc<VaultSession>,
+        save: &mut PreparedPdfSave,
+        job_id: &str,
+        cancel: &AtomicBool,
+    ) -> Result<Vec<String>, CommandError> {
+        let root = &session.root;
+        if save.vault_root != *root {
+            return Err(CommandError::vault_changed());
+        }
+        let _storage = self.lock_storage();
+        if cancel.load(Ordering::SeqCst) {
+            return Err(cancelled());
+        }
+        self.ensure_session_current(session)?;
+        let mut created_folders = Vec::new();
+        let mut published = Vec::new();
+        match place_files(
+            session,
+            &save.prepared,
+            &save.temps,
+            &save.temp_rels,
+            job_id,
+            cancel,
+            &mut save.journal,
+            &mut created_folders,
+            &mut published,
+        ) {
+            Ok(names) => {
+                pause_before_source_check(job_id);
+                if cancel.load(Ordering::SeqCst) {
+                    let _ = rollback_placement(&save.journal, &published, &created_folders);
+                    return Err(cancelled());
+                }
+                if let Err(error) = recheck_sources(session, &save.sources) {
+                    let _ = rollback_placement(&save.journal, &published, &created_folders);
+                    return Err(error);
+                }
+                if cancel.load(Ordering::SeqCst) {
+                    let _ = rollback_placement(&save.journal, &published, &created_folders);
+                    return Err(cancelled());
+                }
+                let ids = match index_saved_files(session, &published) {
+                    Ok(ids) => ids,
+                    Err(error) => {
+                        let _ = rollback_placement(&save.journal, &published, &created_folders);
+                        return Err(error);
+                    }
+                };
+                if cancel.load(Ordering::SeqCst) {
+                    for id in ids {
+                        let _ = session.db.remove_file_row(id);
+                    }
+                    let _ = rollback_placement(&save.journal, &published, &created_folders);
+                    return Err(cancelled());
+                }
+                if !save.journal.remove() {
+                    for id in ids {
+                        let _ = session.db.remove_file_row(id);
+                    }
+                    let _ = rollback_placement(&save.journal, &published, &created_folders);
+                    return Err(save_failed());
+                }
+                let undo_files = published
+                    .iter()
+                    .zip(names.iter())
+                    .zip(ids.iter())
+                    .map(|((published, name), id)| PdfSaveUndoFile {
+                        id: *id,
+                        rel_path: published.rel_path.clone(),
+                        name: name.clone(),
+                        sha256: published.sha256.clone(),
+                        identity: published.identity.clone(),
+                        bytes: published.bytes,
+                    })
+                    .collect();
+                self.store_pdf_save_undo(
+                    job_id.to_string(),
+                    PdfSaveUndoRecord {
+                        vault_root: root.clone(),
+                        files: undo_files,
+                        created_folders: save.journal.record.folders.clone(),
+                    },
+                );
+                session
+                    .queue
+                    .enqueue(published.iter().map(|record| record.path.clone()).collect());
+                Ok(names)
+            }
+            Err(error) => {
+                let _ = rollback_placement(&save.journal, &published, &created_folders);
+                Err(error)
+            }
+        }
     }
 
     /// Saves new PDF files from chosen pages and answers the names written.
@@ -789,7 +1009,8 @@ impl AppState {
         files: &[NewPdfFile],
         job_id: &str,
     ) -> Result<Vec<String>, CommandError> {
-        let (cancel, _job_guard) = self.pdf_save_jobs.begin(job_id)?;
+        let (cancel, job_guard, old_pending) = self.pdf_save_jobs.begin(job_id)?;
+        drop(old_pending);
         if cancel.load(Ordering::SeqCst) {
             return Err(cancelled());
         }
@@ -853,24 +1074,33 @@ impl AppState {
         for temp in &temps {
             temp_rels.push(relative_in_vault(&root, &temp.path).ok_or_else(save_failed)?);
         }
-        let mut journal = SaveJournal::create(&root, job_id, temp_rels.clone())?;
-        let pdf_sources: Vec<PdfSource<'_>> = sources
+        let journal = SaveJournal::create(&root, job_id, temp_rels.clone())?;
+        let mut save = PreparedPdfSave {
+            vault_root: root.clone(),
+            prepared,
+            temps,
+            temp_rels,
+            journal,
+            sources,
+        };
+        let pdf_sources: Vec<PdfSource<'_>> = save
+            .sources
             .iter()
             .map(|source| PdfSource {
                 bytes: &source.bytes,
                 password: source.password.as_deref(),
             })
             .collect();
-        let total_pages: usize = prepared.iter().map(|item| item.join_pages.len()).sum();
+        let total_pages: usize = save.prepared.iter().map(|item| item.join_pages.len()).sum();
         if cancel.load(Ordering::SeqCst) {
-            let _ = journal.remove();
             return Err(cancelled());
         }
         let sink = Arc::clone(&self.pdf_save_sink);
         self.report_pdf_save_progress(&sink, job_id, 0, total_pages);
         let mut completed_pages = 0usize;
-        for (index, item) in prepared.iter().enumerate() {
-            let temp = &temps[index];
+        let mut kept_shared_font = false;
+        for (index, item) in save.prepared.iter().enumerate() {
+            let temp = &save.temps[index];
             let base = completed_pages;
             let result = clean_pdf_join_to_file(
                 &pdf_sources,
@@ -888,104 +1118,48 @@ impl AppState {
                     }
                 },
             );
-            if let Err(error) = result {
-                let _ = journal.remove();
-                return Err(map_clean_refusal(error));
+            match result {
+                Ok(output) => {
+                    if output.kept_shared_font {
+                        kept_shared_font = true;
+                    }
+                }
+                Err(error) => return Err(map_clean_refusal(error)),
             }
         }
+        drop(pdf_sources);
         if cancel.load(Ordering::SeqCst) {
-            let _ = journal.remove();
             return Err(cancelled());
         }
+        if kept_shared_font {
+            self.ensure_session_current(&session)?;
+            let old = self.pdf_save_jobs.stash(job_id, save);
+            drop(old);
+            drop(job_guard);
+            if cancel.load(Ordering::SeqCst) {
+                self.discard_pending_pdf_save(job_id);
+                return Err(cancelled());
+            }
+            return Err(needs_font_warning());
+        }
+        let result = self.place_prepared_pdf_save(&session, &mut save, job_id, cancel.as_ref());
+        drop(job_guard);
+        result
+    }
 
-        let _storage = self.lock_storage();
+    /// Places the checked files kept aside for a font warning, exactly as
+    /// they were checked. Answers the names written.
+    pub fn place_pdf_save(&self, job_id: &str) -> Result<Vec<String>, CommandError> {
+        let (mut save, cancel, _job_guard) = self.pdf_save_jobs.begin_place(job_id)?;
         if cancel.load(Ordering::SeqCst) {
-            let _ = journal.remove();
             return Err(cancelled());
         }
-        if let Err(error) = self.ensure_session_current(&session) {
-            let _ = journal.remove();
-            return Err(error);
+        let session = self.session()?;
+        if save.vault_root.as_path() != session.root.as_path() {
+            return Err(CommandError::vault_changed());
         }
-        let mut created_folders = Vec::new();
-        let mut published = Vec::new();
-        match place_files(
-            &session,
-            &prepared,
-            &temps,
-            &temp_rels,
-            job_id,
-            cancel.as_ref(),
-            &mut journal,
-            &mut created_folders,
-            &mut published,
-        ) {
-            Ok(names) => {
-                pause_before_source_check(job_id);
-                if cancel.load(Ordering::SeqCst) {
-                    let _ = rollback_placement(&journal, &published, &created_folders);
-                    return Err(cancelled());
-                }
-                if let Err(error) = recheck_sources(&session, &sources) {
-                    let _ = rollback_placement(&journal, &published, &created_folders);
-                    return Err(error);
-                }
-                if cancel.load(Ordering::SeqCst) {
-                    let _ = rollback_placement(&journal, &published, &created_folders);
-                    return Err(cancelled());
-                }
-                let ids = match index_saved_files(&session, &published) {
-                    Ok(ids) => ids,
-                    Err(error) => {
-                        let _ = rollback_placement(&journal, &published, &created_folders);
-                        return Err(error);
-                    }
-                };
-                if cancel.load(Ordering::SeqCst) {
-                    for id in ids {
-                        let _ = session.db.remove_file_row(id);
-                    }
-                    let _ = rollback_placement(&journal, &published, &created_folders);
-                    return Err(cancelled());
-                }
-                if !journal.remove() {
-                    for id in ids {
-                        let _ = session.db.remove_file_row(id);
-                    }
-                    let _ = rollback_placement(&journal, &published, &created_folders);
-                    return Err(save_failed());
-                }
-                let undo_files = published
-                    .iter()
-                    .zip(names.iter())
-                    .zip(ids.iter())
-                    .map(|((published, name), id)| PdfSaveUndoFile {
-                        id: *id,
-                        rel_path: published.rel_path.clone(),
-                        name: name.clone(),
-                        sha256: published.sha256.clone(),
-                        identity: published.identity.clone(),
-                        bytes: published.bytes,
-                    })
-                    .collect();
-                self.store_pdf_save_undo(
-                    job_id.to_string(),
-                    PdfSaveUndoRecord {
-                        vault_root: root.clone(),
-                        files: undo_files,
-                        created_folders: journal.record.folders.clone(),
-                    },
-                );
-                session
-                    .queue
-                    .enqueue(published.iter().map(|record| record.path.clone()).collect());
-                Ok(names)
-            }
-            Err(error) => {
-                let _ = rollback_placement(&journal, &published, &created_folders);
-                Err(error)
-            }
-        }
+        self.ensure_session_current(&session)?;
+        self.place_prepared_pdf_save(&session, &mut save, job_id, cancel.as_ref())
     }
 
     /// Takes every file of one save to the Trash and removes it from the
@@ -1140,6 +1314,17 @@ pub async fn save_pdfs(
 ) -> Result<Vec<String>, CommandError> {
     let state = Arc::clone(state.inner());
     tauri::async_runtime::spawn_blocking(move || state.save_pdfs(&files, &job_id))
+        .await
+        .map_err(|_| CommandError::internal())?
+}
+
+#[tauri::command]
+pub async fn place_pdf_save(
+    state: State<'_, Arc<AppState>>,
+    job_id: String,
+) -> Result<Vec<String>, CommandError> {
+    let state = Arc::clone(state.inner());
+    tauri::async_runtime::spawn_blocking(move || state.place_pdf_save(&job_id))
         .await
         .map_err(|_| CommandError::internal())?
 }

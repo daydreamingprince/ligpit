@@ -634,6 +634,7 @@ impl AppState {
     }
 
     pub fn close_pdfs(&self, ids: &[String]) -> Result<(), CommandError> {
+        self.discard_pending_pdf_saves();
         let Some(session) = self.session_opt() else {
             return Ok(());
         };

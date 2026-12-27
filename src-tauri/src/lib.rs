@@ -230,6 +230,7 @@ pub fn run() {
             commands::pdftools::get_pdf_page_image,
             commands::pdftools::close_pdfs,
             commands::pdf_save::save_pdfs,
+            commands::pdf_save::place_pdf_save,
             commands::pdf_save::cancel_pdf_job,
             commands::pdf_save::undo_pdf_save,
             commands::files::shelf_summary,

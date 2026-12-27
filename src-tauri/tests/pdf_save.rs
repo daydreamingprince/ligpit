@@ -3,6 +3,7 @@
 mod common;
 
 use common::pdf_clean_fixtures_more::build_text_pages;
+use common::pdf_clean_fonts::build_shared_truetype_removed_encodings_fixture;
 use common::{entry_names, make_dir_link, read_file, temp_dir, write_file, WAIT_TIMEOUT};
 use image::DynamicImage;
 use ligpit_lib::commands::pdftools::{NewPdfFile, NewPdfPage};
@@ -217,6 +218,40 @@ fn journal_names(vault: &Path) -> Vec<String> {
         .unwrap_or_default();
     names.sort();
     names
+}
+
+fn temp_pdf_contents(vault: &Path) -> Vec<Vec<u8>> {
+    let mut contents: Vec<Vec<u8>> = fs::read_dir(vault.join(".ligpit"))
+        .map(|entries| {
+            entries
+                .flatten()
+                .filter(|entry| {
+                    entry
+                        .file_name()
+                        .to_string_lossy()
+                        .starts_with(".ligpit-tmp-")
+                })
+                .map(|entry| read_file(&entry.path()))
+                .collect()
+        })
+        .unwrap_or_default();
+    contents.sort();
+    contents
+}
+
+fn warned_font_setup(temp: &tempfile::TempDir, job: &str) -> (AppState, PathBuf, String) {
+    let (state, vault) = quiet_state(temp);
+    let shared = build_shared_truetype_removed_encodings_fixture();
+    write_pdfs(&vault, &[("Inbox/shared.pdf", shared.source)]);
+    rebuild_and_wait(&state);
+    let shared_id = id_named(&state, "shared.pdf");
+    assert_eq!(open_id(&state, &shared_id).len(), 3);
+    let files = vec![file("warned", "Pending/Deep", vec![page(&shared_id, 0, 0)])];
+    assert_eq!(code_of(state.save_pdfs(&files, job)), "needsFontWarning");
+    assert!(!vault.join("Pending").exists());
+    assert_eq!(leftovers(&vault).len(), 1);
+    assert_eq!(journal_names(&vault).len(), 1);
+    (state, vault, shared_id)
 }
 
 fn damaged_page_pdf() -> Vec<u8> {
@@ -650,6 +685,154 @@ fn save_pdfs_indexes_new_files() {
     let papers = state.list_pdfs().expect("list PDFs after failure");
     assert!(!papers.iter().any(|paper| paper.name == "never.pdf"));
     assert_eq!(read_file(&vault.join("Inbox/source.pdf")), source);
+}
+
+#[test]
+fn save_pdfs_waits_for_confirmation_when_a_shared_font_stays() {
+    let _serial = serial();
+    let temp = temp_dir("ligpit-pdf-save-font-warning");
+    let (state, vault) = quiet_state(&temp);
+    let shared = build_shared_truetype_removed_encodings_fixture();
+    let plain = build_text_pages(&["PLAIN-WARNING-PAGE"]);
+    write_pdfs(
+        &vault,
+        &[
+            ("Inbox/shared.pdf", shared.source),
+            ("Inbox/plain-source.pdf", plain),
+        ],
+    );
+    rebuild_and_wait(&state);
+    let shared_id = id_named(&state, "shared.pdf");
+    let plain_id = id_named(&state, "plain-source.pdf");
+    assert_eq!(open_id(&state, &shared_id).len(), 3);
+    open_id(&state, &plain_id);
+
+    let files = vec![
+        file("kept", "Warned/Deep", vec![page(&shared_id, 0, 0)]),
+        file("plain", "Warned", vec![page(&plain_id, 0, 0)]),
+    ];
+    assert_eq!(
+        code_of(state.save_pdfs(&files, "job-font")),
+        "needsFontWarning"
+    );
+    assert!(!vault.join("Warned").exists());
+    let papers = state.list_pdfs().expect("list PDFs");
+    assert!(!papers
+        .iter()
+        .any(|paper| paper.name == "kept.pdf" || paper.name == "plain.pdf"));
+    assert_eq!(leftovers(&vault).len(), 2);
+    assert_eq!(journal_names(&vault).len(), 1);
+    let expected = temp_pdf_contents(&vault);
+    assert_eq!(expected.len(), 2);
+
+    let names = state
+        .place_pdf_save("job-font")
+        .expect("place checked files");
+    assert_eq!(names, vec!["kept.pdf", "plain.pdf"]);
+    let mut saved = vec![
+        read_file(&vault.join("Warned/Deep/kept.pdf")),
+        read_file(&vault.join("Warned/plain.pdf")),
+    ];
+    saved.sort();
+    assert_eq!(saved, expected, "confirmation places the checked files");
+    assert!(
+        leftovers(&vault).is_empty(),
+        "leftovers: {:?}",
+        leftovers(&vault)
+    );
+    assert!(journal_names(&vault).is_empty());
+    let papers = state.list_pdfs().expect("list PDFs after confirmation");
+    assert!(papers.iter().any(|paper| paper.name == "kept.pdf"));
+    assert!(papers.iter().any(|paper| paper.name == "plain.pdf"));
+    assert_eq!(code_of(state.place_pdf_save("job-font")), "saveFailed");
+}
+
+#[test]
+fn confirmed_font_warning_save_refuses_if_source_changed() {
+    let _serial = serial();
+    let temp = temp_dir("ligpit-pdf-save-font-changed");
+    let (state, vault, _shared_id) = warned_font_setup(&temp, "job-font-changed");
+    write_file(
+        &vault.join("Inbox/shared.pdf"),
+        &build_text_pages(&["CHANGED"]),
+    );
+    assert_eq!(
+        code_of(state.place_pdf_save("job-font-changed")),
+        "fileMoved"
+    );
+    assert!(!vault.join("Pending").exists());
+    assert!(
+        leftovers(&vault).is_empty(),
+        "leftovers: {:?}",
+        leftovers(&vault)
+    );
+    assert!(journal_names(&vault).is_empty());
+}
+
+#[test]
+fn pending_font_warning_files_are_removed_when_cancelled_or_closed() {
+    let _serial = serial();
+    let temp = temp_dir("ligpit-pdf-save-font-cancel");
+    let (state, vault, _shared_id) = warned_font_setup(&temp, "job-font-cancel");
+    state.cancel_pdf_job("job-font-cancel");
+    assert!(!vault.join("Pending").exists());
+    assert!(
+        leftovers(&vault).is_empty(),
+        "leftovers: {:?}",
+        leftovers(&vault)
+    );
+    assert!(journal_names(&vault).is_empty());
+    assert_eq!(
+        code_of(state.place_pdf_save("job-font-cancel")),
+        "cancelled"
+    );
+
+    let temp = temp_dir("ligpit-pdf-save-font-close");
+    let (state, vault, shared_id) = warned_font_setup(&temp, "job-font-close");
+    state.close_pdfs(&[shared_id]).expect("closing the screen");
+    assert!(!vault.join("Pending").exists());
+    assert!(
+        leftovers(&vault).is_empty(),
+        "leftovers: {:?}",
+        leftovers(&vault)
+    );
+    assert!(journal_names(&vault).is_empty());
+    assert_eq!(
+        code_of(state.place_pdf_save("job-font-close")),
+        "saveFailed"
+    );
+}
+
+#[test]
+fn pending_font_warning_files_are_removed_on_folder_switch_and_exit() {
+    let _serial = serial();
+    let temp = temp_dir("ligpit-pdf-save-font-switch");
+    let (state, vault, _shared_id) = warned_font_setup(&temp, "job-font-switch");
+    state
+        .vault_choose(temp.path().join("OtherVault"))
+        .expect("switch folder");
+    assert!(!vault.join("Pending").exists());
+    assert!(
+        leftovers(&vault).is_empty(),
+        "leftovers: {:?}",
+        leftovers(&vault)
+    );
+    assert!(journal_names(&vault).is_empty());
+    assert_eq!(
+        code_of(state.place_pdf_save("job-font-switch")),
+        "saveFailed"
+    );
+
+    let temp = temp_dir("ligpit-pdf-save-font-exit");
+    let (state, vault, _shared_id) = warned_font_setup(&temp, "job-font-exit");
+    state.close_for_exit();
+    assert!(!vault.join("Pending").exists());
+    assert!(
+        leftovers(&vault).is_empty(),
+        "leftovers: {:?}",
+        leftovers(&vault)
+    );
+    assert!(journal_names(&vault).is_empty());
 }
 
 #[test]
