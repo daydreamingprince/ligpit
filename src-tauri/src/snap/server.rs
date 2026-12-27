@@ -121,7 +121,10 @@ pub async fn bind(
                 tokio::time::timeout(Duration::from_millis(100), listener.accept()).await;
             let (stream, peer) = match accepted {
                 Ok(Ok((stream, peer))) => (stream, peer),
-                Ok(Err(_)) => break,
+                Ok(Err(_)) => {
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                    continue;
+                }
                 Err(_) => continue,
             };
             if shutdown_task.load(Ordering::SeqCst) {
