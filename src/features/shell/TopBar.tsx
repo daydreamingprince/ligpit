@@ -15,6 +15,8 @@ interface Props {
   onMute: () => void;
   onSearch: () => void;
   onAddFiles: () => void;
+  /** Opens Phone Snap; there is no button without it. */
+  onSnap?: () => void;
   onOpenLink?: (link: AboutLink) => void | Promise<void>;
   /** The real update source, when the app has one. */
   updates?: UpdateSource;
@@ -27,7 +29,7 @@ interface Props {
   mac?: boolean;
 }
 
-export function TopBar({ bare, mute, onMute, onSearch, onAddFiles, onOpenLink, updates, place, onPlace, places = PLACES, mac = isMac() }: Props) {
+export function TopBar({ bare, mute, onMute, onSearch, onAddFiles, onSnap, onOpenLink, updates, place, onPlace, places = PLACES, mac = isMac() }: Props) {
   return (
     <header className="top">
       {bare ? <span className="word">Ligpit</span> : <AboutName onOpenLink={onOpenLink} updates={updates} />}
@@ -63,6 +65,12 @@ export function TopBar({ bare, mute, onMute, onSearch, onAddFiles, onOpenLink, u
                 </button>
               ))}
             </nav>
+          )}
+          {onSnap && (
+            <button type="button" className="tb" title="Snap with phone" aria-label="Snap with phone" onClick={onSnap}>
+              <Icon name="phone" />
+              <span className="tb-word">Snap with phone</span>
+            </button>
           )}
           <button type="button" className="tb" title="Add files" aria-label="Add files" onClick={onAddFiles}>
             <Icon name="add" />

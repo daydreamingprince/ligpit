@@ -52,7 +52,7 @@ export function SnapDialog({ view, mac, onClose, onNewCode, onRetry, picture }: 
   const box = useRef<HTMLDivElement>(null);
   const main = useRef<HTMLButtonElement>(null);
   const { step, arrived, qr } = view;
-  const offline = step === 'noNetwork' || step === 'blocked';
+  const offline = step === 'noNetwork' || step === 'blocked' || step === 'failed';
   const action = step === 'expired' ? 'Make a new code' : offline ? 'Try again' : null;
 
   // The keyboard starts on the one thing to do, and stays there when the state changes it.
@@ -77,7 +77,8 @@ export function SnapDialog({ view, mac, onClose, onNewCode, onRetry, picture }: 
   const trouble = offline || step === 'gone' || step === 'expired' || !!view.refused;
 
   return (
-    <div className="snap-scrim" onKeyDown={keys}>
+    // It can hold the keyboard itself, so a press on the board never hands keys to the desk.
+    <div className="snap-scrim" tabIndex={-1} onKeyDown={keys}>
       <div ref={box} className="snap-board" role="dialog" aria-modal="true" aria-labelledby="snap-title">
         <WoodGrain seed={4} />
         <div className="snap-scroll" data-offline={offline || undefined}>

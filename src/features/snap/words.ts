@@ -33,5 +33,7 @@ export function status(view: SnapView, mac: boolean): string {
       return `Ligpit can’t find a home network. Connect to Wi-Fi and try again, or send the photo with ${otherWay(mac)}.`;
     case 'blocked':
       return `Your phone can’t reach this computer. Allow Ligpit in the firewall, check that both are on the same Wi-Fi, and try again. Or send the photo with ${otherWay(mac)}.`;
+    case 'failed':
+      return `Phone Snap couldn’t start. Try again, or send the photo with ${otherWay(mac)}.`;
   }
 }

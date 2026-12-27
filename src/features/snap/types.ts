@@ -1,4 +1,4 @@
-// What the window needs from the Phone Snap server. Nothing here talks to it yet.
+// What the window shows of a Phone Snap session. SnapPanel fills it from the server.
 
 export type SnapStep =
   | 'starting'
@@ -8,7 +8,8 @@ export type SnapStep =
   | 'gone'
   | 'expired'
   | 'noNetwork'
-  | 'blocked';
+  | 'blocked'
+  | 'failed';
 
 export interface Arrived {
   id: number;

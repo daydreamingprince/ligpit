@@ -37,6 +37,8 @@ import { UpdateSlip } from './features/update/UpdateSlip';
 import { isRealUpdateSource } from './features/update/real';
 import type { UpdateSource } from './features/update/state';
 import { WhatsNew } from './features/whatsnew/WhatsNew';
+import { SnapPanel } from './features/snap/SnapPanel';
+import { PHONE_SNAP } from './features/snap/switch';
 
 const SHOW_REFRESH_WAIT_MS = 300;
 
@@ -189,6 +191,7 @@ interface AppProps {
 
 export default function App({ dev = false, devPlace, updates }: AppProps = {}) {
   const [news, setNews] = useState(false);
+  const [snap, setSnap] = useState(false);
   const places = useMemo(() => placesFor(dev), [dev]);
   const [searching, setSearching] = useState(false);
   const [recent, setRecent] = useState<Recent[]>([]);
@@ -292,7 +295,7 @@ export default function App({ dev = false, devPlace, updates }: AppProps = {}) {
     const dialogOpen = typeof document !== 'undefined' && !!document.querySelector(
       '[role="dialog"], [role="menu"], .preview, .shelfview, .about, .news, .keys-card, .qr-full, .qr-drop, .qr-pick',
     );
-    const layerOpen = searching || !!preview || !!opened || state.menuOpen || state.view === 'all' || !!place || news || dialogOpen;
+    const layerOpen = searching || !!preview || !!opened || state.menuOpen || state.view === 'all' || !!place || news || snap || dialogOpen;
     updates.setContext({
       ready: state.phase === 'desk',
       hasFiled,
@@ -301,7 +304,7 @@ export default function App({ dev = false, devPlace, updates }: AppProps = {}) {
       papersBusy: filing,
       windowShown: visibilityKnown && windowShown,
     });
-  }, [updates, state.phase, state.adding, state.progress, state.filed, state.files, state.shelves, state.pending, state.view, state.menuOpen, searching, preview, opened, place, news, visibilityKnown, windowShown, store]);
+  }, [updates, state.phase, state.adding, state.progress, state.filed, state.files, state.shelves, state.pending, state.view, state.menuOpen, searching, preview, opened, place, news, snap, visibilityKnown, windowShown, store]);
 
   useEffect(() => {
     if (!searching) return;
@@ -427,6 +430,11 @@ export default function App({ dev = false, devPlace, updates }: AppProps = {}) {
       delete root.dataset.windowHidden;
     };
   }, [windowShown]);
+
+  // Phone Snap listens only while its window is in front of the person.
+  useEffect(() => {
+    if (!windowShown || !desk) setSnap(false);
+  }, [windowShown, desk, state.vaultPath]);
 
   // Opening the sound device blocks for a moment, so do it early and between animations.
   useEffect(() => {
@@ -604,6 +612,12 @@ export default function App({ dev = false, devPlace, updates }: AppProps = {}) {
         onMute={() => void store.toggleMute()}
         onSearch={search}
         onAddFiles={() => void choose()}
+        onSnap={PHONE_SNAP ? () => {
+          setPreview(null);
+          setSearching(false);
+          store.openMenu(false);
+          setSnap(true);
+        } : undefined}
         place={place}
         places={places}
         onPlace={go}
@@ -756,6 +770,16 @@ export default function App({ dev = false, devPlace, updates }: AppProps = {}) {
       {desk && preview && <Preview key={preview.id} onChanged={store.turned} id={preview.id} withText={preview.withText} query={preview.query} onClose={() => setPreview(null)} onNoFolder={() => void store.checkFolder()} />}
       {desk && <RemoveLayer store={store} onRemoved={() => setPreview(null)} />}
       <DropOverlay visible={dropping && desk} />
+      {PHONE_SNAP && snap && desk && (
+        <SnapPanel
+          onClose={() => {
+            setSnap(false);
+            // The desk is reachable again once this window has gone.
+            setTimeout(focusDesk);
+          }}
+          onArrived={() => void store.reload()}
+        />
+      )}
       {news && <WhatsNew backLabel="Desk" onBack={() => setNews(false)} />}
       <div className="sr" aria-live="polite">
         <span key={state.announcement.id}>{state.announcement.text}</span>

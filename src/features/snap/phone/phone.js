@@ -7,8 +7,8 @@
    * The one way a photo leaves the phone.
    * send(file, onProgress) resolves once the computer has the photo. onProgress gets 0 to 1,
    * counted from bytes really sent. It rejects with { reason }, one of
-   * 'failed', 'tooLarge', 'notPicture', 'expired' or 'closed'.
-   * This stand-in sends nothing. The real one is set as window.ligpitSend before this script.
+   * 'failed', 'tooLarge', 'notPicture', 'expired', 'closed', 'taken' or 'full'.
+   * This stand-in sends nothing. The real one, send.js, sets window.ligpitSend before this script.
    */
   const standIn = (file, onProgress) =>
     new Promise((done) => {
@@ -35,7 +35,11 @@
     notPicture: ['That file is not a picture.', 'Take a photo of the paper instead.', ['Take a photo', 'camera'], null],
     expired: ['This code has expired.', 'Make a new code on your computer, then scan it.', null, null],
     closed: ['Ligpit is closed on your computer.', 'Open it, choose Snap with phone and scan the new code.', null, null],
+    taken: ['Another phone is using this code.', 'Make a new code on your computer, then scan it.', null, null],
+    full: ['This code has taken all it can.', 'Make a new code on your computer, then scan it.', null, null],
   };
+  // Nothing more can be sent with this code.
+  const OVER = ['expired', 'closed', 'taken', 'full'];
 
   const $ = (id) => document.getElementById(id);
   const camera = $('camera');
@@ -124,4 +128,11 @@
   camera.addEventListener('change', () => chosen(camera));
   saved.addEventListener('change', () => chosen(saved));
   show('ready');
+  // Meet the computer at once, so its window can say the phone is connected. A failed send
+  // is left for later: only a code that cannot be used changes what is on screen.
+  if (window.ligpitHello) {
+    window.ligpitHello().catch((error) => {
+      if (OVER.includes(error && error.reason)) show(error.reason);
+    });
+  }
 })();
