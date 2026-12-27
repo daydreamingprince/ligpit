@@ -294,3 +294,40 @@ it('takes the reminder back with Cmd+Z when it was the last change, not the amou
   await waitFor(() => expect(core.called('remove_reminder')).toHaveLength(1));
   expect(core.called('money_undo')).toHaveLength(0);
 });
+
+it('shows the same guessed yen on the desk and in the drawer, and 1,500 once JPY is chosen', async () => {
+  const paper = fake(1, 'receipt', { date: '2026-04-17', store: 'Corner Shop' });
+  // A reading is in the guessed currency's own units; what the window is shown is in hundredths.
+  paper.suggestion.money = read({ totalMinor: '1500', currency: 'JPY', currencyIsGuess: true });
+  installFakeCore({ inbox: [paper] });
+  render(<App />);
+  await screen.findByRole('button', { name: /File it/ });
+  const desk = () => document.querySelector('.say .sentence')!.textContent!;
+  await waitFor(() => expect(desk()).toContain('1,500.00 which currency?'));
+  fireEvent.click(screen.getByRole('button', { name: 'Which currency? Choose' }));
+  fireEvent.click(await screen.findByRole('button', { name: /^JPY/ }));
+  await waitFor(() => expect(desk()).toContain('¥1,500.'));
+  cleanup();
+  clearMocks();
+
+  const core = await openFiled(paper, 'Receipts');
+  const filed = () => document.querySelector('.filed .sentence')!.textContent!;
+  await waitFor(() => expect(filed()).toContain('for 1,500.00 which currency?.'));
+  fireEvent.click(screen.getByRole('button', { name: 'Which currency? Choose' }));
+  fireEvent.click(await screen.findByRole('button', { name: /^JPY/ }));
+  await waitFor(() => expect(filed()).toContain('for ¥1,500.'));
+  expect(core.called('money_set')).toEqual([{ id: 1, currency: 'JPY' }]);
+});
+
+it('keeps a guessed yen total whole when the currency is chosen on the desk and then filed', async () => {
+  const paper = fake(1, 'receipt', { date: '2026-04-17', store: 'Corner Shop' });
+  paper.suggestion.money = read({ totalMinor: '1500', currency: 'JPY', currencyIsGuess: true });
+  const core = installFakeCore({ inbox: [paper] });
+  render(<App />);
+  fireEvent.click(await screen.findByRole('button', { name: 'Which currency? Choose' }));
+  fireEvent.click(await screen.findByRole('button', { name: /^JPY/ }));
+  fireEvent.click(screen.getByRole('button', { name: /File it/ }));
+  await waitFor(() => expect(core.filed).toHaveLength(1));
+  fireEvent.click(await screen.findByRole('button', { name: /^Open Receipts/ }));
+  await waitFor(() => expect(document.querySelector('.filed .sentence')!.textContent).toContain('for ¥1,500.'));
+});

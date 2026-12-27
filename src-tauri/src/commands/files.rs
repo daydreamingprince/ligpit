@@ -1234,11 +1234,22 @@ fn money_reading_from_text(
 }
 
 fn money_view_from_reading(reading: &crate::amounts::AmountReading) -> MoneyView {
+    // A guessed currency is shown in hundredths, exactly as its record will hold it.
+    let (total_minor, amount_needs_check) = if reading.currency_is_guess {
+        let record =
+            MoneyRecord::from_reading(String::new(), String::new(), MoneyDocKind::Other, reading);
+        (record.total_minor, record.amount_needs_check)
+    } else {
+        (
+            reading.total_minor.map(|value| value.to_string()),
+            reading.amount_needs_check,
+        )
+    };
     MoneyView {
-        total_minor: reading.total_minor.map(|value| value.to_string()),
+        total_minor,
         currency: reading.currency.clone(),
         money_direction: reading.money_direction.map(MoneyDirection::from),
-        amount_needs_check: reading.amount_needs_check,
+        amount_needs_check,
         currency_is_guess: reading.currency_is_guess,
     }
 }

@@ -44,7 +44,8 @@ function moneyOf(known: SuggestionView | null, edits: Edits): PaperMoney | null 
   if (!read || (read.totalMinor === null && edits.amount === undefined)) return null;
   const sure = read.currencyIsGuess ? null : read.currency;
   const currency = edits.currency ?? sure;
-  const readAs = read.totalMinor === null ? '' : toDecimal(BigInt(read.totalMinor), placesOf(read.currency));
+  // A guessed currency's total is in hundredths, so only a sure one says where the point goes.
+  const readAs = read.totalMinor === null ? '' : toDecimal(BigInt(read.totalMinor), placesOf(sure));
   let amount = edits.amount ?? readAs;
   let dropped = false;
   if (amount) {

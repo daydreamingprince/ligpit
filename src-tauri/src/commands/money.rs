@@ -159,7 +159,9 @@ fn reading_from_view(view: &MoneyView) -> AmountReading {
             .total_minor
             .as_deref()
             .and_then(money::parse_total_minor_text),
-        currency: view.currency.clone(),
+        // A guess is already in hundredths and is never saved: passing it on
+        // would rescale the total a second time.
+        currency: view.currency.clone().filter(|_| !view.currency_is_guess),
         money_direction: view.money_direction.map(Into::into),
         amount_needs_check: view.amount_needs_check,
         currency_is_guess: view.currency_is_guess,

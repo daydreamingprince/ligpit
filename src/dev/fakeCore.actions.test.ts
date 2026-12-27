@@ -662,7 +662,7 @@ const steps: { rust: string; run: () => Promise<void> }[] = [
       expect((await suggestFile(1)).money).toMatchObject({ totalMinor: '98000', currency: null, currencyIsGuess: false });
       await fileFile(1, { shelf: 'Receipts', date: '2026-03-14', store: 'Sushi House', totalMinor: '980', currency: 'JPY', moneyDirection: 'out' });
       expect((await suggestFile(2)).money).toMatchObject({ totalMinor: '1200', currency: 'JPY', currencyIsGuess: false });
-      expect((await suggestFile(3)).money).toMatchObject({ totalMinor: '500', currency: 'JPY', currencyIsGuess: true });
+      expect((await suggestFile(3)).money).toMatchObject({ totalMinor: '50000', currency: 'JPY', currencyIsGuess: true });
 
       const dollar = fake(1, 'receipt', { date: '2026-03-14', store: 'Pine Mart' });
       dollar.suggestion.money = { totalMinor: '1250', currency: null, moneyDirection: 'out', amountNeedsCheck: false, currencyIsGuess: false };
