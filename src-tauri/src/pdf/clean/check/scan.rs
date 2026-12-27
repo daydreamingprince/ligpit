@@ -11,6 +11,7 @@ pub(super) struct BUsage {
     pub(super) streams: BTreeSet<Vec<u8>>,
     pub(super) strings: BTreeSet<Vec<u8>>,
     pub(super) font_keys: BTreeSet<Vec<u8>>,
+    pub(super) type3_font_keys: BTreeSet<Vec<u8>>,
     pub(super) seen_support: BTreeSet<ObjectId>,
 }
 
@@ -282,15 +283,27 @@ impl<'a> SrcScan<'a> {
         let embedded = type3 || subset || !prints.is_empty();
         if embedded {
             if let Some(id) = id {
-                self.usage.font_keys.insert(b_font_id_key(id));
+                let key = b_font_id_key(id);
+                self.usage.font_keys.insert(key.clone());
+                if type3 {
+                    self.usage.type3_font_keys.insert(key);
+                }
             }
             if subset {
                 if let Some(name) = base.as_deref() {
-                    self.usage.font_keys.insert(b_key(b'n', name));
+                    let key = b_key(b'n', name);
+                    self.usage.font_keys.insert(key.clone());
+                    if type3 {
+                        self.usage.type3_font_keys.insert(key);
+                    }
                 }
             }
             for print in &prints {
-                self.usage.font_keys.insert(b_key(b's', print));
+                let key = b_key(b's', print);
+                self.usage.font_keys.insert(key.clone());
+                if type3 {
+                    self.usage.type3_font_keys.insert(key);
+                }
             }
         }
         if type3 {
@@ -309,7 +322,9 @@ impl<'a> SrcScan<'a> {
                 let glyph = b_stream(b_obj(doc, glyph_obj)?)?;
                 let print = b_fingerprint(glyph);
                 self.usage.streams.insert(print.clone());
-                self.usage.font_keys.insert(b_key(b's', &print));
+                let key = b_key(b's', &print);
+                self.usage.font_keys.insert(key.clone());
+                self.usage.type3_font_keys.insert(key);
                 let bytes = b_decode(glyph)?;
                 let ops = b_parse(&bytes)?;
                 self.content(&ops, font_res, depth + 1)?;

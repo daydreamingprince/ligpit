@@ -132,9 +132,19 @@ fn open_source(source: &[u8]) -> Res<Document> {
     }
 }
 
+/// The fresh PDF bytes and what stayed with them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CleanOutput {
+    pub bytes: Vec<u8>,
+    pub kept_shared_font: bool,
+}
+
 /// Removes every page not listed in `pages_to_keep` (zero-based, in the order
 /// given) from `source` and compares the result against the source.
-pub fn clean_pdf(source: &[u8], pages_to_keep: &[usize]) -> CleanResult {
+pub fn clean_pdf_detailed(
+    source: &[u8],
+    pages_to_keep: &[usize],
+) -> Result<CleanOutput, CleanRefusal> {
     if pages_to_keep.is_empty() {
         return Err(refusal(C::EmptySelection, "no pages were listed to keep"));
     }
@@ -157,8 +167,16 @@ pub fn clean_pdf(source: &[u8], pages_to_keep: &[usize]) -> CleanResult {
     let mut cleaner = Cleaner::new(&doc);
     let output = cleaner.build(&ids)?;
     drop(cleaner);
-    check::check_finished(source, &output, pages_to_keep)?;
-    Ok(output)
+    let findings = check::check_finished(source, &output, pages_to_keep)?;
+    Ok(CleanOutput {
+        bytes: output,
+        kept_shared_font: findings.kept_shared_font,
+    })
+}
+
+/// Removes every page not listed in `pages_to_keep` and returns only the bytes.
+pub fn clean_pdf(source: &[u8], pages_to_keep: &[usize]) -> CleanResult {
+    clean_pdf_detailed(source, pages_to_keep).map(|output| output.bytes)
 }
 
 /// Reads a source PDF from `path` and calls [`clean_pdf`].

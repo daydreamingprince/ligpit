@@ -13,7 +13,7 @@ use common::pdf_clean_support::{
     pdfium_page_texts, render_page_rgba, render_page_rgba_width,
 };
 use common::{temp_dir, write_file};
-use ligpit_lib::pdf::clean::{clean_pdf, clean_pdf_file, CleanRefusalCode};
+use ligpit_lib::pdf::clean::{clean_pdf, clean_pdf_detailed, clean_pdf_file, CleanRefusalCode};
 use lopdf::{dictionary, Document, LoadOptions, Object, Stream};
 use std::time::Instant;
 
@@ -164,7 +164,7 @@ fn clean_item4_keeps_shared_clipped_form_and_image_whole() {
 }
 
 #[test]
-fn clean_item5_removes_unique_fonts_and_refuses_shared_embedded_fonts() {
+fn clean_item5_removes_unique_fonts_and_keeps_shared_embedded_fonts() {
     let fixture = build_unique_font_fixture();
     assert_naive_leaves(
         &fixture.source,
@@ -179,8 +179,18 @@ fn clean_item5_removes_unique_fonts_and_refuses_shared_embedded_fonts() {
 
     for type3 in [false, true] {
         let shared = build_shared_embedded_font_fixture(type3);
-        let refusal = clean_pdf(&shared, &[0]).expect_err("shared glyph source is refused");
-        assert_eq!(refusal.code, CleanRefusalCode::SharedEmbeddedFont);
+        if type3 {
+            let refusal =
+                clean_pdf_detailed(&shared, &[0]).expect_err("shared Type 3 source is refused");
+            assert_eq!(refusal.code, CleanRefusalCode::SharedEmbeddedFont);
+        } else {
+            let cleaned = clean_pdf_detailed(&shared, &[0])
+                .expect("a whole shared embedded TrueType font stays");
+            assert!(cleaned.kept_shared_font);
+            assert_markers_absent(&cleaned.bytes, &["SHARED-PAGE-1"], "shared font");
+            assert_markers_present(&cleaned.bytes, &["SHARED-PAGE-0"], "shared font");
+            assert_kept_pages_render_same(&shared, &[0], &cleaned.bytes, "shared font");
+        }
     }
 }
 

@@ -319,7 +319,11 @@ pub(super) fn b_font_id_key(id: ObjectId) -> Vec<u8> {
     key
 }
 
-pub(super) fn check_finished(source: &[u8], output: &[u8], keep: &[usize]) -> Res<()> {
+pub(super) struct BCheckFindings {
+    pub(super) kept_shared_font: bool,
+}
+
+pub(super) fn check_finished(source: &[u8], output: &[u8], keep: &[usize]) -> Res<BCheckFindings> {
     let opts = || LoadOptions {
         strict: true,
         ..LoadOptions::default()
@@ -372,32 +376,48 @@ pub(super) fn check_finished(source: &[u8], output: &[u8], keep: &[usize]) -> Re
     let mut kept_streams = BTreeSet::new();
     let mut kept_strings = BTreeSet::new();
     let mut kept_fonts = BTreeSet::new();
+    let mut kept_type3_fonts = BTreeSet::new();
     let mut removed_streams = BTreeSet::new();
     let mut removed_strings = BTreeSet::new();
     let mut removed_fonts = BTreeSet::new();
+    let mut removed_type3_fonts = BTreeSet::new();
     for (index, info) in infos.iter().enumerate() {
-        let (streams, strings, fonts) = if selected.contains(&index) {
-            (&mut kept_streams, &mut kept_strings, &mut kept_fonts)
+        let (streams, strings, fonts, type3_fonts) = if selected.contains(&index) {
+            (
+                &mut kept_streams,
+                &mut kept_strings,
+                &mut kept_fonts,
+                &mut kept_type3_fonts,
+            )
         } else {
             (
                 &mut removed_streams,
                 &mut removed_strings,
                 &mut removed_fonts,
+                &mut removed_type3_fonts,
             )
         };
         streams.extend(info.usage.streams.iter().cloned());
         strings.extend(info.usage.strings.iter().cloned());
         fonts.extend(info.usage.font_keys.iter().cloned());
+        type3_fonts.extend(info.usage.type3_font_keys.iter().cloned());
     }
     let removed_only_streams: BTreeSet<Vec<u8>> =
         removed_streams.difference(&kept_streams).cloned().collect();
     let removed_only_strings: BTreeSet<Vec<u8>> =
         removed_strings.difference(&kept_strings).cloned().collect();
+    let shared_fonts: Vec<&Vec<u8>> = kept_fonts.intersection(&removed_fonts).collect();
+    let shared_type3 = shared_fonts
+        .iter()
+        .any(|key| kept_type3_fonts.contains(*key) || removed_type3_fonts.contains(*key));
     need!(
         SharedEmbeddedFont,
-        kept_fonts.intersection(&removed_fonts).next().is_none(),
-        "an embedded, Type 3 or subset font is shared by kept and removed pages"
+        !shared_type3,
+        "a Type 3 font is shared by kept and removed pages"
     );
+    let kept_shared_font = shared_fonts
+        .iter()
+        .any(|key| !kept_type3_fonts.contains(*key) && !removed_type3_fonts.contains(*key));
     let selected_infos: Vec<&BSourcePage> = keep.iter().map(|&index| &infos[index]).collect();
     let trailer_keys: BTreeSet<Vec<u8>> = out.trailer.iter().map(|(key, _)| key.clone()).collect();
     let allowed_trailer: BTreeSet<Vec<u8>> =
@@ -492,5 +512,5 @@ pub(super) fn check_finished(source: &[u8], output: &[u8], keep: &[usize]) -> Re
             "finished object is not reached from a kept page"
         );
     }
-    Ok(())
+    Ok(BCheckFindings { kept_shared_font })
 }

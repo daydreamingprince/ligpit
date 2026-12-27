@@ -55,12 +55,21 @@ fn next_marker(rng: &mut XorShift, case: usize, page: usize, tag: &str) -> Strin
 
 pub fn generate_case(rng: &mut XorShift, case: usize, keep_duplicates: bool) -> RandomCase {
     if case > 0 && case.is_multiple_of(37) {
+        let type3 = case.is_multiple_of(2);
         return RandomCase {
-            source: build_shared_embedded_font_fixture(case.is_multiple_of(2)),
+            source: build_shared_embedded_font_fixture(type3),
             keep: vec![0],
-            absent_markers: Vec::new(),
-            kept_markers: Vec::new(),
-            expected_refusal: Some(CleanRefusalCode::SharedEmbeddedFont),
+            absent_markers: if type3 {
+                Vec::new()
+            } else {
+                vec!["SHARED-PAGE-1".to_string()]
+            },
+            kept_markers: if type3 {
+                Vec::new()
+            } else {
+                vec!["SHARED-PAGE-0".to_string()]
+            },
+            expected_refusal: type3.then_some(CleanRefusalCode::SharedEmbeddedFont),
         };
     }
     if case > 0 && case.is_multiple_of(41) {

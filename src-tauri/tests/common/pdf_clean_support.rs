@@ -90,13 +90,129 @@ fn add_place(found: &mut Vec<&'static str>, place: &'static str) {
     }
 }
 
+fn utf16_bytes(text: &str, little_endian: bool) -> Vec<u8> {
+    let mut out = Vec::with_capacity(2 + text.len() * 2);
+    if little_endian {
+        out.extend_from_slice(&[0xff, 0xfe]);
+    } else {
+        out.extend_from_slice(&[0xfe, 0xff]);
+    }
+    for unit in text.encode_utf16() {
+        if little_endian {
+            out.extend_from_slice(&unit.to_le_bytes());
+        } else {
+            out.extend_from_slice(&unit.to_be_bytes());
+        }
+    }
+    out
+}
+
+struct MarkerForms {
+    utf8: Vec<u8>,
+    utf16be: Vec<u8>,
+    utf16le: Vec<u8>,
+}
+
+impl MarkerForms {
+    fn new(marker: &str) -> Self {
+        Self {
+            utf8: marker.as_bytes().to_vec(),
+            utf16be: utf16_bytes(marker, false),
+            utf16le: utf16_bytes(marker, true),
+        }
+    }
+
+    fn contains_plain(&self, bytes: &[u8]) -> bool {
+        contains(bytes, &self.utf8)
+    }
+
+    fn contains_utf16(&self, bytes: &[u8]) -> bool {
+        contains(bytes, &self.utf16be) || contains(bytes, &self.utf16le)
+    }
+
+    fn needles(&self) -> Vec<&[u8]> {
+        let mut needles: Vec<&[u8]> = vec![&self.utf8];
+        needles.push(&self.utf16be);
+        needles.push(&self.utf16le);
+        needles
+    }
+}
+
+fn hex_value(byte: u8) -> Option<u8> {
+    match byte {
+        b'0'..=b'9' => Some(byte - b'0'),
+        b'a'..=b'f' => Some(byte - b'a' + 10),
+        b'A'..=b'F' => Some(byte - b'A' + 10),
+        _ => None,
+    }
+}
+
+/// Finds markers written as PDF hex strings like `<52454D...>`, with optional
+/// whitespace between the hex digits.
+fn contains_hex_string(bytes: &[u8], needles: &[&[u8]]) -> bool {
+    let mut index = 0;
+    while index < bytes.len() {
+        if bytes[index] == b'<' && bytes.get(index + 1) != Some(&b'<') {
+            let mut digits = Vec::new();
+            let mut cursor = index + 1;
+            let mut valid = true;
+            while cursor < bytes.len() && bytes[cursor] != b'>' {
+                let byte = bytes[cursor];
+                if !byte.is_ascii_whitespace() {
+                    if hex_value(byte).is_none() {
+                        valid = false;
+                        break;
+                    }
+                    digits.push(byte);
+                }
+                cursor += 1;
+            }
+            if valid && cursor < bytes.len() && bytes[cursor] == b'>' && digits.len() % 2 == 0 {
+                let decoded: Vec<u8> = digits
+                    .chunks_exact(2)
+                    .map(|pair| {
+                        (hex_value(pair[0]).unwrap_or(0) << 4) | hex_value(pair[1]).unwrap_or(0)
+                    })
+                    .collect();
+                if needles.iter().any(|needle| contains(&decoded, needle)) {
+                    return true;
+                }
+            }
+        }
+        index += 1;
+    }
+    false
+}
+
+fn add_text_places(
+    found: &mut Vec<&'static str>,
+    base: &'static str,
+    forms: &MarkerForms,
+    bytes: &[u8],
+) {
+    let plain = forms.contains_plain(bytes);
+    let utf16 = forms.contains_utf16(bytes);
+    let hex = contains_hex_string(bytes, &forms.needles());
+    if plain || utf16 || hex {
+        add_place(found, base);
+    }
+    if utf16 {
+        add_place(found, "utf-16");
+    }
+    if hex {
+        add_place(found, "hex-string");
+    }
+}
+
 /// Searches many markers with one lenient load and one PDFium load.
 pub fn marker_places_many(pdf_bytes: &[u8], markers: &[&str]) -> Vec<Vec<&'static str>> {
     let mut found = vec![Vec::new(); markers.len()];
-    for (index, marker) in markers.iter().enumerate() {
-        if contains(pdf_bytes, marker.as_bytes()) {
-            add_place(&mut found[index], "raw");
-        }
+    let forms: Vec<MarkerForms> = markers
+        .iter()
+        .map(|marker| MarkerForms::new(marker))
+        .collect();
+    for (index, form) in forms.iter().enumerate() {
+        add_text_places(&mut found[index], "raw", form, pdf_bytes);
     }
     if let Ok(doc) = Document::load_mem_with_options(pdf_bytes, lenient()) {
         let mut strings: Vec<Vec<u8>> = Vec::new();
@@ -144,16 +260,50 @@ pub fn marker_places_many(pdf_bytes: &[u8], markers: &[&str]) -> Vec<Vec<&'stati
             &mut decoded_streams,
             &mut raw_streams,
         );
-        for (index, marker) in markers.iter().enumerate() {
-            let needle = marker.as_bytes();
-            if strings.iter().any(|bytes| contains(bytes, needle)) {
+        for (index, form) in forms.iter().enumerate() {
+            if strings
+                .iter()
+                .any(|bytes| form.contains_plain(bytes) || form.contains_utf16(bytes))
+            {
                 add_place(&mut found[index], "string");
+                if strings.iter().any(|bytes| form.contains_utf16(bytes)) {
+                    add_place(&mut found[index], "utf-16");
+                }
             }
-            if decoded_streams.iter().any(|bytes| contains(bytes, needle)) {
+            if decoded_streams.iter().any(|bytes| {
+                form.contains_plain(bytes)
+                    || form.contains_utf16(bytes)
+                    || contains_hex_string(bytes, &form.needles())
+            }) {
                 add_place(&mut found[index], "decompressed-stream");
+                if decoded_streams
+                    .iter()
+                    .any(|bytes| form.contains_utf16(bytes))
+                {
+                    add_place(&mut found[index], "utf-16");
+                }
+                if decoded_streams
+                    .iter()
+                    .any(|bytes| contains_hex_string(bytes, &form.needles()))
+                {
+                    add_place(&mut found[index], "hex-string");
+                }
             }
-            if raw_streams.iter().any(|bytes| contains(bytes, needle)) {
+            if raw_streams.iter().any(|bytes| {
+                form.contains_plain(bytes)
+                    || form.contains_utf16(bytes)
+                    || contains_hex_string(bytes, &form.needles())
+            }) {
                 add_place(&mut found[index], "stream-raw");
+                if raw_streams.iter().any(|bytes| form.contains_utf16(bytes)) {
+                    add_place(&mut found[index], "utf-16");
+                }
+                if raw_streams
+                    .iter()
+                    .any(|bytes| contains_hex_string(bytes, &form.needles()))
+                {
+                    add_place(&mut found[index], "hex-string");
+                }
             }
         }
     }
