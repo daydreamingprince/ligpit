@@ -165,8 +165,8 @@ impl Cleaner<'_, '_> {
             let (_, rect) = self.deref_id(rect)?;
             need!(
                 UnsupportedStructure,
-                matches!(rect, Object::Array(_)),
-                "annotation Rect is not an array"
+                valid_number_array(&rect, Some(4)),
+                "annotation Rect is not four numbers"
             );
             fresh.set("Rect", rect);
             fresh.set(
@@ -176,6 +176,25 @@ impl Cleaner<'_, '_> {
             for key in [b"AS".as_slice(), b"C", b"F"] {
                 if let Ok(value) = annot.get(key) {
                     let resolved = self.deref_id(value)?.1;
+                    if key == b"AS".as_slice() {
+                        need!(
+                            UnsupportedStructure,
+                            matches!(resolved, Object::Name(_)),
+                            "annotation AS is not a name"
+                        );
+                    } else if key == b"C".as_slice() {
+                        need!(
+                            UnsupportedStructure,
+                            valid_number_array(&resolved, None),
+                            "annotation C is not a number array"
+                        );
+                    } else {
+                        need!(
+                            UnsupportedStructure,
+                            matches!(resolved, Object::Integer(_)),
+                            "annotation F is not an integer"
+                        );
+                    }
                     fresh.set(key.to_vec(), resolved);
                 }
             }
@@ -213,9 +232,11 @@ impl Cleaner<'_, '_> {
             return Ok(None);
         };
         let (_, rect) = self.deref_id(rect_obj)?;
-        if !matches!(rect, Object::Array(_)) {
-            return Ok(None);
-        }
+        need!(
+            UnsupportedStructure,
+            valid_number_array(&rect, Some(4)),
+            "link Rect is not four numbers"
+        );
         Ok(Some(rect))
     }
 

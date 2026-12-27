@@ -587,9 +587,30 @@ pub(super) fn b_expected_annots(doc: &Document, page: &Dictionary) -> Res<Vec<BE
         let rect = b_obj(doc, rect_obj)?.clone();
         need!(
             UnsupportedStructure,
-            matches!(rect, Object::Array(_)),
-            "annotation Rect is not an array"
+            valid_number_array(&rect, Some(4)),
+            "annotation Rect is not four numbers"
         );
+        if let Ok(value) = annot.get(b"AS") {
+            need!(
+                UnsupportedStructure,
+                b_obj(doc, value)?.as_name().is_ok(),
+                "annotation AS is not a name"
+            );
+        }
+        if let Ok(value) = annot.get(b"C") {
+            need!(
+                UnsupportedStructure,
+                valid_number_array(b_obj(doc, value)?, None),
+                "annotation C is not a number array"
+            );
+        }
+        if let Ok(value) = annot.get(b"F") {
+            need!(
+                UnsupportedStructure,
+                b_obj(doc, value)?.as_i64().is_ok(),
+                "annotation F is not an integer"
+            );
+        }
         out.push(BExpectedAnnot {
             subtype,
             rect,
@@ -623,9 +644,11 @@ fn b_web_link(doc: &Document, annot: &Dictionary) -> Res<Option<(Object, Vec<u8>
         return Ok(None);
     };
     let rect = b_obj(doc, rect_obj)?.clone();
-    if !matches!(rect, Object::Array(_)) {
-        return Ok(None);
-    }
+    need!(
+        UnsupportedStructure,
+        valid_number_array(&rect, Some(4)),
+        "link Rect is not four numbers"
+    );
     Ok(Some((rect, bytes.clone())))
 }
 

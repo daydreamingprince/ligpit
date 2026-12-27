@@ -319,6 +319,17 @@ impl<'a> BOutputChecker<'a> {
                 }
                 for (key, value) in dict.iter() {
                     if matches!(key.as_slice(), b"AS" | b"C" | b"F") {
+                        let valid = match key.as_slice() {
+                            b"AS" => matches!(self.resolve(value)?, Object::Name(_)),
+                            b"C" => valid_number_array(self.resolve(value)?, None),
+                            b"F" => matches!(self.resolve(value)?, Object::Integer(_)),
+                            _ => true,
+                        };
+                        need!(
+                            UnexpectedStructure,
+                            valid,
+                            "annotation support field has the wrong type"
+                        );
                         self.validate_support(value, 1)?;
                     }
                 }
