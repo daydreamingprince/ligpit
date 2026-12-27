@@ -406,16 +406,78 @@ for (const theme of ['light', 'dark'] as const) {
   });
 }
 
-test('an empty folder says what to do', async ({ page }) => {
+test('first use with no filed amounts says what to do', async ({ page }) => {
   await openMoney(page, { book: { today: '2026-12-23', papers: [], doubles: [], problems: [] } });
+  await expect(receipt(page)).toContainText('Spending · December 2026');
   await expect(receipt(page)).toContainText('Nothing to print yet.');
-  await expect(receipt(page)).toContainText('Drop a receipt or bill in this window.');
+  await expect(receipt(page)).toContainText('Drop a receipt or bill in this window. It prints here once it’s filed.');
+  await expect(receipt(page)).not.toContainText('Not complete');
+  await expect(receipt(page).locator('.mp-line')).toHaveCount(0);
   await expect(page.getByRole('button', { name: 'Save CSV' })).toHaveCount(0);
   await page.keyboard.press('y');
   await expect(receipt(page).locator('.mp-month')).toHaveCount(12);
+  await page.keyboard.press('y');
+  await expect(receipt(page)).toContainText('Nothing to print yet.');
   await page.keyboard.press('s');
   await page.keyboard.press('Escape');
   await expect(page.getByRole('group', { name: 'Drawers' })).toBeVisible();
+});
+
+test('first use with one amount shows its month and year', async ({ page }) => {
+  const ONE: Book = {
+    today: '2026-12-23',
+    papers: [paper(1, '2026-12-21', 'Kopi Alon', '28500')],
+    doubles: [],
+    problems: [],
+  };
+  await openMoney(page, { book: ONE });
+  await expect(receipt(page)).toContainText('From papers you filed. Nothing else.');
+  await expect(receipt(page)).toContainText('Made from 1 paper in your folder.');
+  await expect(receipt(page)).toContainText('No counted papers in November.');
+  await expect(receipt(page)).not.toContainText('Nothing to print yet.');
+  await expect(receipt(page).locator('.mp-line')).toHaveCount(1);
+  await expect(page.getByRole('button', { name: /^Kopi Alon,/ })).toContainText('₱285.00');
+  await expect(total(page, 'TOTAL PHP')).toHaveText('₱285.00');
+  await expect(page.getByRole('button', { name: 'Save CSV' })).toBeVisible();
+  await page.getByRole('button', { name: 'Year', exact: true }).click();
+  await expect(receipt(page).locator('.mp-month')).toHaveCount(12);
+  await expect(total(page, '2026 PHP')).toHaveText('₱285.00');
+  await expect(page.getByRole('button', { name: /^December, ₱285\.00, 1 paper/ })).toBeVisible();
+  await page.getByRole('button', { name: /^December, ₱285\.00, 1 paper/ }).click();
+  await expect(total(page, 'TOTAL PHP')).toHaveText('₱285.00');
+});
+
+test('first use with only unread papers says so and does not call the folder empty', async ({ page }) => {
+  const UNREAD_ONLY: Book = {
+    today: '2026-12-23',
+    papers: [],
+    doubles: [],
+    problems: [
+      { id: 90, name: 'torn.png', reason: 'damaged' },
+      { id: 91, name: 'from-later.png', reason: 'newer' },
+      { id: 92, name: 'locked.pdf', reason: 'unread' },
+    ],
+  };
+  await openMoney(page, { book: UNREAD_ONLY });
+  await expect(receipt(page)).toContainText('Not complete: 3 papers couldn’t be read.');
+  await expect(receipt(page)).toContainText('No papers dated December 2026.');
+  await expect(receipt(page)).toContainText('torn.png: its saved amount is damaged.');
+  await expect(receipt(page)).toContainText('from-later.png: saved by a newer Ligpit. Update Ligpit to count it.');
+  await expect(receipt(page)).toContainText('locked.pdf: it couldn’t be opened.');
+  await expect(receipt(page)).not.toContainText('Nothing to print yet.');
+  await expect(receipt(page).locator('.mp-line')).toHaveCount(0);
+  const waiting = side(page).getByRole('region', { name: '3 papers couldn’t be read' });
+  await expect(waiting).toBeVisible();
+  await expect(waiting).toContainText('The totals may not be complete.');
+  await expect(waiting).toContainText('torn.png');
+  await expect(waiting).toContainText('from-later.png');
+  await expect(waiting).toContainText('locked.pdf');
+  await expect(page.getByRole('button', { name: 'Save CSV' })).toHaveCount(0);
+  await page.getByRole('button', { name: 'Year', exact: true }).click();
+  await expect(receipt(page).locator('.mp-month')).toHaveCount(12);
+  await expect(receipt(page)).toContainText('Not complete: 3 papers couldn’t be read.');
+  await expect(receipt(page)).not.toContainText('Nothing to print yet.');
+  await expect(total(page, 'Ligpit')).toHaveText('0.00');
 });
 
 test('5,000 papers open and scroll without a stall', async ({ page }, info) => {
