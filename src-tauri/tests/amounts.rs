@@ -4165,3 +4165,11 @@ fn a_void_or_declined_slip_is_marked_to_check() {
     let small_print = read_receipt("Shop\nTOTAL PHP 45.00\nVOID WHERE PROHIBITED");
     assert!(!small_print.amount_needs_check);
 }
+
+#[test]
+fn an_international_phone_number_is_not_an_amount() {
+    for number in ["+63 917 555 1234", "+44 20 7946 0958", "+1 202 555 0147"] {
+        let reading = read_receipt(&format!("Shop\nTOTAL\n{number}"));
+        assert_eq!(reading.total_minor, None, "{number}");
+    }
+}

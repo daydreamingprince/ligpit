@@ -5575,7 +5575,8 @@ fn line_looks_like_phone(info: &LineInfo) -> bool {
             continue;
         }
         any_text = true;
-        if trimmed.starts_with('0') {
+        // A leading "+" is a country code, as telling as a leading zero.
+        if trimmed.starts_with('0') || trimmed.starts_with('+') {
             any_leading_zero = true;
         }
         for ch in trimmed.chars() {
@@ -5720,7 +5721,8 @@ fn collect_candidates(infos: &[LineInfo]) -> (Vec<LabeledCandidate>, Vec<RawAmou
                     unlabeled.push((line_index, amount.raw.clone()));
                 }
             }
-        } else if info.spans.is_empty() && !info.amounts.is_empty() {
+        } else if info.spans.is_empty() && !info.amounts.is_empty() && !line_looks_like_phone(info)
+        {
             for amount in &info.amounts {
                 unlabeled.push((line_index, amount.raw.clone()));
             }
