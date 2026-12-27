@@ -1,15 +1,19 @@
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
-import { LOSSES, REFUSALS, refusalCode, type Loss, type PdfCore, type SavePdfs } from './core';
+import { FONT_WARNING_TEXT, LOSSES, REFUSALS, refusalCode, type Loss, type PdfCore, type SavePdfs } from './core';
 import { PdfDesk } from './PdfDesk';
 
 // Pages are not drawn here: the image never arrives.
-const core = (savePdfs: SavePdfs, { folder = 'Bills/2026', losses = [] as Loss[], pages = 2 } = {}): PdfCore => ({
+const core = (
+  savePdfs: SavePdfs,
+  { folder = 'Bills/2026', losses = [] as Loss[], pages = 2, ...more }: { folder?: string; losses?: Loss[]; pages?: number } & Partial<PdfCore> = {},
+): PdfCore => ({
   listPdfs: async () => [{ id: 'a', name: 'bill.pdf', folder, pages, locked: false }],
   openPdf: async () => ({ pages: Array.from({ length: pages }, (_, index) => ({ paper: 'a', index, damaged: false })), losses }),
   pageImage: () => new Promise<ArrayBuffer>(() => {}),
   closePdfs: async () => {},
   savePdfs,
+  ...more,
 });
 const saved = async () => ['bill_copy.pdf'];
 const refusing = (code: string) => async () => Promise.reject({ code });
@@ -56,6 +60,99 @@ test('a file from the Inbox is said to be on the desk', async () => {
   render(<PdfDesk core={core(saved, { folder: 'Inbox' })} start={['a']} />);
   fireEvent.click(await save());
   expect(await screen.findByText('Saved the new file on your desk')).toBeTruthy();
+  expect(within(screen.getByText('Saved the new file on your desk').parentElement!).queryByRole('button', { name: /Undo/ })).toBeNull();
+});
+
+test('a shared-font warning waits for Save anyway and places the same job', async () => {
+  const jobIds: string[] = [];
+  const savePdfs = vi.fn<SavePdfs>(async (_files, job) => {
+    jobIds.push(job!.id);
+    return Promise.reject({ code: 'needsFontWarning' });
+  });
+  let finish!: (names: string[]) => void;
+  const placePdfSave = vi.fn((_jobId: string) => new Promise<string[]>((resolve) => { finish = resolve; }));
+  const cancelPdfSave = vi.fn(async () => {});
+  render(<PdfDesk core={core(savePdfs, { placePdfSave, cancelPdfSave })} start={['a']} />);
+  fireEvent.click(await save());
+
+  const card = await screen.findByRole('alert');
+  expect(card.className).toBe('pdf-refused');
+  expect(within(card).getByRole('heading', { name: 'Some letter shapes stay in the file.' })).toBeTruthy();
+  expect(within(card).getByText(FONT_WARNING_TEXT)).toBeTruthy();
+  expect(FONT_WARNING_TEXT).toBe('The pages you left out will not be in the new file. But the letter shapes they used may stay inside it. Someone with special tools could see which letters were used, and could sometimes work out a short code or a name. If that matters, do not share this file.');
+  expect(within(card).getByRole('button', { name: 'Save anyway' })).toBeTruthy();
+  expect(within(card).getByRole('button', { name: 'Cancel' })).toBeTruthy();
+  expect(card).toHaveFocus();
+  expect(jobIds).toHaveLength(1);
+  expect(jobIds[0]).toBeTruthy();
+  expect(placePdfSave).not.toHaveBeenCalled();
+
+  fireEvent.click(within(card).getByRole('button', { name: 'Save anyway' }));
+  expect(placePdfSave).toHaveBeenCalledWith(jobIds[0]);
+  expect(await screen.findByText('Checking the new file…')).toBeTruthy();
+  await act(async () => finish(['bill_copy.pdf']));
+  expect(await screen.findByText('Saved the new file in Bills/2026')).toBeTruthy();
+  expect(cancelPdfSave).not.toHaveBeenCalled();
+});
+
+test('cancelling a shared-font warning drops the job and saves nothing', async () => {
+  const savePdfs = vi.fn<SavePdfs>(async () => Promise.reject({ code: 'needsFontWarning' }));
+  const cancelPdfSave = vi.fn(async () => {});
+  const placePdfSave = vi.fn(async () => ['bill_copy.pdf']);
+  render(<PdfDesk core={core(savePdfs, { placePdfSave, cancelPdfSave })} start={['a']} />);
+  fireEvent.click(await save());
+  const card = await screen.findByRole('alert');
+  expect(within(card).getByRole('button', { name: 'Cancel' })).toBeTruthy();
+  fireEvent.click(within(card).getByRole('button', { name: 'Cancel' }));
+  await waitFor(() => expect(cancelPdfSave).toHaveBeenCalledWith(savePdfs.mock.calls[0]![1]!.id));
+  await waitFor(() => expect(screen.getByRole('alert').textContent).toBe(REFUSALS.cancelled));
+  expect(placePdfSave).not.toHaveBeenCalled();
+  expect(screen.getByRole('button', { name: 'Save as a new file' })).toBeTruthy();
+  expect(screen.queryByText('Saved the new file in Bills/2026')).toBeNull();
+});
+
+test('Escape cancels a shared-font warning', async () => {
+  const savePdfs = vi.fn<SavePdfs>(async () => Promise.reject({ code: 'needsFontWarning' }));
+  const cancelPdfSave = vi.fn(async () => {});
+  render(<PdfDesk core={core(savePdfs, { cancelPdfSave, placePdfSave: vi.fn(async () => ['bill_copy.pdf']) })} start={['a']} />);
+  fireEvent.click(await save());
+  const card = await screen.findByRole('alert');
+  fireEvent.keyDown(card, { key: 'Escape' });
+  await waitFor(() => expect(cancelPdfSave).toHaveBeenCalledWith(savePdfs.mock.calls[0]![1]!.id));
+  await waitFor(() => expect(screen.getByRole('alert').textContent).toBe(REFUSALS.cancelled));
+  expect(screen.getByRole('button', { name: 'Save as a new file' })).toBeTruthy();
+});
+
+test('Undo takes a saved file back and returns to the form with a notice', async () => {
+  let jobId = '';
+  const savePdfs = vi.fn<SavePdfs>(async (_files, job) => {
+    jobId = job!.id;
+    return ['bill_copy.pdf'];
+  });
+  const undoPdfSave = vi.fn(async () => ['bill_copy.pdf']);
+  render(<PdfDesk core={core(savePdfs, { undoPdfSave })} start={['a']} />);
+  fireEvent.click(await save());
+  await screen.findByText('Saved the new file in Bills/2026');
+  const done = document.querySelector<HTMLElement>('.pdf-done')!;
+  fireEvent.click(within(done).getByRole('button', { name: 'Undo' }));
+  expect(undoPdfSave).toHaveBeenCalledWith(jobId);
+  expect(await screen.findByText('Undone. The new file is no longer in your folder.')).toBeTruthy();
+  await waitFor(() => expect(screen.queryByText('Saved the new file in Bills/2026')).toBeNull());
+  expect(screen.getByRole('button', { name: 'Save as a new file' })).toBeTruthy();
+});
+
+test('an Undo that cannot take the file back says why and keeps it saved', async () => {
+  expect(REFUSALS.undoUnavailable).toBe("Couldn't undo. The file has since moved or changed, so it stays where it is.");
+  for (const code of ['undoUnavailable', 'noTrash']) {
+    render(<PdfDesk core={core(async () => ['bill_copy.pdf'], { undoPdfSave: refusing(code) })} start={['a']} />);
+    fireEvent.click(await save());
+    await screen.findByText('Saved the new file in Bills/2026');
+    const done = document.querySelector<HTMLElement>('.pdf-done')!;
+    fireEvent.click(within(done).getByRole('button', { name: 'Undo' }));
+    await waitFor(() => expect(screen.getByRole('alert').textContent).toBe(REFUSALS.undoUnavailable));
+    expect(screen.getByText('Saved the new file in Bills/2026')).toBeTruthy();
+    cleanup();
+  }
 });
 
 test('only what the file really has is listed as lost', async () => {
@@ -151,13 +248,13 @@ test('page counts come for visible rows only, in small groups, and stop when the
   const observers: { callback: IntersectionObserverCallback; targets: Element[] }[] = [];
   vi.stubGlobal('IntersectionObserver', class {
     targets: Element[] = [];
-    constructor(private callback: IntersectionObserverCallback) { observers.push({ callback, targets: this.targets }); }
+    constructor(callback: IntersectionObserverCallback) { observers.push({ callback, targets: this.targets }); }
     observe(el: Element) { this.targets.push(el); }
     disconnect() {}
   });
   const listPdfs = async () => Array.from({ length: 30 }, (_, i) => ({ id: String(i), name: `paper-${i}.pdf`, folder: 'Inbox', pages: null, locked: false }));
   let release!: (value: { id: string; pages: number | null; locked: boolean }[]) => void;
-  const paperStates = vi.fn((ids: string[]) => new Promise<{ id: string; pages: number | null; locked: boolean }[]>((done) => { release = done; }));
+  const paperStates = vi.fn((_ids: string[]) => new Promise<{ id: string; pages: number | null; locked: boolean }[]>((done) => { release = done; }));
   const view = render(<PdfDesk core={{ ...core(saved), listPdfs, paperStates }} />);
   await screen.findByRole('button', { name: /paper-0/ });
   const row = screen.getByRole('button', { name: /paper-0/ });

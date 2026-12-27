@@ -38,8 +38,8 @@ test('a PDF on the desk offers PDF pages beside File it, with the split hint', a
   expect(screen.getByRole('heading', { name: 'PDF pages' })).toBeTruthy();
   expect(core.called('list_pdfs')).toHaveLength(1);
   expect(core.called('open_pdf')).toEqual([{ id: '1' }]);
-  expect(screen.getByText('This PDF has one page. You can turn it.')).toBeTruthy();
-  expect(screen.queryByRole('button', { name: /Save/ })).toBeNull();
+  expect(screen.getByText('This PDF has one page. You can turn it and save a copy.')).toBeTruthy();
+  expect(screen.getByRole('button', { name: 'Save as a new file' })).toBeTruthy();
 
   // The desk's keys stay out of the way while PDF pages has the screen.
   fireEvent.keyDown(document.activeElement ?? window, { key: 'k', metaKey: true });

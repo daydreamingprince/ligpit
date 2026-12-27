@@ -1,7 +1,7 @@
 // PDF pages on the desk. The one idea: what lies on the desk is the new file, page by page,
 // and each run of pages between cuts is one file.
 import { useEffect, useMemo, useReducer, useRef, useState, type KeyboardEvent, type PointerEvent } from 'react';
-import { LOSSES, REFUSALS, refusalCode, type Loss, type OpenPdf, type PdfCore, type PdfPaper, type PdfPaperState, type RefusalCode } from './core';
+import { FONT_WARNING_TEXT, LOSSES, REFUSALS, refusalCode, type Loss, type OpenPdf, type PdfCore, type PdfPaper, type PdfPaperState, type RefusalCode } from './core';
 import { EMPTY, files, removed, step, type Sheet } from './layout';
 import { Filed } from './Filed';
 import { PageImage } from './PageImage';
@@ -17,6 +17,8 @@ interface Press { x: number; y: number; at: number; dragging: boolean }
 const pagesText = (n: number) => (n === 1 ? '1 page' : `${n.toLocaleString('en')} pages`);
 const papersIn = (run: Sheet[]) => new Set(run.map((s) => s.paper)).size;
 const stemOf = (name: string) => name.replace(/\.pdf$/i, '');
+let jobCount = 0;
+const newJobId = () => `pdf-${Date.now().toString(36)}-${++jobCount}`;
 
 export function PdfDesk({ core, start = [], onExit = () => {} }: { core: PdfCore; start?: string[]; onExit?: () => void }) {
   const [papers, setPapers] = useState<PdfPaper[]>([]);
@@ -258,12 +260,16 @@ function Table({ core, papers, opened, layout, send, onBack, onExit, onAgain }: 
   const [focus, setFocus] = useState(0);
   const [anchor, setAnchor] = useState(0);
   const [names, setNames] = useState<Record<string, string>>({});
-  const [saved, setSaved] = useState<string[] | null>(null);
+  const [saved, setSaved] = useState<{ jobId: string; names: string[] } | null>(null);
   const [saving, setSaving] = useState<{ done: number; total: number } | null>(null);
+  const [warning, setWarning] = useState<{ jobId: string; total: number } | null>(null);
+  const [undoing, setUndoing] = useState(false);
+  const [undoTrouble, setUndoTrouble] = useState<RefusalCode | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
   const [trouble, setTrouble] = useState<RefusalCode | null>(null);
   const job = useRef<AbortController | null>(null);
   const slip = useRef<HTMLElement>(null);
-  const busy = saving !== null;
+  const busy = saving !== null || warning !== null || undoing;
   const [drag, setDrag] = useState<{ place: number | null; x: number; y: number } | null>(null);
   const drop = drag?.place ?? null;
   const desk = useRef<HTMLDivElement>(null);
@@ -315,11 +321,16 @@ function Table({ core, papers, opened, layout, send, onBack, onExit, onAgain }: 
     desk.current?.querySelector<HTMLElement>('[data-at="0"]')?.focus({ preventScroll: true });
   }, []);
   useEffect(() => {
-    if (trouble) slip.current?.querySelector<HTMLElement>('.pdf-refused, .pdf-act .primary, .pdf-act button')?.focus();
-  }, [trouble]);
+    if (trouble || warning) slip.current?.querySelector<HTMLElement>('.pdf-refused, .pdf-act .primary, .pdf-act button')?.focus();
+  }, [trouble, warning]);
+  useEffect(() => {
+    if (undoTrouble) slip.current?.querySelector<HTMLElement>('.pdf-done button')?.focus();
+  }, [undoTrouble]);
   useEffect(() => {
     setSaved(null);
     setTrouble(null);
+    setUndoTrouble(null);
+    setNotice(null);
   }, [sheets]);
   // Leaving the screen stops a save that is still running.
   useEffect(() => () => job.current?.abort(), []);
@@ -385,7 +396,8 @@ function Table({ core, papers, opened, layout, send, onBack, onExit, onAgain }: 
   const keys = (e: KeyboardEvent) => {
     if (e.key === 'Escape') {
       e.preventDefault();
-      if (busy) job.current?.abort();
+      if (warning) void cancelWarning();
+      else if (busy) job.current?.abort();
       else if (drag) dragStop();
       else if (refusedContent) { setTrouble(null); go(at); }
       else onBack();
@@ -485,18 +497,77 @@ function Table({ core, papers, opened, layout, send, onBack, onExit, onAgain }: 
     const savePdfs = core.savePdfs;
     if (!savePdfs || job.current) return;
     const mine = (job.current = new AbortController());
+    const id = newJobId();
     setTrouble(null);
+    setUndoTrouble(null);
+    setNotice(null);
+    setSaved(null);
     setSaving({ done: 0, total: sheets.length });
     try {
-      setSaved(await savePdfs(
-        runs.map((run, i) => ({ name: nameOf(run, i), folder, pages: run.map(({ paper, index, turn }) => ({ paper, index, turn })) })),
-        { signal: mine.signal, progress: (done, total) => setSaving({ done, total }) },
-      ));
+      setSaved({
+        jobId: id,
+        names: await savePdfs(
+          runs.map((run, i) => ({ name: nameOf(run, i), folder, pages: run.map(({ paper, index, turn }) => ({ paper, index, turn })) })),
+          { id, signal: mine.signal, progress: (done, total) => setSaving({ done, total }) },
+        ),
+      });
     } catch (error) {
-      setTrouble(mine.signal.aborted ? 'cancelled' : refusalCode(error, 'saveFailed'));
+      if (mine.signal.aborted) setTrouble('cancelled');
+      else {
+        const code = refusalCode(error, 'saveFailed');
+        if (code === 'needsFontWarning') setWarning({ jobId: id, total: sheets.length });
+        else setTrouble(code);
+      }
     }
     job.current = null;
     setSaving(null);
+  };
+
+  const saveAnyway = async () => {
+    const place = core.placePdfSave;
+    if (!place || !warning || job.current) return;
+    const pending = warning;
+    const mine = (job.current = new AbortController());
+    const stop = () => { void core.cancelPdfSave?.(pending.jobId).catch(() => undefined); };
+    mine.signal.addEventListener('abort', stop, { once: true });
+    setWarning(null);
+    setTrouble(null);
+    setNotice(null);
+    setSaving({ done: pending.total, total: pending.total });
+    try {
+      const names = await place(pending.jobId);
+      if (mine.signal.aborted) setTrouble('cancelled');
+      else setSaved({ jobId: pending.jobId, names });
+    } catch (error) {
+      setTrouble(mine.signal.aborted ? 'cancelled' : refusalCode(error, 'saveFailed'));
+    }
+    mine.signal.removeEventListener('abort', stop);
+    job.current = null;
+    setSaving(null);
+  };
+
+  const cancelWarning = async () => {
+    if (!warning) return;
+    const { jobId } = warning;
+    try { await core.cancelPdfSave?.(jobId); } catch { /* The warning still closes. */ }
+    setWarning(null);
+    setTrouble('cancelled');
+  };
+
+  const undo = async () => {
+    const undoPdfSave = core.undoPdfSave;
+    if (!undoPdfSave || !saved || undoing) return;
+    setUndoing(true);
+    setUndoTrouble(null);
+    try {
+      await undoPdfSave(saved.jobId);
+      const count = saved.names.length;
+      setSaved(null);
+      setNotice(count === 1 ? 'Undone. The new file is no longer in your folder.' : 'Undone. The new files are no longer in your folder.');
+    } catch (error) {
+      setUndoTrouble(refusalCode(error, 'undoUnavailable'));
+    }
+    setUndoing(false);
   };
   // A file from the Inbox stays on the desk; it has no drawer.
   const onDesk = folder.split('/')[0] === 'Inbox';
@@ -594,6 +665,13 @@ function Table({ core, papers, opened, layout, send, onBack, onExit, onAgain }: 
               <p>Or make the smaller file yourself: open {used.length > 1 ? 'each original' : 'the original'} in your usual PDF reader, print only the pages you want, and choose to save as PDF.</p>
               <button type="button" className="secondary" onClick={() => { setTrouble(null); refocus.current = true; }}>Back to the pages <kbd>Esc</kbd></button>
             </div>
+          ) : warning ? (
+            <div className="pdf-refused" role="alert" tabIndex={-1}>
+              <h2>{REFUSALS.needsFontWarning}</h2>
+              <p>{FONT_WARNING_TEXT}</p>
+              <button type="button" className="primary" disabled={typeof core.placePdfSave !== 'function'} onClick={() => void saveAnyway()}>Save anyway</button>
+              <button type="button" className="secondary" onClick={() => void cancelWarning()}>Cancel</button>
+            </div>
           ) : (
             <>
               <h2>{runs.length > 1 ? `${runs.length} new files` : 'One new file'}</h2>
@@ -608,7 +686,7 @@ function Table({ core, papers, opened, layout, send, onBack, onExit, onAgain }: 
                   <label key={run[0]!.key}>
                     <span>{runs.length > 1 ? `Name of file ${i + 1}` : 'Name'} · {pagesText(run.length)}</span>
                     <span className="pdf-name">
-                      <NameField disabled={busy} value={nameOf(run, i)} onChange={(value) => { setNames({ ...names, [run[0]!.key]: value }); setSaved(null); }} />
+                      <NameField disabled={busy} value={nameOf(run, i)} onChange={(value) => { setNames({ ...names, [run[0]!.key]: value }); setSaved(null); setNotice(null); }} />
                       <span className="mono">.pdf</span>
                     </span>
                   </label>
@@ -623,13 +701,22 @@ function Table({ core, papers, opened, layout, send, onBack, onExit, onAgain }: 
                 </p>
               )}
               {saved ? (
-                <div className="pdf-done" role="status" tabIndex={-1}>
-                  <Filed core={core} page={sheets[0]!} shelf={folder.split('/')[0]!} drawer={!onDesk} />
-                  <p>Saved {saved.length === 1 ? 'the new file' : `${saved.length} new files`} {onDesk ? 'on your desk' : `in ${folder}`}</p>
-                  {saved.map((name) => <p key={name} className="mono">{breakable(name)}</p>)}
-                </div>
+                <>
+                  <div className="pdf-done" role="status" tabIndex={-1}>
+                    <Filed core={core} page={sheets[0]!} shelf={folder.split('/')[0]!} drawer={!onDesk} />
+                    <p>Saved {saved.names.length === 1 ? 'the new file' : `${saved.names.length} new files`} {onDesk ? 'on your desk' : `in ${folder}`}</p>
+                    {saved.names.map((name) => <p key={name} className="mono">{breakable(name)}</p>)}
+                    {core.undoPdfSave && (
+                      <button type="button" className="secondary" disabled={undoing} onClick={() => void undo()}>
+                        {undoing ? 'Undoing…' : 'Undo'}
+                      </button>
+                    )}
+                  </div>
+                  {undoTrouble && <p className="pdf-warn" role="alert">{REFUSALS[undoTrouble]}</p>}
+                </>
               ) : canSave ? (
                 <div className="pdf-act">
+                  {notice && !trouble && <p role="status">{notice}</p>}
                   {trouble && <p className="pdf-warn" role="alert">{REFUSALS[trouble]}</p>}
                   {saving ? (
                     <>

@@ -1,6 +1,7 @@
+import { emit } from '@tauri-apps/api/event';
 import { clearMocks, mockIPC } from '@tauri-apps/api/mocks';
-import { afterEach, expect, test } from 'vitest';
-import { refusalCode } from './core';
+import { afterEach, expect, test, vi } from 'vitest';
+import { refusalCode, type NewFile } from './core';
 import { realCore } from './real';
 
 afterEach(clearMocks);
@@ -40,6 +41,56 @@ test('the real core asks the app commands for papers, pages and closing', async 
   ]);
 });
 
-test('the real core does not offer saving yet', () => {
-  expect('savePdfs' in realCore()).toBe(false);
+test('the real core saves, follows only its job, cancels on stop, and places or undoes a job', async () => {
+  const calls: { cmd: string; args: Record<string, unknown> }[] = [];
+  const pending = new Map<string, { resolve: (names: string[]) => void; reject: (error: unknown) => void }>();
+  mockIPC((cmd, args) => {
+    calls.push({ cmd, args: args as Record<string, unknown> });
+    const jobId = (args as { jobId?: string }).jobId ?? '';
+    if (cmd === 'save_pdfs') return new Promise<string[]>((resolve, reject) => { pending.set(jobId, { resolve, reject }); });
+    if (cmd === 'place_pdf_save') return ['bill_copy.pdf'];
+    if (cmd === 'cancel_pdf_job') return null;
+    if (cmd === 'undo_pdf_save') return ['bill_copy.pdf'];
+  }, { shouldMockEvents: true });
+  const core = realCore();
+  expect(core.savePdfs).toBeTypeOf('function');
+  expect(core.placePdfSave).toBeTypeOf('function');
+  expect(core.cancelPdfSave).toBeTypeOf('function');
+  expect(core.undoPdfSave).toBeTypeOf('function');
+
+  const files: NewFile[] = [{ name: 'bill_copy', folder: 'Bills/2026', pages: [{ paper: '7', index: 0, turn: 0 }] }];
+  const progress = vi.fn();
+  const saving = core.savePdfs!(files, { id: 'job-a', signal: new AbortController().signal, progress });
+  await vi.waitFor(() => expect(calls.map((call) => call.cmd)).toContain('save_pdfs'));
+  expect(calls.find((call) => call.cmd === 'save_pdfs')).toEqual({ cmd: 'save_pdfs', args: { files, jobId: 'job-a' } });
+  await emit('pdf-save-progress', { jobId: 'other', done: 1, total: 2 });
+  expect(progress).not.toHaveBeenCalled();
+  await emit('pdf-save-progress', { jobId: 'job-a', done: 1, total: 2 });
+  expect(progress).toHaveBeenCalledWith(1, 2);
+  pending.get('job-a')!.resolve(['bill_copy.pdf']);
+  await expect(saving).resolves.toEqual(['bill_copy.pdf']);
+  await emit('pdf-save-progress', { jobId: 'job-a', done: 2, total: 2 });
+  expect(progress).toHaveBeenCalledTimes(1);
+
+  const stop = new AbortController();
+  const cancelling = core.savePdfs!(files, { id: 'job-b', signal: stop.signal, progress: vi.fn() });
+  await vi.waitFor(() => expect(pending.has('job-b')).toBe(true));
+  stop.abort();
+  await vi.waitFor(() => expect(calls).toContainEqual({ cmd: 'cancel_pdf_job', args: { jobId: 'job-b' } }));
+  pending.get('job-b')!.reject({ code: 'cancelled' });
+  const cancelled = await cancelling.catch((reason: unknown) => reason);
+  expect(refusalCode(cancelled, 'saveFailed')).toBe('cancelled');
+
+  const warned = core.savePdfs!(files, { id: 'job-c', signal: new AbortController().signal, progress: vi.fn() });
+  await vi.waitFor(() => expect(pending.has('job-c')).toBe(true));
+  pending.get('job-c')!.reject({ code: 'needsFontWarning' });
+  const warning = await warned.catch((reason: unknown) => reason);
+  expect(refusalCode(warning, 'saveFailed')).toBe('needsFontWarning');
+
+  await expect(core.placePdfSave!('job-c')).resolves.toEqual(['bill_copy.pdf']);
+  await core.cancelPdfSave!('job-a');
+  await expect(core.undoPdfSave!('job-c')).resolves.toEqual(['bill_copy.pdf']);
+  expect(calls).toContainEqual({ cmd: 'place_pdf_save', args: { jobId: 'job-c' } });
+  expect(calls).toContainEqual({ cmd: 'cancel_pdf_job', args: { jobId: 'job-a' } });
+  expect(calls).toContainEqual({ cmd: 'undo_pdf_save', args: { jobId: 'job-c' } });
 });

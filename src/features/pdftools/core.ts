@@ -7,7 +7,9 @@
 //   open_pdf(id, password?)              -> OpenPdf
 //   get_pdf_page_image(id, page, maxPx)  -> PNG bytes
 //   save_pdfs(files: NewFile[], jobId)   -> names written; sends progress (jobId, done, total)
-//   cancel_pdf_job(jobId)                -> nothing; save_pdfs then answers `cancelled`
+//   place_pdf_save(jobId)                -> names written, after a font warning kept the files aside
+//   cancel_pdf_job(jobId)                -> nothing; save_pdfs then answers `cancelled`, or drops kept files
+//   undo_pdf_save(jobId)                 -> names taken back
 //   close_pdfs(ids)                      -> nothing; forgets passwords and frees memory
 //
 // What save_pdfs must hold to:
@@ -56,6 +58,9 @@ export const LOSSES = {
 } as const;
 export type Loss = keyof typeof LOSSES;
 
+/** Read before placing a new file whose letter shapes came from pages that were left out. */
+export const FONT_WARNING_TEXT = 'The pages you left out will not be in the new file. But the letter shapes they used may stay inside it. Someone with special tools could see which letters were used, and could sometimes work out a short code or a name. If that matters, do not share this file.';
+
 export interface OpenPdf {
   pages: PdfPage[];
   /** Only what this paper really has. `password` is set when it was locked. */
@@ -69,6 +74,8 @@ export interface NewFile {
 }
 
 export interface SaveJob {
+  /** Names this save for progress, a font warning, a cancel or Undo. */
+  id: string;
   signal: AbortSignal;
   /** Pages copied so far, of all the pages to copy. At done === total the check begins. */
   progress: (done: number, total: number) => void;
@@ -83,6 +90,7 @@ export const REFUSALS = {
   // open_pdf and save_pdfs
   fileMoved: 'A file was moved or changed since you chose it. Nothing was saved. Choose the papers again.',
   // save_pdfs
+  needsFontWarning: 'Some letter shapes stay in the file.',
   removedContentRemains: 'Part of a page you left out may still be inside the new file, so Ligpit did not hand it over.',
   cannotRemoveSafely: 'Ligpit cannot remove pages from this PDF safely. Nothing was saved. Your PDF has not changed.',
   pageOutOfRange: "This page isn't in the file.",
@@ -90,6 +98,8 @@ export const REFUSALS = {
   diskFull: 'The disk is full, so nothing was saved. Free some space, then save again.',
   cancelled: 'Cancelled. No new file was saved.',
   saveFailed: 'It could not be saved. No new file was made.',
+  // undo_pdf_save
+  undoUnavailable: "Couldn't undo. The file has since moved or changed, so it stays where it is.",
 } as const;
 export type RefusalCode = keyof typeof REFUSALS;
 
@@ -112,6 +122,13 @@ export interface PdfCore {
   closePdfs(ids: string[]): Promise<void>;
   /** Writes new files only, all or none. A taken name gets a number. Returns the names written.
    *  A stopped save leaves nothing behind and rejects with `cancelled`.
-   *  Not built in the real core yet, so saving is not offered. */
+   *  When letter shapes from left-out pages stay, rejects with `needsFontWarning` and keeps
+   *  the checked files aside for `placePdfSave` or `cancelPdfSave`. */
   savePdfs?: SavePdfs;
+  /** Places the checked files kept aside after a font warning. Returns the names written. */
+  placePdfSave?(jobId: string): Promise<string[]>;
+  /** Drops files kept after a warning, or stops placing them. */
+  cancelPdfSave?(jobId: string): Promise<void>;
+  /** Takes a saved job's new files back. Returns the names taken back. */
+  undoPdfSave?(jobId: string): Promise<string[]>;
 }
