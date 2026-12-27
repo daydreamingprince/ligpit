@@ -1,6 +1,6 @@
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import type { Book, BookPaper, MoneyCore } from './core';
+import { tauriCore, type Book, type BookPaper, type MoneyCore } from './core';
 import { MoneyBook } from './MoneyBook';
 
 vi.mock('../desk/PageCanvas', () => ({ PageCanvas: () => null }));
@@ -20,8 +20,6 @@ async function open(book: Partial<Book>, over: Partial<MoneyCore> = {}) {
     undo: vi.fn(async () => {}),
     decide: vi.fn(async () => {}),
     saveCsv: vi.fn(async () => null),
-    savePdf: vi.fn(async () => null),
-    print: vi.fn(async () => {}),
     ...over,
   };
   await act(async () => void render(<MoneyBook core={core} onLook={() => {}} onBack={() => {}} />));
@@ -78,4 +76,16 @@ describe('papers that could not be read', () => {
     expect(screen.getByText('A saved answer about two payments couldn’t be read. Ligpit may ask you again.')).toBeTruthy();
     expect(screen.getByRole('article', { name: /Spending/ }).textContent).not.toContain('Not complete');
   });
+});
+
+it('offers no PDF and no printing while the app has neither', async () => {
+  vi.spyOn(window, 'print').mockImplementation(() => {});
+  await open({ papers: [paper()] });
+  expect(screen.getByRole('button', { name: 'Save CSV' })).toBeTruthy();
+  expect(screen.queryByRole('button', { name: 'Print' })).toBeNull();
+  expect(screen.queryByRole('button', { name: 'Save PDF' })).toBeNull();
+  // The key is left alone, and nothing is called.
+  expect(fireEvent.keyDown(window, { key: 'p', metaKey: true })).toBe(true);
+  expect(tauriCore.print).toBeUndefined();
+  expect(tauriCore.savePdf).toBeUndefined();
 });

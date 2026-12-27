@@ -13,12 +13,8 @@
  *   The core also finds the groups: same shop, amount and currency, close dates, or one reference.
  * - `money_save_csv(suggestedName, rows: string[][]) -> path | null`
  *   Opens the system Save dialog and writes the rows as CSV, with no cell that runs as a formula. `null` if the person cancels.
- * - `money_save_pdf(suggestedName, rows: SheetRow[]) -> path | null`
- *   Draws the rows as text (not a picture) on A4 with an embedded IBM Plex Mono, one column
- *   as wide as the receipt, new pages as needed, with "page n of m" at each foot.
- * - `money_print()`
- *   Calls the webview's own print, which opens the system print dialog. The print style of
- *   the page leaves only the receipt on the paper. `window.print()` alone does nothing on macOS.
+ * - `money_save_pdf(suggestedName, rows: SheetRow[]) -> path | null` and `money_print()`
+ *   are not built. The app's core leaves `savePdf` and `print` out, and the page then offers neither.
  */
 import { invoke } from '@tauri-apps/api/core';
 import { moneyDecideDouble, moneySet, moneyUndo, type MoneyDirection, type MoneyPaper, type MoneySetChanges, type PossibleDouble, type Shelf } from '../../lib/ipc';
@@ -53,8 +49,8 @@ export interface MoneyCore {
   undo(id: number): Promise<unknown>;
   decide(ids: number[], decision: PossibleDouble['decision']): Promise<unknown>;
   saveCsv(suggestedName: string, rows: string[][]): Promise<string | null>;
-  savePdf(suggestedName: string, rows: SheetRow[]): Promise<string | null>;
-  print(): Promise<unknown>;
+  savePdf?(suggestedName: string, rows: SheetRow[]): Promise<string | null>;
+  print?(): Promise<unknown>;
 }
 
 export const tauriCore: MoneyCore = {
@@ -63,6 +59,4 @@ export const tauriCore: MoneyCore = {
   undo: moneyUndo,
   decide: moneyDecideDouble,
   saveCsv: (suggestedName, rows) => invoke<string | null>('money_save_csv', { suggestedName, rows }),
-  savePdf: (suggestedName, rows) => invoke<string | null>('money_save_pdf', { suggestedName, rows }),
-  print: () => invoke<void>('money_print'),
 };

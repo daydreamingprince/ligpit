@@ -187,6 +187,7 @@ export function MoneyBook({ onLook, onBack, onAnnounce, covered: under, revision
     }
   };
   const print = () => {
+    if (!core.print) return;
     if (hidden) return tell('Uncover the amounts first. A printed copy shows them.', false);
     void core.print().catch(() => tell('The receipt couldn’t be printed. Try again.', false));
   };
@@ -199,7 +200,7 @@ export function MoneyBook({ onLook, onBack, onAnnounce, covered: under, revision
     const all = { ...parts[0]!, lines: parts.flatMap((p) => p.lines), waiting: waitingOnce };
     void save(() => core.saveCsv(`${fileName}.csv`, csvRows(all, unreadPapers(book))), 'The CSV couldn’t be saved. Try again.');
   };
-  const savePdf = () => void save(() => core.savePdf(`${fileName}.pdf`, rows), 'The PDF couldn’t be saved. Try again.');
+  const savePdf = () => void save(() => core.savePdf!(`${fileName}.pdf`, rows), 'The PDF couldn’t be saved. Try again.');
 
   useEffect(() => {
     const keys = (event: KeyboardEvent) => {
@@ -213,7 +214,7 @@ export function MoneyBook({ onLook, onBack, onAnnounce, covered: under, revision
         if (key === 'z') {
           event.preventDefault();
           if (!event.repeat) void undo();
-        } else if (key === 'p') {
+        } else if (key === 'p' && core.print) {
           event.preventDefault();
           print();
         }
@@ -387,11 +388,11 @@ export function MoneyBook({ onLook, onBack, onAnnounce, covered: under, revision
             <div>
               <h2 className="side-title">Keep a copy</h2>
               <div className="mp-copy">
-                <button type="button" className="secondary" aria-disabled={hidden} aria-keyshortcuts={shortcut('P')} onClick={print}>Print</button>
-                <button type="button" className="secondary" aria-disabled={hidden} onClick={savePdf}>Save PDF</button>
+                {core.print && <button type="button" className="secondary" aria-disabled={hidden} aria-keyshortcuts={shortcut('P')} onClick={print}>Print</button>}
+                {core.savePdf && <button type="button" className="secondary" aria-disabled={hidden} onClick={savePdf}>Save PDF</button>}
                 <button type="button" className="secondary" aria-disabled={hidden} onClick={saveCsv}>Save CSV</button>
               </div>
-              {hidden && <p className="mp-quiet">Uncover the amounts to print or save.</p>}
+              {hidden && <p className="mp-quiet">{core.print ? 'Uncover the amounts to print or save.' : 'Uncover the amounts to save.'}</p>}
             </div>
             <p className="mp-keys">
               <kbd>←</kbd> <kbd>→</kbd> {view} · <kbd>↑</kbd> <kbd>↓</kbd> lines · <kbd>Y</kbd> {view === 'year' ? 'month' : 'year'} · <kbd>I</kbd> money in · <kbd>H</kbd> cover
