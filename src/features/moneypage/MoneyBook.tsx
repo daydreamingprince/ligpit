@@ -1,0 +1,381 @@
+// The Money page: a month printed as one long receipt, what is left out of it beside it, and no charts.
+import { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
+import type { MoneySetChanges, PossibleDouble } from '../../lib/ipc';
+import type { Slip as Message } from '../desk/deskStore';
+import { PlaceHead } from '../shell/PlaceHead';
+import { shortcut } from '../shell/platform';
+import { Slip } from '../shell/Slip';
+import { tauriCore, type Book, type BookPaper, type MoneyCore } from './core';
+import { addMonths, csv, monthBook, monthName, monthsUsed, shopOf, why, type Way } from './ledger';
+import { amountOf, dayOf, Opened } from './Paper';
+import { Receipt } from './Receipt';
+import { Settle } from './Settle';
+import { monthSheet, notCounted, plural, WHY, yearSheet, type Layout } from './sheet';
+import '../money/money.css';
+import './moneypage.css';
+
+interface Props {
+  onLook: (id: number) => void;
+  onBack: () => void;
+  onAnnounce?: (text: string) => void;
+  /** A layer is over the page, so its keys are not the page's. */
+  covered?: boolean;
+  /** Something changed the papers, so the amounts are read again. */
+  revision?: number;
+  core?: MoneyCore;
+}
+
+const PROBLEM = 'Ligpit couldn’t read the amounts from your folder. Your files are safe.';
+
+export function MoneyBook({ onLook, onBack, onAnnounce, covered: under, revision, core = tauriCore }: Props) {
+  const [book, setBook] = useState<Book | null>(null);
+  const [problem, setProblem] = useState<string | null>(null);
+  const [picked, setPicked] = useState<string | null>(null);
+  const [view, setView] = useState<'month' | 'year'>('month');
+  const [way, setWay] = useState<Way>('out');
+  const [layout, setLayout] = useState<Layout>('list');
+  const [hidden, setHidden] = useState(false);
+  const [chosen, setChosen] = useState<string | null>(null);
+  /** Papers to settle, taken when the round starts, so an answer does not shuffle the rest. */
+  const [round, setRound] = useState<{ ids: number[]; at: number } | null>(null);
+  const [said, setSaid] = useState<Message | null>(null);
+  const page = useRef<HTMLDivElement>(null);
+  const undos = useRef<(() => Promise<unknown>)[]>([]);
+  const busy = useRef(false);
+
+  const load = useCallback(
+    () =>
+      core.book().then(
+        (found) => {
+          setBook(found);
+          setProblem(null);
+        },
+        () => setProblem(PROBLEM),
+      ),
+    [core],
+  );
+  useEffect(() => void load(), [load, revision]);
+
+  const month = picked ?? book?.today.slice(0, 7) ?? null;
+  const year = month?.slice(0, 4) ?? '';
+  // A long month prints after the keys that asked for it have answered.
+  const shown = useDeferredValue(month);
+  const of = useMemo(() => (book && month ? monthBook(book, month, way) : null), [book, month, way]);
+  const rows = useMemo(
+    () => (!book || !shown ? [] : view === 'year' ? yearSheet(book, shown.slice(0, 4), way, hidden) : monthSheet(book, shown, way, layout, hidden)),
+    [book, shown, view, way, layout, hidden],
+  );
+  const byId = useMemo(() => new Map(book?.papers.map((p) => [p.id, p])), [book]);
+  const waiting = view === 'month' ? (of?.waiting ?? []) : [];
+  const settling = round ? byId.get(round.ids[round.at]!) : undefined;
+  const used = [...new Set(book?.papers.flatMap((p) => (p.currency ? [p.currency] : [])) ?? [])];
+
+  const open = useMemo((): { label: string; papers: BookPaper[] } | null => {
+    if (!chosen || !of) return null;
+    if (chosen.startsWith('paper:')) {
+      const p = byId.get(Number(chosen.slice(6)));
+      // With one payment decided, the other papers of it come out too.
+      return p ? { label: shopOf(p), papers: [p, ...(of.folded.get(p.id) ?? [])] } : null;
+    }
+    const row = rows.find((r) => r.kind === 'group' && `group:${r.key}` === chosen);
+    return row?.kind === 'group' ? { label: row.label, papers: row.papers.map((id) => byId.get(id)!) } : null;
+  }, [chosen, of, rows, byId]);
+
+  const tell = useCallback((message: string, undo: boolean) => {
+    setSaid((old) => ({ id: (old?.id ?? 0) + 1, message, ms: 8000, undo }));
+    onAnnounce?.(message);
+  }, [onAnnounce]);
+  const hush = useCallback(() => setSaid(null), []);
+
+  const turn = () => {
+    setChosen(null);
+    setRound(null);
+  };
+  const go = (to: string) => {
+    setPicked(to);
+    turn();
+    onAnnounce?.(monthName(to));
+  };
+  const step = (by: number) => month && go(addMonths(month, view === 'year' ? by * 12 : by));
+  const look = (next: 'month' | 'year') => {
+    setView(next);
+    turn();
+  };
+  const flip = (next: Way) => {
+    setWay(next);
+    turn();
+  };
+  const cover = () => {
+    setHidden((h) => !h);
+    onAnnounce?.(hidden ? 'Amounts shown.' : 'Amounts covered.');
+  };
+
+  const focusLine = (key: string | null) =>
+    requestAnimationFrame(() => {
+      const lines = [...(page.current?.querySelectorAll<HTMLElement>('.mp-line') ?? [])];
+      (lines.find((el) => el.dataset.line === key) ?? lines[0] ?? page.current)?.focus({ preventScroll: !key });
+    });
+  const close = () => {
+    const key = chosen;
+    setChosen(null);
+    setRound(null);
+    focusLine(key);
+  };
+  const settle = (ids = waiting.map((p) => p.id)) => {
+    if (!ids.length) return;
+    setChosen(null);
+    setRound({ ids, at: 0 });
+  };
+  const next = () => {
+    if (!round) return;
+    if (round.at + 1 < round.ids.length) return setRound({ ...round, at: round.at + 1 });
+    setRound(null);
+    focusLine(null);
+  };
+
+  const answer = async (changes: MoneySetChanges) => {
+    if (!settling || busy.current) return false;
+    busy.current = true;
+    try {
+      await core.set(settling.id, changes);
+      undos.current.push(() => core.undo(settling.id));
+      await load();
+      tell(changes.moneyDirection ? `${shopOf(settling)} is left out as not a payment.` : `${shopOf(settling)} is counted.`, true);
+      next();
+      return true;
+    } catch {
+      return false;
+    } finally {
+      busy.current = false;
+    }
+  };
+  const decide = async (double: PossibleDouble, decision: 'same' | 'different') => {
+    try {
+      await core.decide(double.ids, decision);
+      undos.current.push(() => core.decide(double.ids, null));
+      await load();
+      tell(decision === 'same' ? 'Counted once.' : 'Kept as separate payments.', true);
+    } catch {
+      tell('That answer couldn’t be saved. Try again.', false);
+    }
+  };
+  const undo = async () => {
+    const back = undos.current.pop();
+    if (!back) return;
+    try {
+      await back();
+      await load();
+      tell('Taken back.', false);
+    } catch {
+      tell('That could not be taken back.', false);
+    }
+  };
+
+  const fileName = `Ligpit ${way === 'in' ? 'money in' : 'spending'} ${view === 'year' ? year : month}`;
+  const save = async (work: () => Promise<string | null>, failed: string) => {
+    if (hidden) return tell('Uncover the amounts first. A saved copy shows them.', false);
+    try {
+      const path = await work();
+      if (path) tell(`Saved ${path.split(/[\\/]/).pop()}.`, false);
+    } catch {
+      tell(failed, false);
+    }
+  };
+  const print = () => {
+    if (hidden) return tell('Uncover the amounts first. A printed copy shows them.', false);
+    void core.print().catch(() => tell('The receipt couldn’t be printed. Try again.', false));
+  };
+  const saveCsv = () => {
+    if (!book || !month) return;
+    const months = view === 'year' ? Array.from({ length: 12 }, (_, i) => `${year}-${String(i + 1).padStart(2, '0')}`) : [month];
+    const parts = months.map((m) => monthBook(book, m, way));
+    // Undated papers wait in every month; in a year's file they are listed once.
+    const waitingOnce = [...new Map(parts.flatMap((p) => p.waiting).map((p) => [p.id, p])).values()];
+    const all = { ...parts[0]!, lines: parts.flatMap((p) => p.lines), waiting: waitingOnce };
+    void save(() => core.saveCsv(`${fileName}.csv`, csv(all)), 'The CSV couldn’t be saved. Try again.');
+  };
+  const savePdf = () => void save(() => core.savePdf(`${fileName}.pdf`, rows), 'The PDF couldn’t be saved. Try again.');
+
+  useEffect(() => {
+    const keys = (event: KeyboardEvent) => {
+      if (under || event.defaultPrevented || event.altKey) return;
+      const target = event.target as HTMLElement;
+      const key = event.key.toLowerCase();
+      if (target.closest?.('[role="dialog"]')) return;
+      const typing = target.matches?.('input, textarea, [contenteditable]');
+      if (event.metaKey || event.ctrlKey) {
+        if (event.shiftKey || typing) return;
+        if (key === 'z') {
+          event.preventDefault();
+          if (!event.repeat) void undo();
+        } else if (key === 'p') {
+          event.preventDefault();
+          print();
+        }
+        return;
+      }
+      if (key === 'escape') {
+        event.preventDefault();
+        if (chosen || round) close();
+        else onBack();
+        return;
+      }
+      if (typing) return;
+      if (key === 'arrowleft' || key === 'arrowright') {
+        event.preventDefault();
+        step(key === 'arrowleft' ? -1 : 1);
+        focusLine(null);
+      } else if (key === 'arrowup' || key === 'arrowdown') {
+        const lines = [...(page.current?.querySelectorAll<HTMLElement>('.mp-line') ?? [])];
+        if (!lines.length) return;
+        event.preventDefault();
+        const at = lines.indexOf(document.activeElement as HTMLElement);
+        lines[at < 0 ? 0 : Math.max(0, Math.min(lines.length - 1, at + (key === 'arrowup' ? -1 : 1)))]!.focus();
+      } else if (key === 'y') look(view === 'year' ? 'month' : 'year');
+      else if (key === 'i') flip(way === 'in' ? 'out' : 'in');
+      else if (key === 'h') cover();
+      else if (key === 's' && !round) {
+        event.preventDefault();
+        settle();
+      }
+    };
+    window.addEventListener('keydown', keys);
+    return () => window.removeEventListener('keydown', keys);
+  });
+
+  const nearest = (() => {
+    if (!book || !month || view !== 'month' || !of || of.lines.length || of.waiting.length) return null;
+    const all = monthsUsed(book, way);
+    return [...all].reverse().find((m) => m < month) ?? all.find((m) => m > month) ?? null;
+  })();
+  const seg = <T extends string>(label: string, value: T, options: [T, string, string][], set: (v: T) => void) => (
+    <div className="seg" role="group" aria-label={label}>
+      {options.map(([v, text, key]) => (
+        <button type="button" key={v} aria-pressed={value === v} aria-keyshortcuts={key || undefined} onClick={() => set(v)}>{text}</button>
+      ))}
+    </div>
+  );
+  const doubles = view === 'month' ? (of?.doubles ?? []) : [];
+  const quiet = !open && !settling && !waiting.length && !doubles.length;
+
+  return (
+    <div className="money mp" ref={page} tabIndex={-1} role="region" aria-label="Money">
+      <PlaceHead
+        title="Money"
+        onBack={onBack}
+        actions={
+          <button type="button" className="tb" aria-pressed={hidden} aria-keyshortcuts="h" onClick={cover}>
+            Cover amounts <kbd>H</kbd>
+          </button>
+        }
+      >
+        <div className="money-when">
+          <button type="button" className="tb" aria-label={view === 'year' ? 'Year before' : 'Month before'} onClick={() => step(-1)}>←</button>
+          <span aria-live="polite">{month ? (view === 'year' ? year : monthName(month)) : ''}</span>
+          <button type="button" className="tb" aria-label={view === 'year' ? 'Year after' : 'Month after'} onClick={() => step(1)}>→</button>
+        </div>
+        {seg('View', view, [['month', 'Month', ''], ['year', 'Year', 'y']], look)}
+        {seg('Direction', way, [['out', 'Spending', ''], ['in', 'Money in', 'i']], flip)}
+      </PlaceHead>
+      {problem && (
+        <p className="money-problem" role="alert">
+          {problem} <button type="button" className="secondary" onClick={() => void load()}>Try again</button>
+        </p>
+      )}
+      {book && month && (
+        <div className={`mp-desk${quiet ? ' mp-alone' : ''}${open || settling ? ' mp-looking' : ''}`}>
+          <div className="mp-printer">
+            <div className="mp-slot" aria-hidden="true"><i /></div>
+            <div className="mp-feed">
+              <Receipt key={`${view}${view === 'year' ? shown?.slice(0, 4) : shown}${way}${layout}`}
+                label={`${way === 'in' ? 'Money in' : 'Spending'}, ${view === 'year' ? year : monthName(month)}`}
+                rows={rows} chosen={chosen}
+                onPick={(key) => { setRound(null); setChosen((old) => (old === key ? null : key)); }}
+                onMonth={(m) => { setView('month'); go(m); }} />
+              {nearest && (
+                <button type="button" className="secondary mp-jump" onClick={() => go(nearest)}>Go to {monthName(nearest)}</button>
+              )}
+            </div>
+          </div>
+          <aside className="mp-side" aria-label="What is not on the receipt">
+            {settling && round ? (
+              <Settle key={settling.id} paper={settling} at={round.at + 1} of={round.ids.length} used={used} covered={hidden}
+                onAnswer={answer} onSkip={next} onLook={onLook} onClose={close} />
+            ) : open ? (
+              <Opened label={open.label} papers={open.papers} covered={hidden} onLook={onLook} onClose={close} />
+            ) : (
+              <>
+                {waiting.length > 0 && (
+                  <section className="ask mp-waiting" aria-label={notCounted(waiting.length)}>
+                    <h3>{notCounted(waiting.length)}</h3>
+                    <ul>
+                      {waiting.slice(0, 4).map((p) => (
+                        <li key={p.id}>
+                          <button type="button" onClick={() => settle([p.id, ...waiting.filter((o) => o !== p).map((o) => o.id)])}>
+                            <span>{shopOf(p)}<small>{WHY[why(p)!]} · {dayOf(p)}</small></span>
+                            <span>{p.totalMinor === null ? '?' : amountOf(p, hidden)}</span>
+                          </button>
+                        </li>
+                      ))}
+                    </ul>
+                    {waiting.length > 4 && <p>And {plural(waiting.length - 4, 'more', 'more')}.</p>}
+                    <div className="ask-row">
+                      <button type="button" className="secondary" aria-keyshortcuts="s" onClick={() => settle()}>
+                        Settle them one by one <kbd>S</kbd>
+                      </button>
+                    </div>
+                  </section>
+                )}
+                {doubles.map((double) => {
+                  const papers = double.ids.flatMap((id) => byId.get(id) ?? []);
+                  return (
+                    <article className="ask" key={double.countId} aria-label="Is this one payment?">
+                      <h3>Is this one payment?</h3>
+                      <p>{double.reason}</p>
+                      <ul>
+                        {papers.map((p) => (
+                          <li key={p.id}>
+                            <button type="button" onClick={() => onLook(p.id)} aria-label={`Look at the ${p.docKind} from ${shopOf(p)}, ${dayOf(p)}`}>
+                              <span>{shopOf(p)}<small>{dayOf(p)} · {p.docKind === 'unknown' ? 'payment' : p.docKind}</small></span>
+                              <span>{amountOf(p, hidden)}</span>
+                            </button>
+                          </li>
+                        ))}
+                      </ul>
+                      <div className="ask-row">
+                        <button type="button" className="secondary" onClick={() => void decide(double, 'same')}>Yes, count it once</button>
+                        <button type="button" className="secondary" onClick={() => void decide(double, 'different')}>No, {papers.length} payments</button>
+                      </div>
+                    </article>
+                  );
+                })}
+              </>
+            )}
+          </aside>
+          <aside className="mp-tools" aria-label="The receipt">
+            {view === 'month' && (
+              <div>
+                <h2 className="side-title">Print the month as</h2>
+                {seg('Print the month as', layout, [['list', 'Every paper', ''], ['drawer', 'By drawer', ''], ['shop', 'By shop', '']], (v) => { setLayout(v); setChosen(null); })}
+              </div>
+            )}
+            <div>
+              <h2 className="side-title">Keep a copy</h2>
+              <div className="mp-copy">
+                <button type="button" className="secondary" aria-disabled={hidden} aria-keyshortcuts={shortcut('P')} onClick={print}>Print</button>
+                <button type="button" className="secondary" aria-disabled={hidden} onClick={savePdf}>Save PDF</button>
+                <button type="button" className="secondary" aria-disabled={hidden} onClick={saveCsv}>Save CSV</button>
+              </div>
+              {hidden && <p className="mp-quiet">Uncover the amounts to print or save.</p>}
+            </div>
+            <p className="mp-keys">
+              <kbd>←</kbd> <kbd>→</kbd> {view} · <kbd>↑</kbd> <kbd>↓</kbd> lines · <kbd>Y</kbd> year · <kbd>I</kbd> money in · <kbd>H</kbd> cover
+            </p>
+          </aside>
+        </div>
+      )}
+      <div className="money-lip" aria-hidden="true" />
+      <Slip slip={said} onDone={hush} onUndo={() => void undo()} />
+    </div>
+  );
+}

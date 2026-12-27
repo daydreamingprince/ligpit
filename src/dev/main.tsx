@@ -8,6 +8,8 @@ import { startTextSize } from '../features/shell/textSize';
 import { source } from '../features/whatsnew/source';
 import { drawPaper } from './drawPaper';
 import { installFakeCore, type FakeCore } from './fakeCore';
+import { MoneyPageHost } from './MoneyPageHost';
+import { MONEYPAGE_SCENES } from './moneyPageScenes';
 import type { FakePaper } from './papers';
 import { SCENES } from './scenes';
 
@@ -28,7 +30,27 @@ const PAGE_SIZES = [DESK_PX, 240, 360];
 
 const root = createRoot(document.getElementById('root')!);
 
-if (scene) {
+const moneyPage = MONEYPAGE_SCENES[query.get('scene') ?? ''];
+
+if (moneyPage) {
+  const { core, pictures } = moneyPage.make();
+  const fakes = installFakeCore({
+    money: { data: { today: '2026-12-23', papers: [], doubles: [] }, papers: pictures },
+    pageImage: (paper: FakePaper, maxPx: number) => drawPaper(paper, maxPx),
+  });
+  window.ligpitDev = fakes;
+  void startTextSize().then(() => {
+    root.render(
+      <StrictMode>
+        <MoneyPageHost core={core} />
+      </StrictMode>,
+    );
+    setTimeout(() => moneyPage.then?.(
+      (key) => window.dispatchEvent(new KeyboardEvent('keydown', { key })),
+      (selector) => document.querySelector<HTMLElement>(selector)?.click(),
+    ), 400);
+  });
+} else if (scene) {
   // With &predraw every made-up page is drawn before the desk opens, so that timing runs
   // measure the desk and not the drawing of pretend paper.
   const drawn = new Map<string, Promise<ArrayBuffer>>();
@@ -60,7 +82,7 @@ if (scene) {
       <h1>Ligpit development states</h1>
       <p>Add &amp;theme=light or &amp;theme=dark to force a theme.</p>
       <ul>
-        {Object.entries(SCENES).map(([id, s]) => (
+        {Object.entries({ ...SCENES, ...MONEYPAGE_SCENES }).map(([id, s]) => (
           <li key={id}>
             <a href={`?scene=${id}`}>{id}</a>: {s.title}
           </li>

@@ -1,0 +1,80 @@
+import { describe, expect, it } from 'vitest';
+import type { Book, BookPaper } from './core';
+import { compare, csv, groups, monthBook } from './ledger';
+import { monthSheet, yearSheet, type SheetRow } from './sheet';
+
+let next = 1;
+const paper = (over: Partial<BookPaper> = {}): BookPaper => ({
+  id: next++, date: '2026-12-05', store: 'Fennel & Rye', item: 'groceries', type: 'Groceries', docKind: 'receipt', drawer: 'Receipts',
+  totalMinor: '1000', currency: 'PHP', moneyDirection: 'out', amountNeedsCheck: false, ...over,
+});
+const book = (papers: BookPaper[], doubles: Book['doubles'] = []): Book => ({ today: '2026-12-23', papers, doubles });
+const totals = (b: Book) => monthBook(b, '2026-12', 'out').totals.map((t) => [t.currency, t.minor]);
+const text = (rows: SheetRow[]) => JSON.stringify(rows);
+
+describe('adding up', () => {
+  it('keeps each currency on its own, with refunds taken off and amounts past 2^53 exact', () => {
+    const b = book([
+      paper({ totalMinor: '922337203685477580' }), paper({ totalMinor: '7' }), paper({ totalMinor: '-5' }),
+      paper({ currency: 'JPY', totalMinor: '12800' }), paper({ currency: 'KWD', totalMinor: '1250' }),
+    ]);
+    expect(totals(b)).toEqual([['PHP', 922337203685477582n], ['JPY', 12800n], ['KWD', 1250n]]);
+    const said = text(monthSheet(b, '2026-12', 'out', 'list', false));
+    expect(said).toContain('¥12,800');
+    expect(said).toContain('KWD 1.250');
+    expect(said).toContain('₱9,223,372,036,854,775.82');
+  });
+
+  it('counts nothing it does not know, and says which', () => {
+    const b = book([
+      paper(), paper({ totalMinor: null, currency: null }), paper({ currency: null }),
+      paper({ amountNeedsCheck: true }), paper({ date: null }), paper({ moneyDirection: 'notPayment' }),
+    ]);
+    expect(totals(b)).toEqual([['PHP', 1000n]]);
+    expect(monthBook(b, '2026-12', 'out').waiting).toHaveLength(4);
+    expect(text(monthSheet(b, '2026-12', 'out', 'list', false))).toContain('4 papers are not counted');
+  });
+
+  it('counts a possible double each time until the person answers, then once', () => {
+    const [bill, receipt] = [paper(), paper()];
+    const ids = [bill.id, receipt.id];
+    const asked = book([bill, receipt], [{ ids, countId: receipt.id, reason: '', decision: null }]);
+    expect(totals(asked)).toEqual([['PHP', 2000n]]);
+    expect(monthBook(asked, '2026-12', 'out').totals[0]!.doubtful).toBe(true);
+    const same = book([bill, receipt], [{ ids, countId: receipt.id, reason: '', decision: 'same' }]);
+    expect(totals(same)).toEqual([['PHP', 1000n]]);
+    expect(monthBook(same, '2026-12', 'out').folded.get(receipt.id)).toEqual([bill]);
+  });
+
+  it('lets another paper stand for the payment when the chosen one has no amount', () => {
+    const [bill, receipt] = [paper(), paper({ totalMinor: null })];
+    const b = book([bill, receipt], [{ ids: [bill.id, receipt.id], countId: receipt.id, reason: '', decision: 'same' }]);
+    expect(totals(b)).toEqual([['PHP', 1000n]]);
+    expect(monthBook(b, '2026-12', 'out').waiting).toEqual([]);
+  });
+
+  it('sorts drawers and shops by size and compares with the month before', () => {
+    const b = book([paper(), paper({ drawer: 'Bills', totalMinor: '5000', store: 'Hilltop' }), paper({ date: '2026-11-05', totalMinor: '9000' })]);
+    expect(groups(monthBook(b, '2026-12', 'out').lines, 'drawer')[0]!.groups.map((g) => g.label)).toEqual(['Bills', 'Receipts']);
+    expect(compare(b, '2026-12', 'out').changes).toEqual([{ currency: 'PHP', now: 6000n, before: 9000n }]);
+    expect(text(monthSheet(b, '2026-12', 'out', 'list', false))).toContain('₱30.00 less than November’s ₱90.00.');
+  });
+
+  it('says no amount anywhere when covered', () => {
+    const b = book([paper({ totalMinor: '123456' }), paper({ date: '2026-11-05', totalMinor: '9000' }), paper({ currency: null, totalMinor: '7700' })]);
+    for (const rows of [monthSheet(b, '2026-12', 'out', 'list', true), monthSheet(b, '2026-12', 'out', 'shop', true), yearSheet(b, '2026', 'out', true)]) {
+      expect(text(rows)).not.toMatch(/1,234|90\.00|77\.00|more than|less than/);
+    }
+  });
+
+  it('writes a CSV a spreadsheet cannot run, with exact amounts', () => {
+    const b = book([
+      paper({ store: '=1+1', totalMinor: '-500' }), paper({ store: 'Rye, "old" shop', currency: 'JPY', totalMinor: '300' }),
+      paper({ store: '@mart', totalMinor: null }),
+    ]);
+    const out = csv(monthBook(b, '2026-12', 'out'));
+    expect(out).toContain("'=1+1,groceries,Receipts,-5.00,PHP,yes,");
+    expect(out).toContain('"Rye, ""old"" shop",groceries,Receipts,300,JPY,yes,');
+    expect(out).toContain("'@mart,groceries,Receipts,,PHP,no,no amount");
+  });
+});

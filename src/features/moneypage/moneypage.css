@@ -1,0 +1,87 @@
+/* The Money page of 0.4. It builds on the receipt, slips and papers of money.css. */
+
+.mp-desk { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(220px, 270px) minmax(380px, 440px) minmax(260px, 310px); grid-template-rows: minmax(0, 1fr); grid-template-areas: 'tools printer side'; justify-content: center; gap: 32px; padding: 0 24px; }
+.mp-printer { grid-area: printer; display: flex; flex-direction: column; min-height: 0; min-width: 0; }
+.mp-side { grid-area: side; min-width: 0; overflow-y: auto; padding: 22px 6px 24px; margin: 0 -6px; scrollbar-width: thin; }
+.mp-tools { grid-area: tools; min-width: 0; overflow-y: auto; padding: 22px 6px 24px; margin: 0 -6px; scrollbar-width: thin; display: flex; flex-direction: column; gap: 22px; }
+
+/* The printer's mouth. The paper feeds out from under it and scrolls there. */
+.mp-slot { flex: none; position: relative; z-index: 2; height: 26px; margin: 8px -4px 0; border-radius: 9px; background: linear-gradient(var(--color-cabinet-lip), var(--color-cabinet)); box-shadow: 0 6px 10px -4px rgb(40 24 6 / 0.45), inset 0 1px 0 rgb(255 255 255 / 0.28); }
+.mp-slot i { position: absolute; left: 12px; right: 12px; bottom: 6px; height: 5px; border-radius: 3px; background: #1B1008; }
+.mp-feed { flex: 1; min-height: 0; overflow-y: auto; scrollbar-width: thin; margin-top: -9px; padding: 0 6px 28px; }
+.mp-lift { transform: none; }
+.mp-rc { padding-inline: 22px; }
+.mp-long { filter: none; }
+@media (prefers-reduced-motion: no-preference) {
+  .mp-lift { animation: mp-print 420ms steps(14, end); }
+  .mp-long { animation: none; }
+}
+@keyframes mp-print { from { translate: 0 -90px; } }
+
+.mp-center { text-align: center; }
+.mp-rc .mp-title { margin: 0 0 4px; }
+.mp-rc .mp-title:has(> span:last-child:empty) { color: inherit; font-weight: var(--weight-medium); }
+.mp-note { overflow-wrap: anywhere; margin-top: 2px; }
+.mp-rc .mp-line { flex-wrap: nowrap; align-items: flex-start; gap: 10px; padding-block: 3px; content-visibility: auto; contain-intrinsic-size: auto 42px; }
+.mp-rc .mp-line > .mp-day { flex: none; width: 6ch; white-space: nowrap; }
+.mp-rc .mp-line > .mp-shop { flex: 1 1 0; }
+.mp-shop small { display: block; color: var(--dim); font-size: 0.71875rem; }
+.mp-rc .mp-line > .rc-amount { max-width: 62%; }
+.mp-rc .mp-line[aria-pressed='true'] small { color: inherit; }
+.mp-month .rc-amount { display: flex; flex-direction: column; }
+.mp-total { align-items: baseline; flex-wrap: wrap; column-gap: 12px; font-size: 1.1875rem; font-weight: var(--weight-medium); }
+.mp-total > span:last-child { margin-left: auto; min-width: 0; overflow-wrap: anywhere; text-align: right; }
+.mp-sign { font-size: inherit; font-weight: var(--weight-regular); }
+.mp-jump { display: block; margin: 16px auto 0; }
+
+.mp-side .ask ul button { align-items: flex-start; }
+.mp-side .ask ul button > span:first-child { min-width: 0; overflow-wrap: anywhere; }
+.mp-side .ask ul button > span:last-child { overflow-wrap: anywhere; text-align: right; }
+.mp-side .ask ul small { display: block; font-size: 0.6875rem; }
+.mp-side .ask h3 { overflow-wrap: anywhere; }
+.mp-side .behind ul { max-height: none; }
+
+.mp .seg { flex-wrap: wrap; }
+.mp-copy { display: flex; flex-direction: column; align-items: stretch; gap: 6px; }
+.mp-copy .secondary { text-align: center; justify-content: center; }
+.mp-copy .secondary[aria-disabled='true'] { opacity: 0.55; }
+.mp-quiet, .mp-keys { font-size: 0.75rem; color: var(--color-ink-secondary); margin-top: 8px; }
+.mp-keys { margin-top: auto; line-height: 2; }
+
+.mp-picture { align-items: center; }
+.mp-veil { display: flex; align-items: center; justify-content: center; border-radius: 3px; background: repeating-linear-gradient(-45deg, var(--color-kraft) 0 8px, var(--color-kraft-pressed) 8px 16px); color: var(--color-kraft-ink); font-size: 0.75rem; font-weight: var(--weight-semibold); max-width: 100%; }
+
+.mp-settle .behind-head { margin-bottom: 8px; }
+.mp-settle .behind-head .side-title { color: inherit; }
+.mp-peek { display: block; width: 100%; margin-bottom: 8px; }
+.mp-ask { margin-top: 8px; font-weight: var(--weight-medium); }
+.mp-amount { display: flex; flex-direction: column; gap: 2px; margin-top: 8px; font-size: 0.75rem; }
+.mp-amount input, .mp-other { min-height: var(--control-height); padding: 2px 8px; border: 1px solid var(--color-control-border); border-radius: 6px; background: var(--color-paper); color: var(--color-ink); font-family: var(--font-mono); user-select: text; -webkit-user-select: text; }
+.mp-amount input { font-size: 1.0625rem; width: 100%; min-width: 0; }
+.mp-other { width: 6.5ch; font-size: 0.75rem; min-height: 0; text-transform: uppercase; }
+.mp-code[aria-pressed='true'] { background: var(--color-ink); color: var(--color-paper); }
+.mp-wrong { margin-top: 8px; font-weight: var(--weight-semibold); }
+
+/* A smaller window: the receipt, and one column beside it for everything else. */
+@media (max-width: 1099px) {
+  .mp-desk { grid-template-columns: minmax(360px, 420px) minmax(240px, 300px); grid-template-rows: minmax(0, 1fr) auto; grid-template-areas: 'printer side' 'printer tools'; gap: 0 24px; }
+  .mp-tools { overflow: visible; padding-top: 8px; gap: 12px; }
+  .mp-keys { display: none; }
+  .mp-copy { flex-direction: row; flex-wrap: wrap; }
+  .mp-copy .secondary { flex: 1 1 auto; }
+  .mp-looking .mp-tools { display: none; }
+  .mp-looking .mp-side { grid-row: 1 / span 2; }
+  .mp-alone { grid-template-rows: auto minmax(0, 1fr); grid-template-areas: 'printer side' 'printer tools'; }
+  .mp-alone .mp-tools { padding-top: 22px; }
+}
+
+/* Paper: the receipt alone, over as many sheets as it needs. */
+@media print {
+  @page { margin: 12mm; }
+  html, body, #root, .win, .mp, .mp-desk, .mp-printer, .mp-feed { display: block !important; position: static !important; height: auto !important; min-height: 0 !important; overflow: visible !important; container-type: normal !important; background: #fff !important; }
+  .mp .placehead, .mp-slot, .mp-side, .mp-tools, .mp-jump, .mp .money-lip, .mp .slip { display: none !important; }
+  .mp-lift { filter: none !important; animation: none !important; width: 100%; max-width: 110mm; margin: 0 auto; }
+  .mp .mp-rc { -webkit-mask: none; mask: none; background: #fff; color: #000; padding: 0; --dim: #444; }
+  .mp .mp-rc .mp-line { content-visibility: visible; background: none; break-inside: avoid; }
+  .mp .mp-total, .mp .mp-title { break-inside: avoid; }
+}
