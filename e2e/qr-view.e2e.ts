@@ -29,7 +29,7 @@ test('the QR screen opens from the top bar and Q, with the keys card row', async
   await page.keyboard.press('?');
   const keys = page.getByRole('dialog', { name: 'Keys on the desk' });
   await expect(keys).toContainText('QR codes');
-  await expect(keys).not.toContainText('Money');
+  await expect(keys).toContainText('Money');
 });
 
 test('opening 1,000 code pictures fetches only what is on screen', async ({ page }) => {

@@ -241,17 +241,20 @@ describe('arriving in a place', () => {
     await act(async () => fireEvent.click(head.firstElementChild!));
   });
 
-  it('shows no button, key or other way into Money in 0.2, while QR codes are on with Q', async () => {
+  it('shows Money with T and QR codes with Q in the header and on the keys card', async () => {
     await open({ inbox: two() });
-    expect(screen.queryByRole('button', { name: 'Money' })).toBeNull();
+    const money = screen.getByRole('button', { name: 'Money' });
+    expect(money).toBeVisible();
+    expect(money).toHaveAttribute('aria-keyshortcuts', 'T');
     const codes = screen.getByRole('button', { name: 'QR codes' });
     expect(codes).toBeVisible();
     await press('t');
-    expect(document.querySelector('.money')).toBeNull();
-    expect(document.querySelectorAll('a[href*="money"]')).toHaveLength(0);
+    await waitFor(() => expect(document.querySelector('.money.mp')).not.toBeNull());
+    await press('Escape');
+    await waitFor(() => expect(document.querySelector('.money')).toBeNull());
     await press('?');
     const keys = await screen.findByRole('dialog', { name: 'Keys on the desk' });
-    expect(keys).not.toHaveTextContent('Money');
+    expect(keys).toHaveTextContent('Money');
     expect(keys).toHaveTextContent('QR codes');
     await press('Escape');
     await press('q');

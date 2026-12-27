@@ -5,7 +5,7 @@ import App from '../../App';
 import { installFakeCore } from '../../dev/fakeCore';
 import { fake } from '../../dev/papers';
 
-// The app as it will be once 0.4 turns the one switch on. App.test.tsx holds it off.
+// The app with the Money page's one switch on.
 vi.mock('./on', () => ({ MONEY_PAGE: true }));
 vi.mock('../remove/ready', () => ({ canRemove: () => true }));
 
