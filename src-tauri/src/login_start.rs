@@ -753,6 +753,20 @@ impl LoginItemSystem for WindowsLoginItem {
     }
 }
 
+/// A left click on the notification-area icon opens Ligpit, as people expect on
+/// Windows. The menu stays on the right button.
+pub fn tray_event_opens_window(event: &tauri::tray::TrayIconEvent) -> bool {
+    use tauri::tray::{MouseButton, MouseButtonState, TrayIconEvent};
+    matches!(
+        event,
+        TrayIconEvent::Click {
+            button: MouseButton::Left,
+            button_state: MouseButtonState::Up,
+            ..
+        }
+    )
+}
+
 /// Keeps the Windows notification-area icon in step with the switch.
 /// On other systems the Dock and menu handle the app, so this does nothing.
 #[cfg(target_os = "windows")]
@@ -785,6 +799,11 @@ pub fn sync_windows_tray(app: &tauri::AppHandle, enabled: bool) {
         .icon(icon)
         .menu(&menu)
         .show_menu_on_left_click(false)
+        .on_tray_icon_event(|tray, event| {
+            if tray_event_opens_window(&event) {
+                crate::single_instance::show_main_window(tray.app_handle());
+            }
+        })
         .on_menu_event(|app, event| match event.id().0.as_str() {
             "ligpit-open" => crate::single_instance::show_main_window(app),
             "ligpit-quit" => {
