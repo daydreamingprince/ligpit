@@ -2256,3 +2256,41 @@ fn unfinished_uploads_are_limited_and_bad_ones_are_removed() {
         SnapError::UnknownUpload
     );
 }
+
+#[test]
+fn snap_start_clears_leftover_temp_but_keeps_symlink_targets() {
+    let rt = runtime();
+    rt.block_on(async {
+        let dir = tempfile::tempdir().unwrap();
+        let vault = dir.path().join("Vault");
+        let app_data = dir.path().join("app-data");
+        let snap_tmp = app_data.join("snap-tmp");
+        let leftover = snap_tmp.join("snap-old");
+        std::fs::create_dir_all(&leftover).unwrap();
+        std::fs::write(leftover.join("photo.jpg"), b"leftover").unwrap();
+        let outside = dir.path().join("outside");
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::write(outside.join("keep.txt"), b"keep").unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&outside, snap_tmp.join("link")).unwrap();
+        ligpit_lib::vault::create_vault(&vault).unwrap();
+        let state = Arc::new(AppState::new(&app_data, Arc::new(QuietEngine)));
+        state.vault_use_existing(&vault).unwrap();
+        let importer = Arc::new(StateImporter {
+            state: Arc::downgrade(&state),
+            seen: Mutex::new(Vec::new()),
+        });
+        let finder = FakeFinder(vec![Ipv4Addr::new(127, 0, 0, 1)]);
+        let _view = state
+            .snap_start_core(&finder, importer, Some(Ipv4Addr::new(127, 0, 0, 1)))
+            .await
+            .unwrap();
+        assert!(!leftover.exists(), "crash leftovers are removed on start");
+        assert!(!snap_tmp.join("link").exists(), "symlink itself is removed");
+        assert!(
+            outside.join("keep.txt").exists(),
+            "symlink target is untouched"
+        );
+        state.snap_stop();
+    });
+}

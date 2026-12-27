@@ -59,6 +59,29 @@ fn no_network_error() -> CommandError {
     )
 }
 
+pub(crate) fn clear_snap_temp(temp_dir: &Path) {
+    let Ok(meta) = std::fs::symlink_metadata(temp_dir) else {
+        return;
+    };
+    if !meta.file_type().is_dir() || meta.file_type().is_symlink() {
+        return;
+    }
+    let Ok(entries) = std::fs::read_dir(temp_dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let Ok(kind) = std::fs::symlink_metadata(&path) else {
+            continue;
+        };
+        if kind.file_type().is_dir() && !kind.file_type().is_symlink() {
+            let _ = std::fs::remove_dir_all(&path);
+        } else {
+            let _ = std::fs::remove_file(&path);
+        }
+    }
+}
+
 fn qr_svg_for(url: &str) -> Result<String, CommandError> {
     let code = qrcode::QrCode::with_error_correction_level(url.as_bytes(), qrcode::EcLevel::M)
         .map_err(|_| CommandError::new("qrFailed", "The pairing code couldn't be drawn."))?;
@@ -143,6 +166,7 @@ impl AppState {
         crate::fsops::ensure_dir(&temp_dir)
             .map_err(|_| CommandError::new("snapFailed", "Phone Snap couldn't start."))?;
         let _ = crate::fsops::set_private_dir_permissions(&temp_dir);
+        clear_snap_temp(&temp_dir);
 
         let mut options = SessionOptions::new(inbox_dir, temp_dir);
         options.importer = Some(importer);
