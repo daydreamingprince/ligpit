@@ -154,3 +154,91 @@ fn a_non_right_angle_source_rotate_is_refused_when_turning() {
     let plain = clean_pdf_join(&sources, &[JoinPage::new(0, 0)]).expect("no turn keeps it");
     assert_eq!(output_rotate(&plain.bytes, 0), Some(45));
 }
+
+fn build_turn_picture_link_pages() -> Vec<u8> {
+    use common::pdf_clean_fixtures::{
+        add_helvetica, marker_image, page_object, save, stream_text,
+    };
+    use lopdf::{dictionary, Document, Object};
+    let mut doc = Document::with_version("1.7");
+    let pages_id = doc.new_object_id();
+    let font = add_helvetica(&mut doc);
+    let mut kids = Vec::new();
+    for index in 0..3 {
+        let marker = format!("TURN-PICTURE-LINK-PAGE-{index}");
+        let uri = format!("https://example.invalid/turn-LINK-PAGE-{index}-MARK");
+        let image = doc.add_object(marker_image(&format!("TURN-IMAGE-MARK-{index}"), 24, 24));
+        let page_resources = doc.add_object(dictionary! {
+            "Font" => dictionary! { "F1" => font },
+            "XObject" => dictionary! { "Im0" => image },
+        });
+        let content = doc.add_object(stream_text(&format!(
+            "BT /F1 16 Tf 48 735 Td ({marker}) Tj ET\n\
+             q 80 0 0 80 100 300 cm /Im0 Do Q"
+        )));
+        let link = doc.add_object(dictionary! {
+            "Type" => "Annot",
+            "Subtype" => "Link",
+            "Rect" => vec![50.into(), 700.into(), 240.into(), 720.into()],
+            "A" => dictionary! {
+                "S" => "URI",
+                "URI" => Object::string_literal(uri),
+            },
+        });
+        let page = doc.add_object(page_object(
+            pages_id,
+            Some(Object::Reference(page_resources)),
+            Object::Reference(content),
+            Some(vec![Object::Reference(link)]),
+        ));
+        kids.push(Object::Reference(page));
+    }
+    doc.objects.insert(
+        pages_id,
+        dictionary! {
+            "Type" => "Pages",
+            "Kids" => kids,
+            "Count" => 3,
+        }
+        .into(),
+    );
+    let catalog = doc.add_object(dictionary! { "Type" => "Catalog", "Pages" => pages_id });
+    doc.trailer.set("Root", catalog);
+    save(&mut doc)
+}
+
+#[test]
+fn turns_with_pictures_and_links_match_reference_rotation() {
+    use common::pdf_clean_break_search::{places, strict_load};
+    let source = build_turn_picture_link_pages();
+    let sources = [PdfSource::new(&source)];
+    let pages = [
+        JoinPage::turned(0, 2, PageTurn::Clockwise90),
+        JoinPage::turned(0, 0, PageTurn::Clockwise180),
+    ];
+    let output = clean_pdf_join(&sources, &pages).expect("turned picture/link pages join");
+    let targets = [(2usize, Some(90i64)), (0, Some(180))];
+    for (out_index, (source_index, rotate)) in targets.iter().enumerate() {
+        let reference = set_page_rotate(&source, *source_index, *rotate);
+        let before = render_page_rgba(&reference, *source_index);
+        let after = render_page_rgba(&output.bytes, out_index);
+        assert_eq!(before, after, "turned picture/link page {out_index}");
+    }
+    assert!(places(&output.bytes, "TURN-IMAGE-MARK-1").is_empty());
+    assert!(places(&output.bytes, "LINK-PAGE-1-MARK").is_empty());
+    assert!(!places(&output.bytes, "TURN-IMAGE-MARK-0").is_empty());
+    assert!(!places(&output.bytes, "TURN-IMAGE-MARK-2").is_empty());
+    assert!(!places(&output.bytes, "LINK-PAGE-0-MARK").is_empty());
+    assert!(!places(&output.bytes, "LINK-PAGE-2-MARK").is_empty());
+    let doc = strict_load(&output.bytes);
+    for (index, (_, rotate)) in targets.iter().enumerate() {
+        let page_id = doc.get_pages()[&((index + 1) as u32)];
+        let page = doc.get_dictionary(page_id).expect("page");
+        assert_eq!(
+            page.get(b"Rotate").ok().and_then(|v| v.as_i64().ok()),
+            *rotate
+        );
+        let annots = page.get(b"Annots").expect("link annots").as_array().unwrap();
+        assert_eq!(annots.len(), 1);
+    }
+}

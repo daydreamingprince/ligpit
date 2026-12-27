@@ -5,31 +5,17 @@
 //! parser, font-code decoder, stream unpacker, and PDFium loader.
 #![allow(dead_code)]
 
-use ligpit_lib::pdf;
 use lopdf::{Dictionary, Document, LoadOptions, Object, ObjectId};
-use pdfium_render::prelude::*;
+use pdfium_render::prelude::{PdfRenderConfig, Pdfium};
 use std::collections::BTreeMap;
-use std::sync::{Mutex, MutexGuard, OnceLock};
-
-static BREAK_SERIAL: Mutex<()> = Mutex::new(());
-static BREAK_PDFIUM: OnceLock<Result<Pdfium, String>> = OnceLock::new();
+use std::sync::MutexGuard;
 
 pub fn serial() -> MutexGuard<'static, ()> {
-    BREAK_SERIAL
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
+    super::pdf_clean_support::serial()
 }
 
 pub fn pdfium() -> &'static Pdfium {
-    let loaded = BREAK_PDFIUM.get_or_init(|| {
-        let path = pdf::library_path().map_err(|error| error.to_string())?;
-        let bindings = Pdfium::bind_to_library(&path).map_err(|error| error.to_string())?;
-        Ok(Pdfium::new(bindings))
-    });
-    match loaded {
-        Ok(pdfium) => pdfium,
-        Err(error) => panic!("bundled PDFium could not be loaded: {error}"),
-    }
+    super::pdf_clean_support::pdfium()
 }
 
 fn lenient() -> LoadOptions {
