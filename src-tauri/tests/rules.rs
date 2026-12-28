@@ -6350,6 +6350,247 @@ fn member_number_on_a_receipt_does_not_make_it_an_id() {
     assert!(!got.doubtful_fields.iter().any(|field| field == "item"));
 }
 
+const PH_SALES_INVOICE_SHAPE: &str = "SAMPAGUITA TRADING INC\n\
+North Harbor Branch\n\
+VAT REG TIN 000-000-000-00000\n\
+12 Mabini Street, Brgy. Masaya, Maynila\n\
+SN: 00000001\n\
+MIN: 00000002\n\
+****************************************\n\
+SALES INVOICE\n\
+****************************************\n\
+Name: ____________________\n\
+TIN: ____________________\n\
+ID No: ____________________\n\
+Address: ____________________\n\
+Signature: ____________________\n\
+Pandesal 10 pcs 50.00 V\n\
+Kape 1 pack 87.00 V\n\
+Sabon 2 pcs 100.00 N\n\
+TOTAL P237.00\n\
+VISA ************1234\n\
+Vatable 87.00\n\
+VAT Exempt Sales 50.00\n\
+Zero Rated Sales 100.00\n\
+VAT 10.44\n\
+Total 237.00\n\
+Total Items 3\n\
+Cashier: 01 Ana Reyes\n\
+Str No: 0377 Date:12/27/2026 Time:10:02:31\n\
+Terminal No: 01\n\
+Trans ID: 000123\n\
+This serves as your Sales Invoice\n\
+SI No: 000123\n\
+PN: 000123\n\
+SPM: 000123\n";
+
+fn ph_invoice_input(text: &str) -> SuggestInput<'_> {
+    SuggestInput {
+        filename: "scan.jpg",
+        text,
+        today: today(),
+        date_order: date_order_for_region(Some("PH")),
+        exif_date: None,
+        modified_date: None,
+    }
+}
+
+fn assert_ph_sales_invoice(text: &str, label: &str) {
+    let got = checked_suggest(ph_invoice_input(text));
+    assert_eq!(got.shelf, Some(ShelfKind::Receipts), "{label}: shelf");
+    assert_eq!(got.doc_kind, DocKind::Receipt, "{label}: kind");
+    assert_eq!(
+        got.store.as_deref(),
+        Some("Sampaguita Trading Inc"),
+        "{label}: store"
+    );
+    assert_eq!(got.date, d(2026, 12, 27), "{label}: date");
+    assert!(
+        !got.date_needs_check,
+        "{label}: date should not need a check"
+    );
+    let reading = ligpit_lib::amounts::read_total(
+        text,
+        ligpit_lib::amounts::DocumentKind::Receipt,
+        &ligpit_lib::amounts::ReadContext::default(),
+    );
+    assert_eq!(reading.total_minor, Some(23700), "{label}: total");
+    assert_eq!(
+        reading.currency.as_deref(),
+        Some("PHP"),
+        "{label}: currency"
+    );
+}
+
+#[test]
+fn ph_sales_invoice_with_blank_id_line_is_a_receipt() {
+    assert_ph_sales_invoice(PH_SALES_INVOICE_SHAPE, "blank id line");
+}
+
+#[test]
+fn ph_sales_invoice_with_blank_discount_id_lines_is_a_receipt() {
+    let text = PH_SALES_INVOICE_SHAPE.replace(
+        "ID No: ____________________\n",
+        "OSCA ID No: ____________________\n\
+         SC/PWD ID No: ____________________\n\
+         Senior Citizen ID: ____________________\n\
+         SC ID: ____________________\n\
+         PWD ID: ____________________\n\
+         Solo Parent ID: ____________________\n\
+         NAAC ID: ____________________\n\
+         Business Style: ____________________\n\
+         ID No: ____________________\n\
+         Cardholder signature: ____________________\n",
+    );
+    assert_ph_sales_invoice(&text, "blank discount id lines");
+}
+
+#[test]
+fn ph_sales_invoice_with_filled_customer_lines_is_a_receipt() {
+    let text = PH_SALES_INVOICE_SHAPE
+        .replace("Name: ____________________\n", "Name: Rosa Dela Cruz\n")
+        .replace("TIN: ____________________\n", "TIN: 000-000-000\n")
+        .replace(
+            "ID No: ____________________\n",
+            "ID No: SC-0001234\nOSCA ID No: OSCA-000123\nPWD ID No: PWD-000456\n",
+        )
+        .replace(
+            "Address: ____________________\n",
+            "Address: 5 Mabini Street, Maynila\n",
+        )
+        .replace(
+            "Signature: ____________________\n",
+            "Signature: Rosa Dela Cruz\n",
+        );
+    assert_ph_sales_invoice(&text, "filled customer lines");
+}
+
+#[test]
+fn ph_receipt_headings_are_receipts() {
+    for heading in [
+        "OFFICIAL RECEIPT",
+        "CASH INVOICE",
+        "SERVICE INVOICE",
+        "SALES INVOICE",
+    ] {
+        let text = PH_SALES_INVOICE_SHAPE.replace("SALES INVOICE\n", &format!("{heading}\n"));
+        assert_ph_sales_invoice(&text, heading);
+    }
+}
+
+#[test]
+fn ph_sales_invoice_small_reading_mistakes_are_receipts() {
+    for (label, text) in [
+        (
+            "heading followed by stars",
+            PH_SALES_INVOICE_SHAPE.replace("SALES INVOICE\n", "SALES INVOICE *******\n"),
+        ),
+        (
+            "total without decimal point",
+            PH_SALES_INVOICE_SHAPE.replace("TOTAL P237.00", "TOTAL P237 00"),
+        ),
+        (
+            "id line without colon",
+            PH_SALES_INVOICE_SHAPE.replace("ID No: ", "ID No "),
+        ),
+        (
+            "company inc with period",
+            PH_SALES_INVOICE_SHAPE.replace("SAMPAGUITA TRADING INC\n", "SAMPAGUITA TRADING INC.\n"),
+        ),
+    ] {
+        assert_ph_sales_invoice(&text, label);
+    }
+}
+
+#[test]
+fn invented_senior_citizen_and_pwd_cards_stay_ids() {
+    let senior = checked_suggest(input(
+        "senior-card.jpg",
+        "OFFICE OF THE SENIOR CITIZENS AFFAIRS\n\
+         SENIOR CITIZEN ID\n\
+         Name: Lola Maria Santos\n\
+         OSCA ID No: OSCA-000123\n\
+         Date of Birth: 12 June 1950\n\
+         Date Issued: 14 March 2021\n\
+         Valid Until: 14 March 2031\n",
+    ));
+    assert_eq!(senior.shelf, Some(ShelfKind::Ids), "senior citizen card");
+    assert_eq!(senior.doc_kind, DocKind::Id, "senior citizen card");
+
+    let pwd = checked_suggest(input(
+        "pwd-card.jpg",
+        "NORTH HARBOR PERSONS WITH DISABILITY OFFICE\n\
+         PERSON WITH DISABILITY ID\n\
+         Name: Pedro Ramos\n\
+         PWD ID No: PWD-000456\n\
+         Date of Birth: 5 May 1988\n\
+         Date Issued: 10 January 2026\n\
+         Valid Until: 10 January 2031\n",
+    ));
+    assert_eq!(pwd.shelf, Some(ShelfKind::Ids), "PWD card");
+    assert_eq!(pwd.doc_kind, DocKind::Id, "PWD card");
+}
+
+#[test]
+fn invented_membership_card_and_school_id_stay_ids() {
+    let membership = checked_suggest(input(
+        "membership-card.jpg",
+        "HILLTOP CLIMBING CLUB\n\
+         MEMBERSHIP CARD\n\
+         Name: Clara Mendoza\n\
+         Member No: HC-000789\n\
+         Date Issued: 1 October 2026\n\
+         Valid Until: 30 September 2027\n",
+    ));
+    assert_eq!(membership.shelf, Some(ShelfKind::Ids), "membership card");
+    assert_eq!(membership.doc_kind, DocKind::Id, "membership card");
+
+    let school = checked_suggest(input(
+        "school-id.jpg",
+        "SAINT ISIDRO ACADEMY\n\
+         STUDENT ID\n\
+         Name: Mateo Garcia\n\
+         Student No: 2026-00412\n\
+         School Year: 2026-2027\n",
+    ));
+    assert_eq!(school.shelf, Some(ShelfKind::Ids), "school ID");
+    assert_eq!(school.doc_kind, DocKind::Id, "school ID");
+}
+
+#[test]
+fn medical_certificate_with_id_no_line_keeps_its_kind() {
+    let cert = checked_suggest(input(
+        "scan.pdf",
+        "NORTH HARBOR MEDICAL CLINIC\n\
+         MEDICAL CERTIFICATE\n\
+         Date: 27 December 2026\n\
+         Name: Rosa Dela Cruz\n\
+         ID No: ____________________\n\
+         Address: 5 Mabini Street, Maynila\n\
+         Signature: ____________________\n\
+         This certifies that Rosa Dela Cruz was examined on 27 December 2026.\n",
+    ));
+    assert_eq!(cert.shelf, Some(ShelfKind::Medical));
+    assert_eq!(cert.doc_kind, DocKind::Medical);
+}
+
+#[test]
+fn bill_with_id_no_line_keeps_its_kind() {
+    let bill = checked_suggest(input(
+        "scan.pdf",
+        "BAYANIHAN ELECTRIC COOPERATIVE\n\
+         ELECTRICITY BILL\n\
+         Bill Date: 14 March 2026\n\
+         Due Date: 03 April 2026\n\
+         Account No: 1234-5678-9012\n\
+         Name: Rosa Dela Cruz\n\
+         ID No: 000-000-000\n\
+         Amount Due: PHP 2,845.50\n",
+    ));
+    assert_eq!(bill.shelf, Some(ShelfKind::Bills));
+    assert_eq!(bill.doc_kind, DocKind::Bill);
+}
+
 #[test]
 fn returns_window_on_a_paid_receipt_is_not_money_owed() {
     for (text, order, shop, date, item) in [
