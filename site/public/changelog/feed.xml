@@ -8,6 +8,57 @@
 <updated>2026-12-28T00:00:00Z</updated>
 <author><name>Ligpit</name></author>
 <entry>
+<title>Version 0.3.0</title>
+<id>https://ligpit.princegrivialde.dev/changelog/#v0-3-0</id>
+<link href="https://ligpit.princegrivialde.dev/changelog/#v0-3-0"/>
+<updated>2026-12-28T00:00:00Z</updated>
+<content type="html">&lt;p&gt;Two big things are new: send a photo from your phone, and work with the pages of a PDF. Your folder and your papers stay where they are. If you turned on checking for new versions, Ligpit offers this one to you. Otherwise, &lt;a href=&quot;https://github.com/daydreamingprince/ligpit/blob/main/docs/install.md&quot;&gt;download it&lt;/a&gt; and install it over the old one.&lt;/p&gt;
+&lt;section class=&quot;section&quot;&gt;
+&lt;h3&gt;What you can do&lt;/h3&gt;
+&lt;h4&gt;Photos from your phone&lt;/h4&gt;
+&lt;ul&gt;
+&lt;li&gt;Press Snap with phone, scan the code with your phone's camera and take a photo. It lands on your desk, ready to check and file. There is nothing to install on the phone.&lt;/li&gt;
+&lt;li&gt;You can also choose a photo that is already on your phone.&lt;/li&gt;
+&lt;li&gt;It works over your own Wi-Fi, not the internet, and only while that window is open. The code stops working after 10 minutes.&lt;/li&gt;
+&lt;li&gt;Only use this on a Wi-Fi you trust. Someone who controls it could take the photo.&lt;/li&gt;
+&lt;/ul&gt;
+&lt;h4&gt;PDF pages&lt;/h4&gt;
+&lt;ul&gt;
+&lt;li&gt;Split a PDF, join several into one, turn pages, change their order or leave pages out. Press PDF pages on a paper to start.&lt;/li&gt;
+&lt;li&gt;Ligpit always saves a new file. Your originals are not changed, and Undo moves the new files to the Trash or Recycle Bin.&lt;/li&gt;
+&lt;li&gt;When you leave pages out, Ligpit checks that they are not still inside the new file. If it cannot be sure, it saves nothing and says so.&lt;/li&gt;
+&lt;li&gt;Sometimes letter shapes from a page you left out have to stay. Ligpit warns you before it saves.&lt;/li&gt;
+&lt;li&gt;Open a locked PDF there with its password. Ligpit does not keep the password, and the new file has none.&lt;/li&gt;
+&lt;li&gt;Before you save, Ligpit tells you what the new file will lose, such as a signature, notes or fill-in boxes.&lt;/li&gt;
+&lt;/ul&gt;
+&lt;/section&gt;
+&lt;section class=&quot;section&quot;&gt;
+&lt;h3&gt;Repairs&lt;/h3&gt;
+&lt;ul&gt;
+&lt;li&gt;Filing no longer waits while Ligpit builds its list of papers again.&lt;/li&gt;
+&lt;li&gt;Papers added while that list is being built are no longer missed.&lt;/li&gt;
+&lt;/ul&gt;
+&lt;/section&gt;
+&lt;section class=&quot;section known&quot;&gt;
+&lt;h3&gt;Known problems&lt;/h3&gt;
+&lt;ul&gt;
+&lt;li&gt;Ligpit can guess wrong. Read the sentence before you press Enter, above all the date and the amount.&lt;/li&gt;
+&lt;li&gt;The Mac version needs an Apple Silicon Mac with macOS 13 or later.&lt;/li&gt;
+&lt;li&gt;I have not tried the Windows version by hand yet. Automated checks build and test it.&lt;/li&gt;
+&lt;li&gt;Ligpit is unsigned, so your computer warns you the first time you open it, and may warn you again after an update.&lt;/li&gt;
+&lt;li&gt;Updating from one published version to the next has not been tried by hand yet.&lt;/li&gt;
+&lt;li&gt;Notices come only while Ligpit is running.&lt;/li&gt;
+&lt;li&gt;On a Mac, the first photo can take a few minutes, and reading sometimes pauses. You can file by hand while you wait.&lt;/li&gt;
+&lt;li&gt;Locked PDFs are not read. You can still name them and file them, or save a copy without the password in PDF pages.&lt;/li&gt;
+&lt;li&gt;There is no button to change your folder yet. The Help page says how.&lt;/li&gt;
+&lt;li&gt;Some PDFs are built in a way that Ligpit cannot take pages out of safely. It says so and saves nothing.&lt;/li&gt;
+&lt;li&gt;PDF pages opens files up to 128 MB and 5,000 pages.&lt;/li&gt;
+&lt;li&gt;Shrinking, cleaning up, signing and blacking out PDFs are not in this version, and neither is the Money page.&lt;/li&gt;
+&lt;/ul&gt;
+&lt;/section&gt;
+&lt;p&gt;Ligpit is free, and it will stay free. Salamat for trying it.&lt;/p&gt;</content>
+</entry>
+<entry>
 <title>Version 0.2.1</title>
 <id>https://ligpit.princegrivialde.dev/changelog/#v0-2-1</id>
 <link href="https://ligpit.princegrivialde.dev/changelog/#v0-2-1"/>

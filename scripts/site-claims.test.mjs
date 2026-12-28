@@ -10,7 +10,7 @@ const site = resolve(root, 'site', 'public');
 const read = (path) => readFileSync(join(root, path), 'utf8');
 const squash = (text) => text.replace(/\s+/g, ' ').trim();
 const SHORT = 'Your papers are never sent anywhere. Ligpit goes online only to look for a new version, and only if you allow it.';
-const TRUTH = 'Your papers are never sent anywhere. Reading, filing, search, QR codes and reminders never use the internet. Checking for new versions is off until you turn it on. Then Ligpit asks GitHub about once a day, and downloads a new version only when you say so. It sends nothing about your papers; GitHub sees your internet address, as with any website.';
+const TRUTH = 'Your papers are never sent anywhere. Reading, filing, search, QR codes and reminders never use the internet. Snap with phone uses your own Wi-Fi, not the internet, and only while its window is open. Checking for new versions is off until you turn it on. Then Ligpit asks GitHub about once a day, and downloads a new version only when you say so. It sends nothing about your papers; GitHub sees your internet address, as with any website.';
 const BANNED = /\b(calm|gentle|cozy|delightful|effortless|seamless|thoughtful|crafted|journey|elevate|peace of mind|powerful|robust|simply|just)\b/i;
 
 test("help says the search index holds your papers' words", () => {

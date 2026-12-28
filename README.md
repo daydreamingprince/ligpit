@@ -21,7 +21,7 @@
 
 Ligpit is a free desktop app for macOS and Windows that files your receipts, bills, warranties, IDs and PDFs into ordinary folders you own, with no account. Your papers are never sent anywhere. Ligpit goes online only to look for a new version, and only if you allow it.
 
-**Download version 0.2.1:** [Mac](https://github.com/daydreamingprince/ligpit/releases/download/v0.2.1/Ligpit_0.2.1_aarch64.dmg) · [Windows](https://github.com/daydreamingprince/ligpit/releases/download/v0.2.1/Ligpit_0.2.1_x64-setup.exe) · [SHA256SUMS.txt](https://github.com/daydreamingprince/ligpit/releases/download/v0.2.1/SHA256SUMS.txt)
+**Download version 0.3.0:** [Mac](https://github.com/daydreamingprince/ligpit/releases/download/v0.3.0/Ligpit_0.3.0_aarch64.dmg) · [Windows](https://github.com/daydreamingprince/ligpit/releases/download/v0.3.0/Ligpit_0.3.0_x64-setup.exe) · [SHA256SUMS.txt](https://github.com/daydreamingprince/ligpit/releases/download/v0.3.0/SHA256SUMS.txt)
 
 If you have the first version, download this one by hand once, because the first version cannot update itself. Read [how to install it](docs/install.md) first. It is an early preview, and the builds are unsigned, so your computer warns you the first time you open it. The Mac version needs an Apple Silicon Mac with macOS 13 or later. I have not tried the Windows version by hand yet.
 
@@ -47,9 +47,9 @@ If you have the first version, download this one by hand once, because the first
 | Part | Today |
 | --- | --- |
 | Design | Approved. You can [try the preview](#see-the-design). |
-| App | Importing, reading, amounts, reminders, QR codes, filing, undo, search and in-app updates work. [See what's new](CHANGELOG.md). |
+| App | Importing, reading, amounts, reminders, QR codes, phone photos, PDF pages, filing, undo, search and in-app updates work. [See what's new](CHANGELOG.md). |
 | macOS and Windows | Automated checks build and test the app on both. It has not been tried by hand on Windows. |
-| Release | 0.2.1, an early preview. |
+| Release | 0.3.0, an early preview. |
 
 ## What works
 
@@ -60,9 +60,11 @@ If you have the first version, download this one by hand once, because the first
 - Remove a paper on a Mac or Windows. It goes to the Trash or Recycle Bin, and Undo puts it back.
 - Start Ligpit when you log in, and check for new versions in About. Both are off until you choose them.
 - Search by file name, by the words on the page or by a date. A misspelled word finds the closest word in your papers.
+- Send a photo from your phone over your own Wi-Fi. Scan the code Ligpit shows; there is nothing to install on the phone.
+- Split, join, turn, reorder and leave out PDF pages. Ligpit saves a new file and never changes the original.
 - Undo a filing, a move or a rename.
 
-Your papers are never sent anywhere. Reading, filing, search, QR codes and reminders never use the internet. Checking for new versions is off until you turn it on. Then Ligpit asks GitHub about once a day, and downloads a new version only when you say so. It sends nothing about your papers; GitHub sees your internet address, as with any website.
+Your papers are never sent anywhere. Reading, filing, search, QR codes and reminders never use the internet. Snap with phone uses your own Wi-Fi, not the internet, and only while its window is open. Checking for new versions is off until you turn it on. Then Ligpit asks GitHub about once a day, and downloads a new version only when you say so. It sends nothing about your papers; GitHub sees your internet address, as with any website.
 
 For search, Ligpit keeps the text it reads, with your notes and dates, amounts, reminders and safe QR code details, in a hidden `.ligpit` folder inside your folder, and a search index in its own app folder. If your folder syncs to a cloud service, the `.ligpit` folder syncs too.
 
@@ -70,8 +72,7 @@ For search, Ligpit keeps the text it reads, with your notes and dates, amounts, 
 
 These are not built yet.
 
-- Send a photo from your phone over your home Wi-Fi.
-- Shrink, merge, clean up, visually sign and black out PDFs.
+- Shrink, clean up, visually sign and black out PDFs.
 - See spending by month, shop and drawer on a Money page.
 
 The details are in the [UI spec](docs/design/v1-ui-spec.md), the [architecture](docs/plans/v1-architecture.md) and the [task list](docs/plans/v1-tasks.md).

@@ -6,6 +6,50 @@ Version numbers follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-28
+
+Two big things are new: send a photo from your phone, and work with the pages of a PDF. Your folder and your papers stay where they are. If you turned on checking for new versions, Ligpit offers this one to you. Otherwise, [download it](https://github.com/daydreamingprince/ligpit/blob/main/docs/install.md) and install it over the old one.
+
+### What you can do
+
+**Photos from your phone**
+
+- Press Snap with phone, scan the code with your phone's camera and take a photo. It lands on your desk, ready to check and file. There is nothing to install on the phone.
+- You can also choose a photo that is already on your phone.
+- It works over your own Wi-Fi, not the internet, and only while that window is open. The code stops working after 10 minutes.
+- Only use this on a Wi-Fi you trust. Someone who controls it could take the photo.
+
+**PDF pages**
+
+- Split a PDF, join several into one, turn pages, change their order or leave pages out. Press PDF pages on a paper to start.
+- Ligpit always saves a new file. Your originals are not changed, and Undo moves the new files to the Trash or Recycle Bin.
+- When you leave pages out, Ligpit checks that they are not still inside the new file. If it cannot be sure, it saves nothing and says so.
+- Sometimes letter shapes from a page you left out have to stay. Ligpit warns you before it saves.
+- Open a locked PDF there with its password. Ligpit does not keep the password, and the new file has none.
+- Before you save, Ligpit tells you what the new file will lose, such as a signature, notes or fill-in boxes.
+
+### Repairs
+
+- Filing no longer waits while Ligpit builds its list of papers again.
+- Papers added while that list is being built are no longer missed.
+
+### Known problems
+
+- Ligpit can guess wrong. Read the sentence before you press Enter, above all the date and the amount.
+- The Mac version needs an Apple Silicon Mac with macOS 13 or later.
+- I have not tried the Windows version by hand yet. Automated checks build and test it.
+- Ligpit is unsigned, so your computer warns you the first time you open it, and may warn you again after an update.
+- Updating from one published version to the next has not been tried by hand yet.
+- Notices come only while Ligpit is running.
+- On a Mac, the first photo can take a few minutes, and reading sometimes pauses. You can file by hand while you wait.
+- Locked PDFs are not read. You can still name them and file them, or save a copy without the password in PDF pages.
+- There is no button to change your folder yet. The Help page says how.
+- Some PDFs are built in a way that Ligpit cannot take pages out of safely. It says so and saves nothing.
+- PDF pages opens files up to 128 MB and 5,000 pages.
+- Shrinking, cleaning up, signing and blacking out PDFs are not in this version, and neither is the Money page.
+
+Ligpit is free, and it will stay free. Salamat for trying it.
+
 ## [0.2.1] - 2026-12-28
 
 This version is repairs only. Your folder and your papers stay where they are. If you turned on checking for new versions in 0.2.0, Ligpit offers this one to you. Otherwise, [download it](https://github.com/daydreamingprince/ligpit/blob/main/docs/install.md) and install it over the old one.

@@ -1838,7 +1838,7 @@ this run only.
 
 ## Phone Snap
 
-Called only when `PHONE_SNAP` in `src/features/snap/switch.ts` is on. The wire
+Called only while `PHONE_SNAP` in `src/features/snap/switch.ts` is on. The wire
 protocol between phone and computer is in `phone-snap-protocol.md`.
 
 ### `snap_start()`
