@@ -84,6 +84,8 @@ static CACHE_WATCHER_TIMEOUTS: AtomicUsize = AtomicUsize::new(0);
 static CACHE_WATCHER_EMPTY: AtomicBool = AtomicBool::new(false);
 #[cfg(debug_assertions)]
 static PAYLOAD_BYTES_SENT: AtomicUsize = AtomicUsize::new(0);
+#[cfg(debug_assertions)]
+static RENDER_REQUESTS_STARTED: AtomicUsize = AtomicUsize::new(0);
 static ACTIVE_SESSIONS: AtomicUsize = AtomicUsize::new(0);
 static SESSIONS_STARTED: AtomicUsize = AtomicUsize::new(0);
 static LAST_PID: AtomicU32 = AtomicU32::new(0);
@@ -125,8 +127,9 @@ fn current_clock() -> std::sync::Arc<dyn Clock> {
 #[doc(hidden)]
 pub mod testing {
     use super::{
-        ACTIVE_SESSIONS, CACHE_IDLE_MS, CLOCK_OVERRIDE, LAST_PID, READY_DELAY_MS, SESSIONS_STARTED,
-        STARTUP_TIMEOUT_OVERRIDE_MS, TIMEOUT_OVERRIDE_MS,
+        ACTIVE_SESSIONS, CACHE_IDLE_MS, CLOCK_OVERRIDE, LAST_PID, READY_DELAY_MS,
+        RENDER_REQUESTS_STARTED, SESSIONS_STARTED, STARTUP_TIMEOUT_OVERRIDE_MS,
+        TIMEOUT_OVERRIDE_MS,
     };
     #[cfg(debug_assertions)]
     use super::{
@@ -246,6 +249,12 @@ pub mod testing {
 
     pub fn reset_payload_bytes_sent() {
         super::PAYLOAD_BYTES_SENT.store(0, Ordering::SeqCst);
+    }
+
+    /// How many page draw requests have reached the point where closing the
+    /// folder can interrupt them.
+    pub fn render_requests_started() -> usize {
+        RENDER_REQUESTS_STARTED.load(Ordering::SeqCst)
     }
 }
 
@@ -1544,6 +1553,10 @@ impl PdfSession {
             let outcome =
                 if self.preview && (abort_on_epoch || matches!(kind, KIND_OPEN | KIND_READ_OPEN)) {
                     let request_epoch = self.epoch.load(Ordering::SeqCst);
+                    #[cfg(debug_assertions)]
+                    if abort_on_epoch {
+                        RENDER_REQUESTS_STARTED.fetch_add(1, Ordering::SeqCst);
+                    }
                     let deadline = self.clock.now().saturating_add(timeout);
                     loop {
                         if self.epoch.load(Ordering::SeqCst) != request_epoch

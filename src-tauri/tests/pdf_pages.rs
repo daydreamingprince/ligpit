@@ -1514,7 +1514,7 @@ fn closing_while_a_page_is_drawn_returns_at_once_and_ends_the_draw() {
     state.open_pdf(&slow, None).expect("open slow PDF");
     state.open_pdf(&other, None).expect("open other PDF");
 
-    let sessions_before = pdf::testing::sessions_started();
+    let draws_before = pdf::testing::render_requests_started();
     let draw_started = Instant::now();
     let state_ref = &state;
     let other_ref = &other;
@@ -1522,11 +1522,10 @@ fn closing_while_a_page_is_drawn_returns_at_once_and_ends_the_draw() {
         let slow_id = slow.clone();
         let drawing = scope.spawn(move || state_ref.get_pdf_page_image(&slow_id, 0, 250));
         let deadline = Instant::now() + Duration::from_secs(5);
-        while pdf::testing::sessions_started() <= sessions_before {
-            assert!(Instant::now() < deadline, "slow page helper should start");
+        while pdf::testing::render_requests_started() <= draws_before {
+            assert!(Instant::now() < deadline, "slow page draw should start");
             std::thread::sleep(Duration::from_millis(2));
         }
-        std::thread::sleep(Duration::from_millis(120));
         let closed_at = Instant::now();
         state_ref
             .close_pdfs(std::slice::from_ref(other_ref))
