@@ -1548,14 +1548,14 @@ fn read_with_codes<E: OcrEngine + ?Sized>(
     image_with_codes(bytes, engine, normalized, cancelled)
 }
 
-fn line_names_password(line: &str) -> bool {
+fn line_names_strong_password(line: &str) -> bool {
     let lower = line.to_lowercase();
     if lower.contains("password") || lower.contains("passphrase") || lower.contains("passcode") {
         return true;
     }
     if lower
         .split(|ch: char| !ch.is_alphanumeric())
-        .any(|word| matches!(word, "password" | "passphrase" | "passcode" | "pwd" | "pw"))
+        .any(|word| matches!(word, "password" | "passphrase" | "passcode"))
     {
         return true;
     }
@@ -1563,13 +1563,98 @@ fn line_names_password(line: &str) -> bool {
     if trimmed.starts_with("pass:")
         || trimmed.starts_with("pass =")
         || trimmed.starts_with("pass is")
-        || trimmed.starts_with("pw:")
-        || trimmed.starts_with("pw =")
     {
         return true;
     }
     let compact: String = lower.chars().filter(|ch| ch.is_alphanumeric()).collect();
     compact.contains("password") || compact.contains("passphrase") || compact.contains("passcode")
+}
+
+fn line_names_weak_password(line: &str) -> bool {
+    let lower = line.to_lowercase();
+    lower
+        .split(|ch: char| !ch.is_alphanumeric())
+        .any(|word| matches!(word, "pwd" | "pw"))
+}
+
+fn line_has_discount_or_person_sign(line: &str) -> bool {
+    if line.contains('%') {
+        return true;
+    }
+    let lower = line.to_lowercase();
+    let words: Vec<&str> = lower
+        .split(|ch: char| !ch.is_alphanumeric())
+        .filter(|word| !word.is_empty())
+        .collect();
+    if words.iter().any(|word| {
+        matches!(
+            *word,
+            "sc" | "senior"
+                | "osca"
+                | "naac"
+                | "discount"
+                | "disc"
+                | "less"
+                | "id"
+                | "name"
+                | "signature"
+                | "vat"
+                | "exempt"
+        )
+    }) {
+        return true;
+    }
+    words
+        .windows(2)
+        .any(|pair| pair[0] == "solo" && pair[1] == "parent")
+}
+
+fn line_has_network_sign(line: &str) -> bool {
+    let lower = line.to_lowercase();
+    let words: Vec<&str> = lower
+        .split(|ch: char| !ch.is_alphanumeric())
+        .filter(|word| !word.is_empty())
+        .collect();
+    if words.iter().any(|word| {
+        matches!(
+            *word,
+            "wifi" | "wlan" | "network" | "ssid" | "internet" | "router" | "hotspot"
+        )
+    }) {
+        return true;
+    }
+    words
+        .windows(2)
+        .any(|pair| pair[0] == "wi" && pair[1] == "fi")
+}
+
+fn line_names_password_at(lines: &[&str], index: usize, has_wifi: bool) -> bool {
+    let line = lines[index];
+    if line_names_strong_password(line) {
+        return true;
+    }
+    if !line_names_weak_password(line) || line_has_discount_or_person_sign(line) {
+        return false;
+    }
+    if has_wifi || line_has_network_sign(line) {
+        return true;
+    }
+    let mut previous = 0;
+    let mut cursor = index;
+    while cursor > 0 && previous < 2 {
+        cursor -= 1;
+        if lines[cursor].trim().is_empty() {
+            continue;
+        }
+        previous += 1;
+        if line_has_network_sign(lines[cursor]) {
+            return true;
+        }
+    }
+    lines[index + 1..]
+        .iter()
+        .find(|line| !line.trim().is_empty())
+        .is_some_and(|line| line_has_network_sign(line))
 }
 
 fn password_name_end(lower: &str) -> Option<usize> {
@@ -1610,9 +1695,6 @@ fn password_name_end(lower: &str) -> Option<usize> {
 }
 
 fn password_line_needs_next(line: &str) -> bool {
-    if !line_names_password(line) {
-        return false;
-    }
     let trimmed = line.trim();
     if trimmed.ends_with(':') || trimmed.ends_with('=') {
         return true;
@@ -1634,19 +1716,23 @@ fn password_line_needs_next(line: &str) -> bool {
     !rest.chars().any(|ch| ch.is_alphanumeric())
 }
 
-fn drop_password_lines(text: &str) -> String {
+fn drop_password_lines(text: &str, has_wifi: bool) -> String {
+    let lines: Vec<&str> = text.split('\n').collect();
+    let password_lines: Vec<bool> = (0..lines.len())
+        .map(|index| line_names_password_at(&lines, index, has_wifi))
+        .collect();
     let mut kept: Vec<&str> = Vec::new();
     let mut drop_next_non_empty = false;
-    for line in text.split('\n') {
+    for (index, &line) in lines.iter().enumerate() {
         if drop_next_non_empty {
             if line.trim().is_empty() {
                 kept.push(line);
                 continue;
             }
-            drop_next_non_empty = password_line_needs_next(line);
+            drop_next_non_empty = password_lines[index] && password_line_needs_next(line);
             continue;
         }
-        if line_names_password(line) {
+        if password_lines[index] {
             drop_next_non_empty = password_line_needs_next(line);
             continue;
         }
@@ -1865,19 +1951,23 @@ fn sanitize_reading(mut reading: Reading, check: &CodeCheckOutcome) -> Reading {
         return finish_wordless_reading(reading);
     }
     let mut text = if unsure {
-        drop_password_lines(&reading.text)
+        drop_password_lines(&reading.text, has_wifi)
     } else {
-        let mut lines: Vec<&str> = Vec::new();
-        for line in reading.text.split('\n') {
+        let lines: Vec<&str> = reading.text.split('\n').collect();
+        let password_lines: Vec<bool> = (0..lines.len())
+            .map(|index| line_names_password_at(&lines, index, has_wifi))
+            .collect();
+        let mut kept: Vec<&str> = Vec::new();
+        for (index, &line) in lines.iter().enumerate() {
             if line.to_lowercase().contains("otpauth") {
                 continue;
             }
-            if has_wifi && line_names_password(line) {
+            if has_wifi && password_lines[index] {
                 continue;
             }
-            lines.push(line);
+            kept.push(line);
         }
-        lines.join("\n")
+        kept.join("\n")
     };
     for secret in &strict_secrets {
         text = remove_secret_occurrences_strict(&text, secret.expose());
