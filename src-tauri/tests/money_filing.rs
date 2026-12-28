@@ -2415,6 +2415,91 @@ fn filing_during_a_rebuild_scan_does_not_wait_and_stays_indexed() {
 
 #[cfg(debug_assertions)]
 #[test]
+fn filing_does_not_wait_for_a_rebuild_waiting_on_an_import() {
+    let _serial = test_lock();
+    let fx = fixture_with(
+        TestEngine::fixed(RECEIPT_TEXT),
+        "ligpit-rebuild-import-filing-wait",
+    );
+    let (id, rel, _sha) = import_ready(&fx, "receipt.png", 220);
+    assert_eq!(rel, "Inbox/receipt.png");
+
+    let source = fx.temp.path().join("long.png");
+    write_file(&source, &synthetic_png(221));
+    let import_pause = ligpit_lib::commands::testing::pause_next_import("long.png");
+    let (import_tx, import_rx) = mpsc::channel();
+    let import_state = Arc::clone(&fx.state);
+    let importer = std::thread::spawn(move || {
+        let result = import_state.import_paths(vec![source.to_string_lossy().into_owned()]);
+        let _ = import_tx.send(result);
+    });
+    if !import_pause.wait_started(WAIT_TIMEOUT) {
+        import_pause.release();
+        let _ = importer.join();
+        panic!("import did not reach the pause");
+    }
+
+    let rebuild_pause = ligpit_lib::vault::testing::pause_next_rebuild_after_scan();
+    let (rebuild_tx, rebuild_rx) = mpsc::channel();
+    let rebuild_state = Arc::clone(&fx.state);
+    let rebuilder = std::thread::spawn(move || {
+        let result = rebuild_state.rebuild_index().map(|_| ()).map_err(|_| ());
+        let _ = rebuild_tx.send(result);
+    });
+    if !rebuild_pause.wait_reached(WAIT_TIMEOUT) {
+        import_pause.release();
+        rebuild_pause.release();
+        let _ = importer.join();
+        let _ = rebuilder.join();
+        panic!("rebuild did not reach the pause after its scan");
+    }
+    rebuild_pause.release();
+    std::thread::sleep(Duration::from_millis(500));
+
+    let (file_tx, file_rx) = mpsc::channel();
+    let file_state = Arc::clone(&fx.state);
+    let filer = std::thread::spawn(move || {
+        let result = file_state.file_file(
+            id,
+            money_edits("Receipts", "12345", Some("PHP"), Some("out")),
+        );
+        let _ = file_tx.send(result);
+    });
+    let early = file_rx.recv_timeout(Duration::from_millis(750));
+    let filing_arrived_before_import_released = early.is_ok();
+    import_pause.release();
+    let imported = import_rx
+        .recv_timeout(WAIT_TIMEOUT)
+        .expect("import result after release");
+    let filing = match early {
+        Ok(result) => result,
+        Err(_) => file_rx
+            .recv_timeout(WAIT_TIMEOUT)
+            .expect("filing result after import releases"),
+    };
+    filer.join().expect("filer finishes");
+    importer.join().expect("importer finishes");
+    rebuilder.join().expect("rebuilder finishes");
+    let rebuild_result = rebuild_rx
+        .recv_timeout(WAIT_TIMEOUT)
+        .expect("rebuild result");
+
+    assert!(
+        filing_arrived_before_import_released,
+        "filing must not wait for an import while a rebuild waits for that import"
+    );
+    assert!(rebuild_result.is_ok(), "rebuild succeeds");
+    let imported = imported.expect("import succeeds");
+    assert_eq!(imported.len(), 1);
+    let filed = filing.expect("filing succeeds");
+    assert_eq!(filed.file.path, "Receipts/2026/receipt.png");
+    let rows = fx.state.list_shelf("Receipts").expect("shelf");
+    assert_eq!(rows.len(), 1, "the rebuild indexes the filed paper once");
+    assert_eq!(rows[0].path, "Receipts/2026/receipt.png");
+}
+
+#[cfg(debug_assertions)]
+#[test]
 fn amount_save_during_a_rebuild_scan_does_not_wait_and_keeps_the_amount() {
     let _serial = test_lock();
     let fx = fixture_with(TestEngine::fixed(RECEIPT_TEXT), "ligpit-rebuild-money-wait");
