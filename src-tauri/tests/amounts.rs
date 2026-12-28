@@ -4380,3 +4380,25 @@ fn free_quoted_and_unpaid_papers_keep_their_not_payment_answer() {
     assert_eq!(pending.total_minor, None);
     assert_eq!(pending.money_direction, Some(MoneyDirection::NotPayment));
 }
+
+#[test]
+fn bank_transfer_with_equal_amount_and_total_does_not_need_check() {
+    let cases = [
+        "Transfer Receipt\nFrom: Sample Sender\nTo: Dalisay M. Halimbawa\n\
+         Amount PHP 4,000.00\nTotal Amount PHP 4,000.00\n13 Oct 2026\nRef No. 123456\n",
+        "Bank Transfer\nFrom Sample Sender\nTo Dalisay M. Halimbawa\n\
+         Amount PHP 4,000.00\nTotal Amount Sent PHP 4,000.00\n13 Oct 2026\nRef No. 123456\n",
+        "Fund Transfer\nTotal Amount PHP 4,000.00\nAmount PHP 4,000.00\n13 Oct 2026\n",
+    ];
+    for text in cases {
+        let got = read_total(text, DocumentKind::PaymentScreenshot, &php_ctx());
+        assert_eq!(got.total_minor, Some(400000), "text {text:?}");
+        assert_eq!(got.currency.as_deref(), Some("PHP"), "text {text:?}");
+        assert_eq!(
+            got.money_direction,
+            Some(MoneyDirection::Out),
+            "text {text:?}"
+        );
+        assert!(!got.amount_needs_check, "text {text:?} got {got:?}");
+    }
+}

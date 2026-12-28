@@ -4734,6 +4734,11 @@ static FROM_SPACE_LINE_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)^[ \t]*from[ \t]+[^:\-]").expect("from space line regex should compile")
 });
 
+static TO_PARTY_LINE_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)^[ \t]*(?:transfer(?:red)?[ \t]+to|sent[ \t]+to|recipient|payee|to)(?:[ \t]*[:\-][ \t]*(.*)|[ \t]+(.+)|[ \t]*)$")
+        .expect("to party line regex should compile")
+});
+
 static LETTERHEAD_ADDRESS_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)\b(?:brgy\.?|barangay|purok|sitio|street|st\.?|road|rd\.?|avenue|ave\.?|lane|drive|boulevard|blvd\.?|city|province|municipality)\b")
         .expect("letterhead address regex should compile")
@@ -11108,8 +11113,9 @@ fn label_skips_for_heading(lines: &[&str]) -> Vec<bool> {
         }
         let recipient = RECIPIENT_LABEL_RE.captures(trimmed);
         let to_space = TO_SPACE_LINE_RE.is_match(trimmed);
+        let from_space = FROM_SPACE_LINE_RE.is_match(trimmed);
         let issuer = ISSUER_LABEL_RE.captures(trimmed);
-        if recipient.is_none() && !to_space && issuer.is_none() {
+        if recipient.is_none() && !to_space && !from_space && issuer.is_none() {
             index += 1;
             continue;
         }
@@ -11221,6 +11227,130 @@ fn collect_issuer_label(text: &str, doc_kind: DocKind) -> ExtractedField {
     }
 }
 
+fn is_generic_transfer_heading(value: &str) -> bool {
+    let words: Vec<String> = value
+        .split(|ch: char| !ch.is_alphanumeric())
+        .filter(|word| !word.is_empty())
+        .map(|word| word.to_ascii_lowercase())
+        .collect();
+    if words.is_empty() {
+        return false;
+    }
+    const TRANSFER_WORDS: &[&str] = &[
+        "bank",
+        "fund",
+        "money",
+        "wire",
+        "online",
+        "transfer",
+        "transferred",
+        "receipt",
+        "confirmation",
+        "confirm",
+        "successful",
+        "success",
+        "completed",
+        "complete",
+        "sent",
+        "send",
+        "express",
+        "instapay",
+        "pesonet",
+        "payment",
+        "payments",
+        "transaction",
+        "details",
+        "slip",
+        "advice",
+        "reference",
+        "you",
+        "via",
+        "to",
+        "from",
+    ];
+    let has_core = words.iter().any(|word| {
+        matches!(
+            word.as_str(),
+            "transfer" | "transferred" | "sent" | "send" | "express" | "instapay" | "pesonet"
+        )
+    });
+    has_core
+        && words
+            .iter()
+            .all(|word| TRANSFER_WORDS.contains(&word.as_str()))
+}
+
+fn strip_leading_to_label(value: &str) -> Option<String> {
+    let trimmed = value.trim();
+    let lower = trimmed.to_ascii_lowercase();
+    for prefix in ["to:", "to ", "to-"] {
+        if lower.starts_with(prefix) {
+            let rest = trimmed[prefix.len()..].trim_start_matches([' ', ':', '-', '\t']);
+            if rest.is_empty() {
+                return None;
+            }
+            return Some(rest.to_string());
+        }
+    }
+    Some(trimmed.to_string())
+}
+
+fn next_non_empty_line<'a>(lines: &'a [&str], start: usize) -> Option<&'a str> {
+    let mut index = start;
+    while index < lines.len() {
+        let trimmed = lines[index].trim();
+        if !trimmed.is_empty() {
+            return Some(trimmed);
+        }
+        index += 1;
+    }
+    None
+}
+
+fn transfer_to_name(text: &str) -> Option<String> {
+    let lines: Vec<&str> = text.lines().collect();
+    for (index, line) in lines.iter().enumerate() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let Some(caps) = TO_PARTY_LINE_RE.captures(trimmed) else {
+            continue;
+        };
+        let inline = caps
+            .get(1)
+            .or_else(|| caps.get(2))
+            .map(|found| found.as_str().trim())
+            .unwrap_or("");
+        let raw = if inline.is_empty() {
+            let Some(candidate) = next_non_empty_line(&lines, index + 1) else {
+                continue;
+            };
+            candidate.to_string()
+        } else {
+            inline.to_string()
+        };
+        if raw.is_empty()
+            || heading_label_boundary(&raw)
+            || looks_like_address_line(&raw)
+            || line_is_mostly_date(&raw)
+        {
+            continue;
+        }
+        let Some(cleaned) = clean_store_value(&raw, MAX_STORE_CHARS) else {
+            continue;
+        };
+        let Some(cleaned) = strip_leading_to_label(&cleaned) else {
+            continue;
+        };
+        if cleaned.is_empty() || cleaned.eq_ignore_ascii_case("to") {
+            continue;
+        }
+        return Some(cleaned);
+    }
+    None
+}
+
 fn extract_store(text: &str, doc_kind: DocKind) -> ExtractedField {
     if doc_kind != DocKind::Unknown {
         let issuer = collect_issuer_label(text, doc_kind);
@@ -11253,7 +11383,27 @@ fn extract_store(text: &str, doc_kind: DocKind) -> ExtractedField {
             conflict: false,
         };
     }
-    if let Some(value) = heading_store(text, doc_kind) {
+    let transfer = looks_like_transfer_page(text);
+    let heading = heading_store(text, doc_kind);
+    if let Some(value) = heading.as_deref() {
+        if !(transfer && is_generic_transfer_heading(value)) {
+            return ExtractedField {
+                value: finish_store_name(value, text, true),
+                conflict: false,
+            };
+        }
+    }
+    if transfer {
+        if let Some(value) = transfer_to_name(text) {
+            if let Some(value) = finish_store_name(&value, text, true) {
+                return ExtractedField {
+                    value: Some(value),
+                    conflict: false,
+                };
+            }
+        }
+    }
+    if let Some(value) = heading {
         return ExtractedField {
             value: finish_store_name(&value, text, true),
             conflict: false,
@@ -11432,8 +11582,11 @@ fn heading_store(text: &str, doc_kind: DocKind) -> Option<String> {
             .unwrap_or("")
             .trim_matches(|ch: char| !ch.is_alphanumeric())
             .to_ascii_lowercase();
+        let lower_line = trimmed.to_ascii_lowercase();
         if matches!(first_word.as_str(), "hello" | "hi" | "dear")
-            || trimmed.starts_with("To:")
+            || lower_line == "to"
+            || lower_line.starts_with("to:")
+            || lower_line.starts_with("to ")
             || PAGE_HEADER_RE.is_match(trimmed)
             || line_is_non_store_line(trimmed)
             || line_is_country_or_place_only(trimmed)

@@ -9646,3 +9646,113 @@ fn rate_and_status_words_are_never_the_item() {
     ));
     assert_eq!(ordinary.item.as_deref(), Some("Monthly Garden Care"));
 }
+
+#[test]
+fn transfer_pages_name_the_to_party_and_never_start_with_to() {
+    let cases = [
+        (
+            "Transfer Receipt\n\
+             Date: 13 October 2026\n\
+             From: Sample Sender\n\
+             To: Dalisay M. Halimbawa\n\
+             Amount PHP 4,000.00\n\
+             Total Amount PHP 4,000.00\n\
+             Ref No. 123456\n",
+            "Dalisay M. Halimbawa",
+        ),
+        (
+            "Fund Transfer\n\
+             Date: 13 October 2026\n\
+             From\n\
+             Sample Sender\n\
+             To\n\
+             Dalisay M. Halimbawa\n\
+             Amount PHP 4,000.00\n\
+             Total Amount PHP 4,000.00\n",
+            "Dalisay M. Halimbawa",
+        ),
+        (
+            "BANK TRANSFER\n\
+             Date: 13 October 2026\n\
+             From Sample Sender\n\
+             To Dalisay M. Halimbawa\n\
+             Amount PHP 4,000.00\n\
+             Total Amount PHP 4,000.00\n",
+            "Dalisay M. Halimbawa",
+        ),
+        (
+            "bank transfer\n\
+             date: 13 october 2026\n\
+             from: sample sender\n\
+             to: dalisay m. halimbawa\n\
+             amount php 4,000.00\n\
+             total amount php 4,000.00\n",
+            "dalisay m. halimbawa",
+        ),
+        (
+            "Bank Transfer\n\
+             Date: 13 October 2026\n\
+             You sent\n\
+             To: Dalisay M. Halimbawa\n\
+             Amount PHP 4,000.00\n\
+             Total Amount Sent PHP 4,000.00\n",
+            "Dalisay M. Halimbawa",
+        ),
+    ];
+    for (text, want) in cases {
+        let got = checked_suggest(input("scan.jpg", text));
+        assert_eq!(got.store.as_deref(), Some(want), "text {text:?}");
+        assert!(
+            !got.store
+                .as_deref()
+                .unwrap_or("")
+                .to_ascii_lowercase()
+                .starts_with("to "),
+            "store must not begin with To: {:?}",
+            got.store
+        );
+        assert!(
+            !got.filename.to_ascii_lowercase().contains("_to_"),
+            "suggested name must not carry a To label: {:?}",
+            got.filename
+        );
+        assert_eq!(got.item, None, "text {text:?}");
+    }
+}
+
+#[test]
+fn transfer_headings_win_and_other_receipts_ignore_to_labels() {
+    let bpi = checked_suggest(input(
+        "scan.jpg",
+        "BPI\nFund Transfer\nTransfer to: Juan Cruz\nAmount PHP 5,000.00\n\
+         Date 03/02/2026\nConfirmation 884411\n",
+    ));
+    assert_eq!(bpi.store.as_deref(), Some("BPI"));
+
+    let gcash = checked_suggest(input(
+        "scan.jpg",
+        "GCash\nExpress Send\nFrom: MARIA SANTOS\nTo: JUAN CRUZ\n\
+         Amount 500.00\nTotal ₱500.00\nMar 2, 2026 10:15 AM\nRef No. 1234 567 890\n",
+    ));
+    assert_eq!(gcash.store.as_deref(), Some("GCash"));
+
+    let wallet = checked_suggest(input(
+        "scan.jpg",
+        "9:41\nBayanWallet\nPayment Receipt\nPayment Sent\nYou sent\nPHP 1,250.00\n\
+         To: Marisol Hardware\nFrom: Savings Wallet\nDate: 15 Nov 2026 02:35 PM\n\
+         Reference No. 778899123\nStatus: Successful\nThank you for using BayanWallet",
+    ));
+    assert_eq!(wallet.store.as_deref(), Some("BayanWallet"));
+
+    let ordinary = checked_suggest(input(
+        "scan.jpg",
+        "OFFICIAL RECEIPT\n\
+         Date: 13 October 2026\n\
+         To: Dalisay M. Halimbawa\n\
+         Total: ₱450.00\n",
+    ));
+    assert_eq!(
+        ordinary.store, None,
+        "a To label on an ordinary receipt is not the shop"
+    );
+}
