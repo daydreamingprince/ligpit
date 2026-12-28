@@ -872,6 +872,39 @@ fn remove_owned_file(path: &Path, sha256: &str, identity: Option<&str>) -> Owned
     }
 }
 
+fn rollback_last_reserved_file(journal: &SaveJournal) -> bool {
+    let Some(entry) = journal
+        .record
+        .files
+        .iter()
+        .rev()
+        .find(|entry| entry.reserved)
+    else {
+        return true;
+    };
+    if !metadata::is_valid_rel_path(&entry.path) || !metadata::is_valid_sha256(&entry.sha256) {
+        return false;
+    }
+    let path = match vault_regular_file(&journal.root, &entry.path) {
+        VaultFile::Missing => return true,
+        VaultFile::Refused => return false,
+        VaultFile::File(path) => path,
+    };
+    if !reserved_entry_matches(&journal.root, &journal.record, entry, &path) {
+        return false;
+    }
+    match fsops::remove_file_checked(&path) {
+        Ok(()) => {
+            if let Some(parent) = path.parent() {
+                sync_directory(parent);
+            }
+            true
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => true,
+        Err(_) => false,
+    }
+}
+
 fn rollback_placement(
     journal: &mut SaveJournal,
     published: &[PublishedRecord],
@@ -883,6 +916,9 @@ fn rollback_placement(
             OwnedRemoval::Removed | OwnedRemoval::Missing => {}
             OwnedRemoval::NotOurs | OwnedRemoval::Failed => complete = false,
         }
+    }
+    if !rollback_last_reserved_file(journal) {
+        complete = false;
     }
     for folder in created_folders.iter().rev() {
         match remove_created_folder(folder) {
@@ -1831,6 +1867,43 @@ fn destination_is_prefix(destination: &Path, source: &Path) -> bool {
     true
 }
 
+/// Whether a reserved journal entry still names the unfinished file this save
+/// created there and still has its listed temp that proves it was only partly
+/// placed.
+fn reserved_entry_matches(
+    root: &Path,
+    record: &SaveJournalRecord,
+    entry: &SaveJournalFile,
+    path: &Path,
+) -> bool {
+    if !entry.reserved
+        || !metadata::is_valid_rel_path(&entry.path)
+        || !metadata::is_valid_sha256(&entry.sha256)
+    {
+        return false;
+    }
+    let Some(identity) = entry.identity.as_deref() else {
+        return false;
+    };
+    if fsops::identity_token(path).as_deref() != Some(identity) {
+        return false;
+    }
+    let listed_temp = record.temps.iter().any(|listed| listed == &entry.temp);
+    let temp_path = if listed_temp {
+        safe_temp_path(root, &entry.temp, record.pid)
+    } else {
+        None
+    };
+    let temp_exists = temp_path.as_ref().is_some_and(|temp| {
+        fs::symlink_metadata(temp)
+            .is_ok_and(|meta| !meta.file_type().is_symlink() && meta.is_file())
+    });
+    temp_exists
+        && temp_path
+            .as_deref()
+            .is_some_and(|temp| destination_is_prefix(path, temp))
+}
+
 fn recover_save_journal(root: &Path, record: &SaveJournalRecord) -> bool {
     let mut ok = true;
     let mut entry_folders: Vec<String> = Vec::new();
@@ -1846,24 +1919,8 @@ fn recover_save_journal(root: &Path, record: &SaveJournalRecord) -> bool {
             VaultFile::Missing | VaultFile::Refused => continue,
             VaultFile::File(path) => path,
         };
-        let listed_temp = record.temps.iter().any(|listed| listed == &entry.temp);
-        let temp_path = if listed_temp {
-            safe_temp_path(root, &entry.temp, record.pid)
-        } else {
-            None
-        };
-        let temp_exists = temp_path.as_ref().is_some_and(|temp| {
-            fs::symlink_metadata(temp)
-                .is_ok_and(|meta| !meta.file_type().is_symlink() && meta.is_file())
-        });
         let matches = match entry.identity.as_deref() {
-            Some(identity) if entry.reserved => {
-                fsops::identity_token(&path).as_deref() == Some(identity)
-                    && temp_exists
-                    && temp_path
-                        .as_deref()
-                        .is_some_and(|temp| destination_is_prefix(&path, temp))
-            }
+            Some(_) if entry.reserved => reserved_entry_matches(root, record, entry, &path),
             Some(identity) => {
                 fsops::identity_token(&path).as_deref() == Some(identity)
                     && fsops::sha256_file(&path).is_ok_and(|sha| sha == entry.sha256)

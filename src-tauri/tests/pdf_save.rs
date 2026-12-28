@@ -3255,6 +3255,64 @@ fn write_save_journal(vault: &Path, name: &str, record: &serde_json::Value) {
     .expect("journal write");
 }
 
+fn retire_journal_for_recovery(vault: &Path) {
+    let journal_path = journal_paths(vault)
+        .into_iter()
+        .next()
+        .expect("save journal exists");
+    let journal_name = journal_path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .expect("journal name")
+        .to_string();
+    let mut record: serde_json::Value =
+        serde_json::from_slice(&read_file(&journal_path)).expect("journal reads");
+    let dead_pid = exited_pid();
+    record["pid"] = serde_json::json!(dead_pid);
+    let temps = record["temps"].as_array().cloned().unwrap_or_default();
+    let mut renamed_temps = Vec::with_capacity(temps.len());
+    let mut renames: Vec<(String, String)> = Vec::with_capacity(temps.len());
+    for temp in &temps {
+        let rel = temp.as_str().expect("temp path string").to_string();
+        let nonce = rel
+            .rsplit_once(".ligpit-tmp-")
+            .and_then(|(_, rest)| rest.split_once('-'))
+            .map(|(_, nonce)| nonce)
+            .expect("temp name parts");
+        let new_rel = format!(".ligpit/.ligpit-tmp-{dead_pid}-{nonce}");
+        fs::rename(vault.join(&rel), vault.join(&new_rel)).expect("rename temp for dead process");
+        renames.push((rel, new_rel.clone()));
+        renamed_temps.push(serde_json::json!(new_rel));
+    }
+    record["temps"] = serde_json::json!(renamed_temps);
+    if let Some(files) = record["files"].as_array_mut() {
+        for file in files {
+            if let Some(temp) = file["temp"].as_str() {
+                if let Some((_, new_rel)) = renames.iter().find(|(old, _)| old == temp) {
+                    file["temp"] = serde_json::json!(new_rel);
+                }
+            }
+        }
+    }
+    fs::write(
+        &journal_path,
+        serde_json::to_vec(&record).expect("journal writes"),
+    )
+    .expect("rewrite journal");
+    let nonce = journal_name
+        .strip_prefix("save-")
+        .and_then(|rest| rest.split_once('-'))
+        .map(|(_, nonce)| nonce.strip_suffix(".json").unwrap_or(nonce))
+        .expect("journal name parts");
+    fs::rename(
+        &journal_path,
+        vault
+            .join(".ligpit")
+            .join(format!("save-{dead_pid}-{nonce}.json")),
+    )
+    .expect("rename journal for dead process");
+}
+
 fn prepare_empty_vault(temp: &tempfile::TempDir) -> (PathBuf, PathBuf) {
     let app_data = temp.path().join("app-data");
     let vault = temp.path().join("Vault");
@@ -4037,4 +4095,236 @@ fn reserve_fallback_records_the_destination_identity_before_writing() {
         vec!["reserved.pdf"]
     );
     assert!(!vault.join("Saved").exists());
+}
+
+#[test]
+fn reserve_rollback_retries_an_unfinished_file_that_could_not_be_removed() {
+    let _serial = serial();
+    let temp = temp_dir("ligpit-pdf-save-reserve-rollback-retry");
+    let (state, vault) = quiet_state(&temp);
+    write_pdfs(
+        &vault,
+        &[("Inbox/source.pdf", build_text_pages(&["BEFORE"]))],
+    );
+    rebuild_and_wait(&state);
+    let source_id = id_named(&state, "source.pdf");
+    open_id(&state, &source_id);
+
+    let _cleanup = FaultCleanup;
+    ligpit_lib::fsops::testing::set_publish_strategy(
+        ligpit_lib::fsops::testing::PublishStrategy::ForceReserveFallback,
+    );
+    ligpit_lib::fsops::testing::set_fault(|point| {
+        if point == ligpit_lib::fsops::testing::FaultPoint::AfterReserveCreate {
+            Some(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "injected reserve failure",
+            ))
+        } else {
+            None
+        }
+    });
+    let target = vault.join("Saved/unfinished.pdf");
+    let attempts = Arc::new(AtomicUsize::new(0));
+    let hook_attempts = Arc::clone(&attempts);
+    let hook_target = target.clone();
+    ligpit_lib::fsops::testing::set_remove_file_hook(move |path| {
+        if path == hook_target {
+            let attempt = hook_attempts.fetch_add(1, Ordering::SeqCst) + 1;
+            if attempt <= 2 {
+                return Some(io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    "injected sharing failure",
+                ));
+            }
+        }
+        None
+    });
+
+    let request = vec![file(
+        "unfinished.pdf",
+        "Saved",
+        vec![page(&source_id, 0, 0)],
+    )];
+    let error = state
+        .save_pdfs(&request, "job-reserve-retry")
+        .expect_err("reserve failure stops the save");
+    assert_eq!(error.code, "saveFailed");
+    assert!(
+        !target.exists(),
+        "rollback retries removing the unfinished reserved file"
+    );
+    assert!(!vault.join("Saved").exists(), "created folder is removed");
+    assert!(
+        journal_names(&vault).is_empty(),
+        "finished rollback removes journal"
+    );
+    assert!(
+        leftovers(&vault).is_empty(),
+        "leftovers: {:?}",
+        leftovers(&vault)
+    );
+    assert!(
+        attempts.load(Ordering::SeqCst) >= 3,
+        "rollback made another removal attempt"
+    );
+}
+
+#[test]
+fn reserve_rollback_keeps_journal_and_temps_when_unfinished_file_stays() {
+    let _serial = serial();
+    let temp = temp_dir("ligpit-pdf-save-reserve-rollback-kept");
+    let (state, vault) = quiet_state(&temp);
+    let app_data = temp.path().join("app-data");
+    write_pdfs(
+        &vault,
+        &[("Inbox/source.pdf", build_text_pages(&["BEFORE"]))],
+    );
+    rebuild_and_wait(&state);
+    let source_id = id_named(&state, "source.pdf");
+    open_id(&state, &source_id);
+
+    let _cleanup = FaultCleanup;
+    ligpit_lib::fsops::testing::set_publish_strategy(
+        ligpit_lib::fsops::testing::PublishStrategy::ForceReserveFallback,
+    );
+    ligpit_lib::fsops::testing::set_fault(|point| {
+        if point == ligpit_lib::fsops::testing::FaultPoint::AfterReserveCreate {
+            Some(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "injected reserve failure",
+            ))
+        } else {
+            None
+        }
+    });
+    let target = vault.join("Saved/unfinished.pdf");
+    let attempts = Arc::new(AtomicUsize::new(0));
+    let hook_attempts = Arc::clone(&attempts);
+    let hook_target = target.clone();
+    ligpit_lib::fsops::testing::set_remove_file_hook(move |path| {
+        if path == hook_target {
+            let attempt = hook_attempts.fetch_add(1, Ordering::SeqCst) + 1;
+            if attempt <= 3 {
+                return Some(io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    "injected sharing failure",
+                ));
+            }
+        }
+        None
+    });
+
+    let request = vec![file(
+        "unfinished.pdf",
+        "Saved",
+        vec![page(&source_id, 0, 0)],
+    )];
+    let error = state
+        .save_pdfs(&request, "job-reserve-kept")
+        .expect_err("reserve failure stops the save");
+    assert_eq!(error.code, "saveFailed");
+    assert!(
+        attempts.load(Ordering::SeqCst) >= 3,
+        "rollback tried to remove the unfinished file again"
+    );
+    assert!(target.is_file(), "the unfinished file remains");
+    assert_eq!(
+        journal_names(&vault).len(),
+        1,
+        "an incomplete rollback keeps the journal"
+    );
+    assert!(
+        !leftovers(&vault).is_empty(),
+        "an incomplete rollback keeps its temps"
+    );
+
+    retire_journal_for_recovery(&vault);
+    ligpit_lib::fsops::testing::clear();
+    drop(state);
+    let fresh = AppState::new(&app_data, Arc::new(QuietEngine));
+    assert!(fresh.wait_until_ocr_idle(WAIT_TIMEOUT));
+    assert!(
+        !target.exists(),
+        "recovery removes the unfinished reserved file"
+    );
+    assert!(!vault.join("Saved").exists(), "recovery removes the folder");
+    assert!(
+        journal_names(&vault).is_empty(),
+        "recovery finishes the kept journal"
+    );
+    assert!(
+        leftovers(&vault).is_empty(),
+        "leftovers: {:?}",
+        leftovers(&vault)
+    );
+    drop(fresh);
+}
+
+#[test]
+fn reserve_rollback_never_touches_another_file_with_the_same_name() {
+    let _serial = serial();
+    let temp = temp_dir("ligpit-pdf-save-reserve-rollback-other");
+    let (state, vault) = quiet_state(&temp);
+    write_pdfs(
+        &vault,
+        &[("Inbox/source.pdf", build_text_pages(&["BEFORE"]))],
+    );
+    rebuild_and_wait(&state);
+    let source_id = id_named(&state, "source.pdf");
+    open_id(&state, &source_id);
+
+    let _cleanup = FaultCleanup;
+    ligpit_lib::fsops::testing::set_publish_strategy(
+        ligpit_lib::fsops::testing::PublishStrategy::ForceReserveFallback,
+    );
+    ligpit_lib::fsops::testing::set_fault(|point| {
+        if point == ligpit_lib::fsops::testing::FaultPoint::AfterReserveCreate {
+            Some(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "injected reserve failure",
+            ))
+        } else {
+            None
+        }
+    });
+    let target = vault.join("Saved/unfinished.pdf");
+    let moved_aside = vault.join("Saved/moved-aside.pdf");
+    let hook_target = target.clone();
+    let hook_moved = moved_aside.clone();
+    let replacement_bytes = b"INVENTED PERSON FILE".to_vec();
+    let hook_bytes = replacement_bytes.clone();
+    let replaced = Arc::new(AtomicBool::new(false));
+    let hook_replaced = Arc::clone(&replaced);
+    ligpit_lib::fsops::testing::set_remove_file_hook(move |path| {
+        if path == hook_target && !hook_replaced.swap(true, Ordering::SeqCst) {
+            fs::rename(&hook_target, &hook_moved).expect("move reserved file aside");
+            fs::write(&hook_target, &hook_bytes).expect("write person's file");
+            return Some(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "injected failure after replacement",
+            ));
+        }
+        None
+    });
+
+    let request = vec![file(
+        "unfinished.pdf",
+        "Saved",
+        vec![page(&source_id, 0, 0)],
+    )];
+    let error = state
+        .save_pdfs(&request, "job-reserve-other")
+        .expect_err("reserve failure stops the save");
+    assert_eq!(error.code, "saveFailed");
+    assert!(
+        replaced.load(Ordering::SeqCst),
+        "the test replaced the file"
+    );
+    assert_eq!(
+        read_file(&target),
+        replacement_bytes,
+        "rollback must not touch a file with another identity"
+    );
+    let _ = fs::remove_file(&moved_aside);
 }

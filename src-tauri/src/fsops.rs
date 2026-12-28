@@ -679,9 +679,11 @@ pub mod testing {
     }
 
     type FaultHook = Box<dyn FnMut(FaultPoint) -> Option<io::Error>>;
+    type RemoveFileHook = Box<dyn FnMut(&Path) -> Option<io::Error>>;
 
     thread_local! {
         static FAULT: RefCell<Option<FaultHook>> = const { RefCell::new(None) };
+        static REMOVE_FILE_HOOK: RefCell<Option<RemoveFileHook>> = const { RefCell::new(None) };
         static STRATEGY: RefCell<PublishStrategy> = const { RefCell::new(PublishStrategy::Auto) };
         static FAIL_CASE_ONLY_RENAME: Cell<bool> = const { Cell::new(false) };
     }
@@ -704,12 +706,20 @@ pub mod testing {
         STRATEGY.with(|slot| *slot.borrow_mut() = strategy);
     }
 
+    pub fn set_remove_file_hook<F>(hook: F)
+    where
+        F: FnMut(&Path) -> Option<io::Error> + 'static,
+    {
+        REMOVE_FILE_HOOK.with(|slot| *slot.borrow_mut() = Some(Box::new(hook)));
+    }
+
     pub fn current_host_name() -> &'static str {
         super::current_host_name()
     }
 
     pub fn clear() {
         FAULT.with(|slot| *slot.borrow_mut() = None);
+        REMOVE_FILE_HOOK.with(|slot| *slot.borrow_mut() = None);
         STRATEGY.with(|slot| *slot.borrow_mut() = PublishStrategy::Auto);
         FAIL_CASE_ONLY_RENAME.with(|flag| flag.set(false));
         #[cfg(unix)]
@@ -783,9 +793,24 @@ pub mod testing {
         })
     }
 
+    pub(crate) fn remove_file_error(path: &Path) -> Option<io::Error> {
+        REMOVE_FILE_HOOK.with(|slot| {
+            let mut hook = slot.borrow_mut();
+            hook.as_mut().and_then(|hook| hook(path))
+        })
+    }
+
     pub(crate) fn strategy() -> PublishStrategy {
         STRATEGY.with(|slot| *slot.borrow())
     }
+}
+
+pub(crate) fn remove_file_checked(path: &Path) -> io::Result<()> {
+    #[cfg(debug_assertions)]
+    if let Some(error) = testing::remove_file_error(path) {
+        return Err(error);
+    }
+    fs::remove_file(path)
 }
 
 #[cfg(debug_assertions)]
@@ -1121,7 +1146,7 @@ impl CreatedGuard {
             }
             Err(error) => return Err(error),
         }
-        match fs::remove_file(&self.path) {
+        match remove_file_checked(&self.path) {
             Ok(()) => {
                 self.armed = false;
                 Ok(())
