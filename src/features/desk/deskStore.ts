@@ -193,7 +193,9 @@ export class DeskStore {
   /** Puts back the paper just removed: Undo does that before anything older. */
   private back: (() => Promise<void>) | null = null;
   /** A change the desk does not keep itself, such as a reminder. False means it is gone. */
-  private other: (() => boolean) | null = null;
+  private other: (() => boolean | Promise<boolean>) | null = null;
+  /** An Undo waiting on a save or another slow answer; further presses wait their turn. */
+  private undoBusy = false;
 
   getState = () => this.state;
   subscribe = (listener: () => void) => {
@@ -1014,10 +1016,24 @@ export class DeskStore {
 
   /** Takes back the latest filing. The paper returns at once; its file follows. */
   undo = () => {
+    if (this.undoBusy) return;
     // Whatever replaces the removal or the filing clears this, so when it is set it is the newest.
     const other = this.other;
     this.other = null;
-    if (other && this.state.phase === 'desk' && other()) return;
+    if (other && this.state.phase === 'desk') {
+      const handled = other();
+      if (typeof handled === 'boolean') {
+        if (handled) return;
+      } else {
+        // A save still on its way answers first: nothing older is touched meanwhile.
+        this.undoBusy = true;
+        void handled.then(
+          () => { this.undoBusy = false; },
+          () => { this.undoBusy = false; },
+        );
+        return;
+      }
+    }
     const back = this.back;
     if (back && this.state.phase === 'desk') {
       this.back = null;
@@ -1281,7 +1297,7 @@ export class DeskStore {
     await this.settle(shelf, 0);
   }
 
-  offerUndo = (undo: () => boolean) => {
+  offerUndo = (undo: () => boolean | Promise<boolean>) => {
     this.other = undo;
     if (this.state.slip?.undo) this.hideSlip();
   };

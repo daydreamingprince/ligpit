@@ -37,6 +37,15 @@ interface Props {
   onDone: () => void;
 }
 
+interface FocusTrack {
+  id: number;
+  kind: 'choice' | 'undo';
+  anchor: Element | null;
+  origin: 'inline' | 'below' | null;
+  moved: boolean;
+  ready: boolean;
+}
+
 export function FiledSentence({ file, store, onLook, onLeave, onDone }: Props) {
   const [menu, setMenu] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
@@ -45,10 +54,15 @@ export function FiledSentence({ file, store, onLook, onLeave, onDone }: Props) {
   const [said, setSaid] = useState<{ text: string; undo?: boolean } | null>(null);
   const [moneyProblem, setMoneyProblem] = useState<string | null>(null);
   const [badAmount, setBadAmount] = useState(false);
+  const [amountDraft, setAmountDraft] = useState<{ text: string; token: number } | null>(null);
   const moneyRoot = useRef<HTMLDivElement>(null);
   const moneyLine = useRef<Promise<void>>(Promise.resolve());
   const moneyOrigin = useRef<'inline' | 'below' | null>(null);
-  const pendingMoneyFocus = useRef<'choice' | 'undo' | 'add' | null>(null);
+  const focusTrack = useRef<FocusTrack | null>(null);
+  const focusSeq = useRef(0);
+  const ownFocus = useRef(false);
+  const addFocus = useRef(false);
+  const draftSeq = useRef(0);
   const addAmountButton = useRef<HTMLButtonElement>(null);
   const filedScroll = useRef<HTMLDivElement>(null);
   // What was typed stays on the page until the engine has answered.
@@ -124,35 +138,71 @@ export function FiledSentence({ file, store, onLook, onLeave, onDone }: Props) {
     if (addingAmount) moneyRoot.current?.querySelector<HTMLElement>('[role="textbox"][aria-label^="Amount"]')?.focus();
   }, [addingAmount]);
 
+  const applyFocus = (target?: HTMLElement | null) => {
+    if (!target) return;
+    ownFocus.current = true;
+    target.focus();
+    ownFocus.current = false;
+  };
+
+  const startFocus = (kind: 'choice' | 'undo') => {
+    const track: FocusTrack = {
+      id: ++focusSeq.current,
+      kind,
+      anchor: document.activeElement,
+      origin: moneyOrigin.current,
+      moved: false,
+      ready: false,
+    };
+    focusTrack.current = track;
+    return track.id;
+  };
+
+  // A person moving the keyboard while a change is on its way keeps it.
+  useEffect(() => {
+    const note = (event: FocusEvent) => {
+      const track = focusTrack.current;
+      if (!track || ownFocus.current) return;
+      const target = event.target;
+      if (target === track.anchor) return;
+      if (track.kind === 'choice' && target instanceof Element
+        && moneyRoot.current?.contains(target)
+        && target.matches('.cur-ask, .cur-line .quiet-link')) return;
+      track.moved = true;
+    };
+    document.addEventListener('focusin', note);
+    return () => document.removeEventListener('focusin', note);
+  }, []);
+
   // The keyboard stays with the money controls as they change, and on Undo goes back to the
   // control that came back.
   useLayoutEffect(() => {
-    const pending = pendingMoneyFocus.current;
-    if (!pending) return;
-    const root = moneyRoot.current;
-    if (pending === 'add') {
-      pendingMoneyFocus.current = null;
-      addAmountButton.current?.focus();
+    if (addFocus.current) {
+      addFocus.current = false;
+      applyFocus(addAmountButton.current);
       return;
     }
-    if (pending === 'choice') {
-      pendingMoneyFocus.current = null;
-      const target = moneyOrigin.current === 'inline'
+    const track = focusTrack.current;
+    if (!track || !track.ready) return;
+    focusTrack.current = null;
+    if (track.moved) return;
+    const root = moneyRoot.current;
+    if (track.kind === 'choice') {
+      const target = track.origin === 'inline'
         ? root?.querySelector<HTMLElement>('.cur-ask')
           ?? root?.querySelector<HTMLElement>('.cur-line .quiet-link')
         : root?.querySelector<HTMLElement>('.cur-line .quiet-link')
           ?? root?.querySelector<HTMLElement>('.cur-ask');
-      target?.focus();
+      applyFocus(target);
       return;
     }
-    pendingMoneyFocus.current = null;
     const amountShown = !!moneyPaper?.money && moneyPaper.money.totalMinor !== null;
-    const inlineFirst = moneyOrigin.current !== 'below';
+    const inlineFirst = track.origin !== 'below';
     const control = inlineFirst
       ? root?.querySelector<HTMLElement>('.cur-ask') ?? root?.querySelector<HTMLElement>('.cur-line .quiet-link')
       : root?.querySelector<HTMLElement>('.cur-line .quiet-link') ?? root?.querySelector<HTMLElement>('.cur-ask');
     const target = !amountShown && canAddAmount ? addAmountButton.current : control;
-    target?.focus();
+    applyFocus(target);
   });
 
   const markMore = () => {
@@ -264,74 +314,98 @@ export function FiledSentence({ file, store, onLook, onLeave, onDone }: Props) {
     doubtful: dropped || money.amountNeedsCheck,
   } : null;
 
-  const submitMoney = (work: () => Promise<MoneyPaperView>, text: string) => {
+  const enqueue = <T,>(task: () => Promise<T>): Promise<T> => {
+    const next = moneyLine.current.then(task);
+    moneyLine.current = next.then(() => undefined, () => undefined);
+    return next;
+  };
+
+  const submitMoney = (
+    work: () => Promise<MoneyPaperView>,
+    text: string,
+    options: { focusId?: number; draftToken?: number } = {},
+  ) => {
     setMoneyProblem(null);
-    moneyLine.current = moneyLine.current.then(async () => {
+    let ok = false;
+    const saved = enqueue(async () => {
       try {
         const view = await work();
+        ok = true;
         setMoneyPaper(view);
         setBadAmount(false);
         setAddingAmount(false);
         setSaid({ text, undo: true });
-        store.offerUndo(() => {
-          const button = document.querySelector<HTMLButtonElement>('.money-said button');
-          if (!button || button.disabled) return false;
-          button.click();
+        if (options.draftToken !== undefined) {
+          setAmountDraft((old) => (old?.token === options.draftToken ? null : old));
+        }
+        if (options.focusId !== undefined && focusTrack.current?.id === options.focusId) {
+          focusTrack.current.ready = true;
+        }
+      } catch (error) {
+        setSaid(null);
+        setMoneyProblem(moneyErrorText(error));
+        if (options.focusId !== undefined && focusTrack.current?.id === options.focusId) focusTrack.current = null;
+        redraw((n) => n + 1);
+      }
+    });
+    // The offer is kept from the moment the change starts, not from the moment it is drawn.
+    store.offerUndo(() => {
+      const focusId = startFocus('undo');
+      return enqueue(async () => {
+        if (!ok) {
+          if (focusTrack.current?.id === focusId) focusTrack.current = null;
+          return false;
+        }
+        try {
+          const view = await moneyUndo(file.id);
+          setMoneyPaper(view);
+          setBadAmount(false);
+          setAddingAmount(false);
+          setSaid({ text: 'Put back.' });
+          redraw((n) => n + 1);
+          if (focusTrack.current?.id === focusId) focusTrack.current.ready = true;
           return true;
-        });
-      } catch (error) {
-        pendingMoneyFocus.current = null;
-        setSaid(null);
-        setMoneyProblem(moneyErrorText(error));
-        redraw((n) => n + 1);
-      }
+        } catch (error) {
+          setSaid(null);
+          setMoneyProblem(moneyErrorText(error));
+          if (focusTrack.current?.id === focusId) focusTrack.current = null;
+          redraw((n) => n + 1);
+          return false;
+        }
+      });
     });
-    return moneyLine.current;
-  };
-
-  const undoMoney = () => {
-    setMoneyProblem(null);
-    moneyLine.current = moneyLine.current.then(async () => {
-      try {
-        const view = await moneyUndo(file.id);
-        pendingMoneyFocus.current = 'undo';
-        setMoneyPaper(view);
-        setBadAmount(false);
-        setAddingAmount(false);
-        setSaid({ text: 'Put back.' });
-        redraw((n) => n + 1);
-      } catch (error) {
-        pendingMoneyFocus.current = null;
-        setSaid(null);
-        setMoneyProblem(moneyErrorText(error));
-        redraw((n) => n + 1);
-      }
-    });
+    return saved;
   };
 
   const changeAmount = (typed: string) => {
     redraw((n) => n + 1);
     if (typed === shownAmount) {
+      setAmountDraft(null);
       if (addingAmount && !hasAmount) setAddingAmount(false);
       return;
     }
     if (!typed) {
       setBadAmount(false);
       if (!hasAmount) {
+        setAmountDraft(null);
         setAddingAmount(false);
         return;
       }
-      void submitMoney(() => moneySet(file.id, { totalMinor: '' }), 'Amount removed.');
+      const draft = { text: typed, token: ++draftSeq.current };
+      setAmountDraft(draft);
+      void submitMoney(() => moneySet(file.id, { totalMinor: '' }), 'Amount removed.', { draftToken: draft.token });
       return;
     }
     const parsed = parseTyped(typed, moneyModel?.currency ?? null);
     if (!parsed) {
       setBadAmount(true);
       setMoneyProblem(null);
+      setAmountDraft({ text: typed, token: ++draftSeq.current });
       return;
     }
     if (!parsed.currency && hasAmount && parsed.decimal === amountText) {
       setBadAmount(false);
+      setAmountDraft(null);
       return;
     }
     const code = parsed.currency ?? moneyModel?.currency ?? null;
@@ -339,19 +413,21 @@ export function FiledSentence({ file, store, onLook, onLeave, onDone }: Props) {
     const changes: MoneySetChanges = { totalMinor: minor.toString() };
     if (parsed.currency) changes.currency = parsed.currency;
     setBadAmount(false);
-    void submitMoney(() => moneySet(file.id, changes), 'Amount saved.');
+    const draft = { text: typed, token: ++draftSeq.current };
+    setAmountDraft(draft);
+    void submitMoney(() => moneySet(file.id, changes), 'Amount saved.', { draftToken: draft.token });
   };
 
   const onMoneyEdit = (patch: Edits) => {
     if (patch.currency) {
       const code = patch.currency;
-      pendingMoneyFocus.current = 'choice';
-      void submitMoney(() => moneySet(file.id, { currency: code }), 'Currency saved.');
+      const focusId = startFocus('choice');
+      void submitMoney(() => moneySet(file.id, { currency: code }), 'Currency saved.', { focusId });
     }
     if (patch.direction && patch.direction !== direction) {
       const nextDirection = patch.direction;
-      pendingMoneyFocus.current = 'choice';
-      void submitMoney(() => moneySet(file.id, { moneyDirection: nextDirection }), 'Direction saved.');
+      const focusId = startFocus('choice');
+      void submitMoney(() => moneySet(file.id, { moneyDirection: nextDirection }), 'Direction saved.', { focusId });
     }
   };
 
@@ -363,7 +439,7 @@ export function FiledSentence({ file, store, onLook, onLeave, onDone }: Props) {
   const amountWord = (
     <Editable
       field="amount"
-      value={shownAmount}
+      value={amountDraft?.text ?? shownAmount}
       placeholder={PLACEHOLDER.amount}
       doubtful={!!moneyModel?.doubtful}
       onInput={() => {}}
@@ -371,8 +447,9 @@ export function FiledSentence({ file, store, onLook, onLeave, onDone }: Props) {
       onCancel={() => {
         setBadAmount(false);
         setMoneyProblem(null);
+        setAmountDraft(null);
         if (addingAmount && !hasAmount) {
-          pendingMoneyFocus.current = 'add';
+          addFocus.current = true;
           setAddingAmount(false);
         }
         redraw((n) => n + 1);
@@ -454,7 +531,7 @@ export function FiledSentence({ file, store, onLook, onLeave, onDone }: Props) {
     if (typing || !(event.metaKey || event.ctrlKey) || event.key.toLowerCase() !== 'z' || !said?.undo) return;
     event.preventDefault();
     event.stopPropagation();
-    undoMoney();
+    store.undo();
   };
 
   const mainKey: MessageKey = showAmount && direction === 'out' ? 'filed.paid' : 'filed';
@@ -505,7 +582,7 @@ export function FiledSentence({ file, store, onLook, onLeave, onDone }: Props) {
             <p className="reminder-said money-said" role="status">
               {said.text}
               {said.undo && (
-                <button type="button" className="filed-link" onClick={undoMoney}>
+                <button type="button" className="filed-link" onClick={() => store.undo()}>
                   Undo <kbd>{shortcut('Z')}</kbd>
                 </button>
               )}

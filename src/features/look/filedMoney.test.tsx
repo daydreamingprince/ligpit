@@ -344,3 +344,215 @@ it('never shows 12.50 as 1,250 once it is called yen', async () => {
   expect(filed()).not.toContain('1,250');
   expect(screen.getByText('Check the underlined amount. It was hard to read.')).toBeInTheDocument();
 });
+
+const filedSentence = () => document.querySelector('.filed .sentence')!.textContent!;
+const rawUndo = () => window.dispatchEvent(
+  new KeyboardEvent('keydown', { key: 'z', metaKey: true, cancelable: true, bubbles: true }),
+);
+const drainMicrotasks = async () => {
+  for (let i = 0; i < 20; i += 1) await Promise.resolve();
+};
+
+async function typeAmount(value: string) {
+  const amount = await screen.findByRole('textbox', { name: /^Amount/ });
+  await act(async () => amount.focus());
+  amount.textContent = value;
+  await press('Enter');
+}
+
+describe('money changes and Undo races', () => {
+  it('takes the saved amount back with Cmd+Z even before the saved line is drawn', async () => {
+    const paper = fake(1, 'receipt', { date: '2026-04-17', store: 'Corner Shop' });
+    paper.suggestion.money = read();
+    const core = await openFiled(paper, 'Receipts');
+    await waitFor(() => expect(filedSentence()).toContain('for ₱1,250.00.'));
+    const release = core.hold('money_set');
+    await typeAmount('1,300.50');
+    expect(core.called('money_set')).toEqual([{ id: 1, totalMinor: '130050' }]);
+    expect(document.querySelector('.money-said')).toBeNull();
+    release();
+    await drainMicrotasks();
+    // The save has answered but React has not drawn the saved line yet.
+    expect(document.querySelector('.money-said')).toBeNull();
+    rawUndo();
+    await waitFor(() => expect(core.called('money_undo')).toEqual([{ id: 1 }]));
+    await waitFor(() => expect(filedSentence()).toContain('for ₱1,250.00.'));
+    expect(core.called('undo_filing')).toEqual([]);
+  });
+
+  it('waits for a saving amount and then undoes it with Cmd+Z', async () => {
+    const paper = fake(1, 'receipt', { date: '2026-04-17', store: 'Corner Shop' });
+    paper.suggestion.money = read();
+    const core = await openFiled(paper, 'Receipts');
+    await waitFor(() => expect(filedSentence()).toContain('for ₱1,250.00.'));
+    const release = core.hold('money_set');
+    await typeAmount('1,300.50');
+    await press('z', { metaKey: true });
+    expect(core.called('money_undo')).toEqual([]);
+    expect(core.called('undo_filing')).toEqual([]);
+    await act(async () => release());
+    await waitFor(() => expect(core.called('money_undo')).toEqual([{ id: 1 }]));
+    await screen.findByText('Put back.');
+    await waitFor(() => expect(filedSentence()).toContain('for ₱1,250.00.'));
+    expect(core.called('undo_filing')).toEqual([]);
+  });
+
+  it('does nothing when the save answered by a waiting Undo failed, and shows its message', async () => {
+    const paper = fake(1, 'receipt', { date: '2026-04-17', store: 'Corner Shop' });
+    paper.suggestion.money = read();
+    const core = await openFiled(paper, 'Receipts');
+    await waitFor(() => expect(filedSentence()).toContain('for ₱1,250.00.'));
+    const release = core.hold('money_set');
+    core.fail('money_set', 'moneyFailed', 'That amount couldn’t be saved. Try again.');
+    await typeAmount('1,300.50');
+    await press('z', { metaKey: true });
+    await act(async () => release());
+    await screen.findByText('That amount couldn’t be saved. Try again.');
+    await act(async () => new Promise((done) => setTimeout(done, 0)));
+    expect(core.called('money_undo')).toEqual([]);
+    expect(core.called('undo_filing')).toEqual([]);
+    expect(screen.queryByText('Put back.')).toBeNull();
+  });
+
+  it('two fast Undo presses after an amount change take back only that amount, never an older paper change', async () => {
+    const paperA = fake(1, 'receipt', { date: '2026-04-17', store: 'Corner Shop' });
+    paperA.suggestion.money = read();
+    const paperB = fake(2, 'receipt', { date: '2026-04-18', store: 'Other Shop' });
+    const core = installFakeCore({ inbox: [paperA, paperB] });
+    render(<App />);
+    await screen.findByRole('button', { name: /File it/ });
+    await press('Enter');
+    await press('Enter');
+    await waitFor(() => expect(core.filed).toHaveLength(2));
+    fireEvent.click(await screen.findByRole('button', { name: /^Open Receipts/ }));
+    const rows = await screen.findAllByRole('option');
+    const rowB = rows.find((row) => row.textContent?.includes('Other Shop'))!;
+    fireEvent.click(rowB);
+    await screen.findByRole('textbox', { name: 'Name' });
+    // An older change on another paper.
+    fireEvent.click(screen.getByRole('button', { name: 'Drawer: Receipts. Move' }));
+    await press('3');
+    await waitFor(() => expect(document.querySelector('.slip.on')).toHaveTextContent('Moved to Bills.'));
+    const rowA = (await screen.findAllByRole('option')).find((row) => row.textContent?.includes('Corner Shop'))!;
+    fireEvent.click(rowA);
+    await waitFor(() => expect(filedSentence()).toContain('for ₱1,250.00.'));
+    await typeAmount('1,300.50');
+    await screen.findByText('Amount saved.');
+    await waitFor(() => expect(filedSentence()).toContain('for ₱1,300.50.'));
+    const release = core.hold('money_undo');
+    await press('z', { metaKey: true });
+    await press('z', { metaKey: true });
+    await waitFor(() => expect(core.called('money_undo')).toEqual([{ id: 1 }]));
+    expect(core.called('undo_filing')).toEqual([]);
+    await act(async () => release());
+    await screen.findByText('Put back.');
+    await waitFor(() => expect(filedSentence()).toContain('for ₱1,250.00.'));
+    expect(core.called('money_undo')).toEqual([{ id: 1 }]);
+    expect(core.called('undo_filing')).toEqual([]);
+  });
+
+  it('keeps a typed amount while a save waits its turn, and shows saved text after leaving the box', async () => {
+    const paper = fake(1, 'receipt', { date: '2026-04-17', store: 'Corner Shop' });
+    paper.suggestion.money = read();
+    const core = await openFiled(paper, 'Receipts');
+    await waitFor(() => expect(filedSentence()).toContain('for ₱1,250.00.'));
+    await typeAmount('1,300.50');
+    await screen.findByText('Amount saved.');
+    await waitFor(() => expect(filedSentence()).toContain('for ₱1,300.50.'));
+    const release = core.hold('money_undo');
+    await press('z', { metaKey: true });
+    await waitFor(() => expect(core.called('money_undo')).toEqual([{ id: 1 }]));
+    const amount = textbox(/^Amount/);
+    await act(async () => amount.focus());
+    amount.textContent = '2,000.00';
+    fireEvent.input(amount);
+    await press('Enter');
+    // The save waits behind the Undo still in flight; what was typed stays.
+    expect(textbox(/^Amount/).textContent).toBe('2,000.00');
+    expect(core.called('money_set')).toHaveLength(1);
+    await act(async () => release());
+    await waitFor(() => expect(filedSentence()).toContain('for ₱2,000.00.'));
+    expect(textbox(/^Amount/).textContent).toBe('₱2,000.00');
+    expect(core.called('money_set').at(-1)).toEqual({ id: 1, totalMinor: '200000' });
+  });
+
+  it('keeps typed text while an Undo answers late and does not take focus the person moved', async () => {
+    const paper = fake(1, 'receipt', { date: '2026-04-17', store: 'Corner Shop' });
+    paper.suggestion.money = read();
+    const core = await openFiled(paper, 'Receipts');
+    await waitFor(() => expect(filedSentence()).toContain('for ₱1,250.00.'));
+    await typeAmount('1,300.50');
+    await screen.findByText('Amount saved.');
+    await waitFor(() => expect(filedSentence()).toContain('for ₱1,300.50.'));
+    const release = core.hold('money_undo');
+    await press('z', { metaKey: true });
+    await waitFor(() => expect(core.called('money_undo')).toEqual([{ id: 1 }]));
+    const amount = textbox(/^Amount/);
+    await act(async () => amount.focus());
+    amount.textContent = '2,000.00';
+    fireEvent.input(amount);
+    await act(async () => release());
+    await screen.findByText('Put back.');
+    expect(textbox(/^Amount/).textContent).toBe('2,000.00');
+    expect(textbox(/^Amount/)).toHaveFocus();
+  });
+
+  it('does not move focus back to a money control after the person moved focus during a currency save', async () => {
+    const paper = fake(1, 'receipt', { date: '2026-04-17', store: 'Corner Shop' });
+    paper.suggestion.money = read();
+    const core = await openFiled(paper, 'Receipts');
+    await waitFor(() => expect(filedSentence()).toContain('for ₱1,250.00.'));
+    const release = core.hold('money_set');
+    fireEvent.click(screen.getByRole('button', { name: 'PHP, money out. Change' }));
+    fireEvent.click(await screen.findByRole('button', { name: /^JPY/ }));
+    await waitFor(() => expect(core.called('money_set')).toEqual([{ id: 1, currency: 'JPY' }]));
+    const name = textbox(/^Name/);
+    await act(async () => name.focus());
+    await act(async () => release());
+    await screen.findByText('Currency saved.');
+    await waitFor(() => expect(filedSentence()).toContain('for ¥1,250.'));
+    expect(name).toHaveFocus();
+  });
+
+  it('does not let a closed currency menu take focus back after the person moved to the amount', async () => {
+    const paper = fake(1, 'receipt', { date: '2026-04-17', store: 'Corner Shop' });
+    paper.suggestion.money = read();
+    const core = await openFiled(paper, 'Receipts');
+    await waitFor(() => expect(filedSentence()).toContain('for ₱1,250.00.'));
+    const release = core.hold('money_set');
+    fireEvent.click(screen.getByRole('button', { name: 'PHP, money out. Change' }));
+    fireEvent.click(await screen.findByRole('button', { name: /^JPY/ }));
+    const amount = textbox(/^Amount/);
+    await act(async () => amount.focus());
+    await act(async () => release());
+    await screen.findByText('Currency saved.');
+    expect(core.called('money_set')).toEqual([{ id: 1, currency: 'JPY' }]);
+    await act(async () => new Promise((done) => setTimeout(done, 0)));
+    expect(amount).toHaveFocus();
+  });
+
+  it('still takes back the amount saved on another paper when the drawer shows a different paper', async () => {
+    const paperA = fake(1, 'receipt', { date: '2026-04-17', store: 'Corner Shop' });
+    paperA.suggestion.money = read();
+    const paperB = fake(2, 'receipt', { date: '2026-04-18', store: 'Other Shop' });
+    const core = installFakeCore({ inbox: [paperA, paperB] });
+    render(<App />);
+    await screen.findByRole('button', { name: /File it/ });
+    await press('Enter');
+    await press('Enter');
+    await waitFor(() => expect(core.filed).toHaveLength(2));
+    fireEvent.click(await screen.findByRole('button', { name: /^Open Receipts/ }));
+    const rowA = (await screen.findAllByRole('option')).find((row) => row.textContent?.includes('Corner Shop'))!;
+    fireEvent.click(rowA);
+    await waitFor(() => expect(filedSentence()).toContain('for ₱1,250.00.'));
+    await typeAmount('1,300.50');
+    await screen.findByText('Amount saved.');
+    const rows = await screen.findAllByRole('option');
+    const rowB = rows.find((row) => row.textContent?.includes('Other Shop'))!;
+    fireEvent.click(rowB);
+    await waitFor(() => expect(document.querySelector('.filed-path')!.textContent).toContain('Other'));
+    await press('z', { metaKey: true });
+    await waitFor(() => expect(core.called('money_undo')).toEqual([{ id: 1 }]));
+    expect(core.called('undo_filing')).toEqual([]);
+  });
+});

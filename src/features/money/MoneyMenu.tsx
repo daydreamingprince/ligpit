@@ -47,18 +47,30 @@ export function MoneyButton({ money, onEdit, inline, onStart }: Props) {
   const close = (focus = true) => {
     const own = button.current;
     const scope = own?.closest('.filed, .say');
+    const before = document.activeElement;
     setAt(null);
     // Once the currency is chosen the question is gone, and the keyboard goes back to the
-    // control that replaced it, or to the same control when it is still there.
-    if (focus) setTimeout(() => {
-      if (own?.isConnected) {
-        own.focus();
-        return;
-      }
-      const next = scope?.querySelector<HTMLElement>('.cur-ask, .cur-line .quiet-link')
-        ?? document.querySelector<HTMLElement>('.win');
-      next?.focus();
-    });
+    // control that replaced it, or to the same control when it is still there. If the person
+    // moves it somewhere else first, the control stays where they put it.
+    if (focus) {
+      let moved = false;
+      const note = (event: FocusEvent) => {
+        const target = event.target;
+        if (target instanceof Element && target !== document.body && target !== before && target !== own) moved = true;
+      };
+      document.addEventListener('focusin', note, true);
+      setTimeout(() => {
+        document.removeEventListener('focusin', note, true);
+        if (moved) return;
+        if (own?.isConnected) {
+          own.focus();
+          return;
+        }
+        const next = scope?.querySelector<HTMLElement>('.cur-ask, .cur-line .quiet-link')
+          ?? document.querySelector<HTMLElement>('.win');
+        next?.focus();
+      });
+    }
   };
   return (
     <>
