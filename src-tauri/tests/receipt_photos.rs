@@ -5,6 +5,9 @@
 //! 2400x1800 stored rasters with EXIF Orientation 6 so every viewer turns them
 //! upright to 1800x2400. Their EXIF capture dates are in December 2026; every
 //! expected date below is printed on the receipt in November 2026.
+//! They are read with the Mac's own text reader, so this runs on a Mac only.
+
+#![cfg(target_os = "macos")]
 
 mod common;
 
