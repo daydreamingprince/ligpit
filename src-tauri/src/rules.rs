@@ -230,14 +230,14 @@ const RULE_DEFS: &[RuleDef] = &[
     // Receipts
     RuleDef {
         id: "receipt_official",
-        pattern: r"(?im)^[ \t]*(?:official[ \t]*receipt|opisyal[ \t]*na[ \t]*resibo|sales[ \t]*receipt|resibo|cash[ \t]*receipt|acknowledg(?:e)?ment[ \t]*receipt)(?:[ \t]+(?:no\.?|number|#|blg\.?)?[ \t]*[A-Za-z0-9][A-Za-z0-9-]{0,24})?[ \t]*$",
+        pattern: r"(?im)^[ \t]*(?:official[ \t]*receipt|opisyal[ \t]*na[ \t]*resibo|sales[ \t]*receipt|resibo|cash[ \t]*receipt|acknowledg(?:e)?ment[ \t]*receipt)(?:[ \t]+(?:no\.?|number|#|blg\.?)?[ \t]*[A-Za-z0-9][A-Za-z0-9-]{0,24})?(?:[ \t]*\*+)?[ \t]*$",
         shelf: ShelfKind::Receipts,
         doc_kind: DocKind::Receipt,
         strength: 3,
     },
     RuleDef {
         id: "receipt_sales_invoice",
-        pattern: r"(?im)^[ \t]*(?:sales[ \t]*invoice|commercial[ \t]*invoice|service[ \t]*invoice|tax[ \t]*invoice)(?:[ \t]+(?:no\.?|number|nr\.?|#)?[ \t]*[A-Za-z0-9][A-Za-z0-9-]{0,24})?[ \t]*$",
+        pattern: r"(?im)^[ \t]*(?:sales|commercial|service|tax|cash)[ \t]*invoice(?:[ \t]+(?:no\.?|number|nr\.?|#)?[ \t]*[A-Za-z0-9][A-Za-z0-9-]{0,24})?(?:[ \t]*\*+)?[ \t]*$",
         shelf: ShelfKind::Receipts,
         doc_kind: DocKind::Receipt,
         strength: 3,
@@ -298,7 +298,7 @@ const RULE_DEFS: &[RuleDef] = &[
     RuleDef {
         id: "receipt_total",
         pattern: concat!(
-            r"(?im)\b(?:total(?:[ \t]*(?:due|amount(?:[ \t]*due)?))?|kabuuan(?:g[ \t]+halaga)?|net[ \t]*amt|to[ \t\r\n]*tal)\b[ \t]*[:=\-]?[ \t\r\n]*(?:(?:aud|cad|nzd|hkd|sgd|usd|php|eur|gbp|jpy|cny|inr|idr|myr|thb|vnd|krw|aed|sar|chf|mxn|brl|zar)\.?[ \t]*)?(?:s\$|₱|\$|€|£|¥|r)?[ \t\r\n]*[0-9][0-9,]*(?:\.[0-9]{1,2})?(?:[ \t]*(?:(?:php|usd|sgd|aud|cad|nzd|hkd|eur|gbp|jpy|cny|inr|idr|myr|thb|vnd|krw|aed|sar|chf|mxn|brl|zar)\.?|",
+            r"(?im)\b(?:total(?:[ \t]*(?:due|amount(?:[ \t]*due)?))?|kabuuan(?:g[ \t]+halaga)?|net[ \t]*amt|to[ \t\r\n]*tal)\b[ \t]*[:=\-]?[ \t\r\n]*(?:(?:aud|cad|nzd|hkd|sgd|usd|php|eur|gbp|jpy|cny|inr|idr|myr|thb|vnd|krw|aed|sar|chf|mxn|brl|zar)\.?[ \t]*)?(?:s\$|p\.?|₱|\$|€|£|¥|r)?[ \t\r\n]*[0-9][0-9,]*(?:\.[0-9]{1,2})?(?:[ \t]*(?:(?:php|usd|sgd|aud|cad|nzd|hkd|eur|gbp|jpy|cny|inr|idr|myr|thb|vnd|krw|aed|sar|chf|mxn|brl|zar)\.?|",
             receipt_money_signs!(),
             r"))?[ \t]*$"
         ),
@@ -490,14 +490,14 @@ const RULE_DEFS: &[RuleDef] = &[
     },
     RuleDef {
         id: "id_government",
-        pattern: r"(?i)\b(?:national[ \t]*id|philippine[ \t]*identification|philsys|phil-?id|umid|unified[ \t]*multi-?purpose[ \t]*id|professional[ \t]*regulation[ \t]*commission|professional[ \t]*licen[cs]e|prc[ \t]*id|social[ \t]*security[ \t]*system|social[ \t]*insurance[ \t]*(?:membership[ \t]*)?(?:card|id)|sss[ \t]*card|pag-?ibig|philhealth[ \t]*id|health[ \t]*insurance[ \t]*(?:membership[ \t]*)?(?:card|id)|voter['’]?s?[ \t]*(?:registration[ \t]*)?(?:id|card)|senior[ \t]*citizen[ \t]*id|postal[ \t]*id|taxpayer[ \t]*identification|tax[ \t]*identification[ \t]*card|tin[ \t]*id|government[ \t]*id|identification[ \t]*card|identity[ \t]*card)\b",
+        pattern: r"(?i)\b(?:national[ \t]*id|philippine[ \t]*identification|philsys|phil-?id|umid|unified[ \t]*multi-?purpose[ \t]*id|professional[ \t]*regulation[ \t]*commission|professional[ \t]*licen[cs]e|prc[ \t]*id|social[ \t]*security[ \t]*system|social[ \t]*insurance[ \t]*(?:membership[ \t]*)?(?:card|id)|sss[ \t]*card|pag-?ibig|philhealth[ \t]*id|health[ \t]*insurance[ \t]*(?:membership[ \t]*)?(?:card|id)|voter['’]?s?[ \t]*(?:registration[ \t]*)?(?:id|card)|senior[ \t]*citizen[ \t]*(?:id|card)|osca[ \t]*(?:id|card)|pwd[ \t]*(?:id|card)|person(?:s)?[ \t]+with[ \t]+disabilit(?:y|ies)[ \t]+(?:id|card)|postal[ \t]*id|taxpayer[ \t]*identification|tax[ \t]*identification[ \t]*card|tin[ \t]*id|government[ \t]*id|identification[ \t]*card|identity[ \t]*card)\b",
         shelf: ShelfKind::Ids,
         doc_kind: DocKind::Id,
         strength: 3,
     },
     RuleDef {
         id: "id_title_line",
-        pattern: r"(?im)^[ \t]*(?:member|student|staff|employee)[ \t]*(?:id|identification)(?:[ \t]*card)?(?:[ \t]+(?:sample|specimen|copy))?[ \t]*$",
+        pattern: r"(?im)^[ \t]*(?:membership[ \t]*card|(?:member|student|staff|employee)[ \t]*(?:id|identification)(?:[ \t]*card)?)(?:[ \t]+(?:sample|specimen|copy))?[ \t]*$",
         shelf: ShelfKind::Ids,
         doc_kind: DocKind::Id,
         strength: 3,
@@ -692,7 +692,7 @@ static MONEY_AMOUNT_RE: LazyLock<Regex> = LazyLock::new(|| {
 
 static RECEIPT_TOTAL_LINE_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(concat!(
-            r"(?im)\b(?:total(?:[ \t]*(?:due|amount(?:[ \t]*due)?))?|kabuuan(?:g[ \t]+halaga)?|net[ \t]*amt|to[ \t\r\n]*tal)\b[ \t]*[:=\-]?[ \t\r\n]*(?:(?:aud|cad|nzd|hkd|sgd|usd|php|eur|gbp|jpy|cny|inr|idr|myr|thb|vnd|krw|aed|sar|chf|mxn|brl|zar)\.?[ \t]*)?(?:s\$|₱|\$|€|£|¥|r)?[ \t\r\n]*[0-9][0-9,]*(?:\.[0-9]{1,2})?(?:[ \t]*(?:(?:php|usd|sgd|aud|cad|nzd|hkd|eur|gbp|jpy|cny|inr|idr|myr|thb|vnd|krw|aed|sar|chf|mxn|brl|zar)\.?|",
+            r"(?im)\b(?:total(?:[ \t]*(?:due|amount(?:[ \t]*due)?))?|kabuuan(?:g[ \t]+halaga)?|net[ \t]*amt|to[ \t\r\n]*tal)\b[ \t]*[:=\-]?[ \t\r\n]*(?:(?:aud|cad|nzd|hkd|sgd|usd|php|eur|gbp|jpy|cny|inr|idr|myr|thb|vnd|krw|aed|sar|chf|mxn|brl|zar)\.?[ \t]*)?(?:s\$|p\.?|₱|\$|€|£|¥|r)?[ \t\r\n]*[0-9][0-9,]*(?:\.[0-9]{1,2})?(?:[ \t]*(?:(?:php|usd|sgd|aud|cad|nzd|hkd|eur|gbp|jpy|cny|inr|idr|myr|thb|vnd|krw|aed|sar|chf|mxn|brl|zar)\.?|",
             receipt_money_signs!(),
             r"))?[ \t]*$"
         ))
@@ -720,6 +720,26 @@ static FOREIGN_RECEIPT_TITLE_RE: LazyLock<Regex> = LazyLock::new(|| {
 fn has_foreign_receipt_title(text: &str) -> bool {
     text.lines()
         .any(|line| FOREIGN_RECEIPT_TITLE_RE.is_match(line.trim()))
+}
+
+fn has_receipt_or_invoice_heading(text: &str) -> bool {
+    RULES.iter().any(|rule| {
+        matches!(
+            rule.def.id,
+            "receipt_official"
+                | "receipt_sales_invoice"
+                | "receipt_word"
+                | "receipt_title"
+                | "receipt_foreign_title"
+                | "receipt_broken_title"
+        ) && rule.regex.is_match(text)
+    })
+}
+
+fn has_vat_sales_lines(text: &str) -> bool {
+    RULES
+        .iter()
+        .any(|rule| rule.def.id == "receipt_tax" && rule.regex.is_match(text))
 }
 
 static PRESCRIPTION_WORD_RE: LazyLock<Regex> = LazyLock::new(|| {
@@ -1759,10 +1779,17 @@ fn match_shelf_rules(
     }
     let till_receipt = looks_like_till_receipt(text, summary_context);
     let receipt_evident = till_receipt || RECEIPT_TITLE_RE.is_match(rules_text);
+    let sales_evidence = !non_payment_doc
+        && (has_receipt_or_invoice_heading(rules_text)
+            || till_receipt
+            || has_vat_sales_lines(text));
     let mentions_invoice = lower_text.contains("invoice");
 
     for (index, rule) in RULES.iter().enumerate() {
         if payslip_title && rule.def.shelf == ShelfKind::Ids {
+            continue;
+        }
+        if sales_evidence && matches!(rule.def.id, "id_government" | "id_medium" | "id_weak") {
             continue;
         }
         if cert_registration_lto && rule.def.id == "id_drivers_license" {
@@ -5674,7 +5701,7 @@ fn is_document_title_line(line: &str) -> bool {
 }
 
 static ID_TITLE_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?i)^(?:(?:passport|pasaporte)(?:\s*/\s*(?:passport|pasaporte))?|driver['’]?s?\s+licen[cs]e|driving\s+licen[cs]e|residen(?:t|ce)\s+(?:pass|permit)|work\s+permit|resident\s+identity\s+card|unified\s+multi-?purpose\s+id|umid|national\s+id|government\s+id|philippine\s+identification(?:\s+card)?|philippine\s+id|phil-?id|philsys|philhealth\s+id|pag-?ibig\s+id|sss\s+id|prc\s+id|voter['’]?s?\s+(?:id|card)|postal\s+id|senior\s+citizen\s+id|tin\s+id|identification\s+card|identity\s+card|(?:[a-z]+[ \t]+)?visa)(?:\s+(?:usa|ph|philippines|united\s+states))?$")
+    Regex::new(r"(?i)^(?:(?:passport|pasaporte)(?:\s*/\s*(?:passport|pasaporte))?|driver['’]?s?\s+licen[cs]e|driving\s+licen[cs]e|residen(?:t|ce)\s+(?:pass|permit)|work\s+permit|resident\s+identity\s+card|unified\s+multi-?purpose\s+id|umid|national\s+id|government\s+id|philippine\s+identification(?:\s+card)?|philippine\s+id|phil-?id|philsys|philhealth\s+id|pag-?ibig\s+id|sss\s+id|prc\s+id|voter['’]?s?\s+(?:id|card)|postal\s+id|senior\s+citizen\s+(?:id|card)|osca\s+id|pwd\s+(?:id|card)|person(?:s)?\s+with\s+disabilit(?:y|ies)\s+(?:id|card)|membership\s+card|tin\s+id|identification\s+card|identity\s+card|(?:[a-z]+[ \t]+)?visa)(?:\s+(?:usa|ph|philippines|united\s+states))?$")
         .expect("id title regex should compile")
 });
 
@@ -6130,11 +6157,12 @@ fn looks_like_sentence(line: &str) -> bool {
     if trimmed.is_empty() {
         return true;
     }
+    let lower_trimmed = trimmed.to_ascii_lowercase();
     if trimmed.ends_with('.')
-        && !(trimmed.ends_with("Inc.")
-            || trimmed.ends_with("Corp.")
-            || trimmed.ends_with("Co.")
-            || trimmed.ends_with("Ltd."))
+        && !(lower_trimmed.ends_with("inc.")
+            || lower_trimmed.ends_with("corp.")
+            || lower_trimmed.ends_with("co.")
+            || lower_trimmed.ends_with("ltd."))
     {
         return true;
     }
