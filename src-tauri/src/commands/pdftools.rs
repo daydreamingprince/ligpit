@@ -223,7 +223,24 @@ fn pdf_unreadable() -> CommandError {
 }
 
 fn pdf_too_large() -> CommandError {
-    CommandError::new("pdfTooLarge", "This PDF is too large to open.")
+    CommandError::new(
+        "pdfTooLarge",
+        "This PDF is bigger than 128 MB, so it cannot be opened here. The file has not changed.",
+    )
+}
+
+fn pdf_too_many_pages() -> CommandError {
+    CommandError::new(
+        "pdfTooManyPages",
+        "This PDF has more than 5,000 pages, so it cannot be opened here. The file has not changed.",
+    )
+}
+
+fn too_many_pdfs_open() -> CommandError {
+    CommandError::new(
+        "tooManyPdfsOpen",
+        "Too many PDFs are open here. Go back, choose fewer, and try again.",
+    )
 }
 
 fn cancelled() -> CommandError {
@@ -564,9 +581,10 @@ fn losses_from_pdf(losses: pdf::PdfLosses) -> Vec<PdfLoss> {
 fn map_open_error(error: PdfError) -> CommandError {
     match error {
         PdfError::NeedsPassword => wrong_password(),
-        PdfError::DocumentTooLarge | PdfError::InvalidDpi => pdf_too_large(),
+        PdfError::DocumentTooLarge => pdf_too_many_pages(),
         PdfError::PageOutOfRange { .. } => page_out_of_range(),
         PdfError::Invalid
+        | PdfError::InvalidDpi
         | PdfError::RenderFailed
         | PdfError::TimedOut
         | PdfError::HelperLost
@@ -578,9 +596,10 @@ fn map_open_error(error: PdfError) -> CommandError {
 fn map_render_error(error: PdfError) -> CommandError {
     match error {
         PdfError::NeedsPassword => wrong_password(),
-        PdfError::DocumentTooLarge | PdfError::InvalidDpi => pdf_too_large(),
+        PdfError::DocumentTooLarge => pdf_too_many_pages(),
         PdfError::PageOutOfRange { .. } => page_out_of_range(),
         PdfError::Invalid
+        | PdfError::InvalidDpi
         | PdfError::RenderFailed
         | PdfError::TimedOut
         | PdfError::HelperLost
@@ -656,7 +675,7 @@ impl AppState {
         {
             let opened = lock_opened(&session);
             if !within_open_limits(&opened, id_num, bytes.len() as u64) {
-                return Err(pdf_too_large());
+                return Err(too_many_pdfs_open());
             }
         }
         let info = pdf::read_open_in_folder_with_password(
@@ -689,7 +708,7 @@ impl AppState {
         {
             let mut opened = lock_opened(&session);
             if !within_open_limits(&opened, id_num, bytes.len() as u64) {
-                return Err(pdf_too_large());
+                return Err(too_many_pdfs_open());
             }
             opened.insert(
                 id_num,

@@ -87,7 +87,9 @@ export const REFUSALS = {
   // open_pdf
   wrongPassword: 'That password did not open it.',
   pdfUnreadable: 'This PDF is damaged and cannot be opened. The file has not changed.',
-  pdfTooLarge: 'This PDF has too many pages to open here. The file has not changed.',
+  pdfTooLarge: 'This PDF is bigger than 128 MB, so it cannot be opened here. The file has not changed.',
+  pdfTooManyPages: 'This PDF has more than 5,000 pages, so it cannot be opened here. The file has not changed.',
+  tooManyPdfsOpen: 'Too many PDFs are open here. Go back, choose fewer, and try again.',
   // open_pdf and save_pdfs
   fileMoved: 'A file was moved or changed since you chose it. Nothing was saved. Choose the papers again.',
   // save_pdfs

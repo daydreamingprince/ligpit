@@ -1,4 +1,5 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { useState } from 'react';
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 import { FONT_WARNING_TEXT, LOSSES, REFUSALS, refusalCode, type Loss, type PdfCore, type SavePdfs } from './core';
 import { words } from '../remove/words';
@@ -302,6 +303,67 @@ test('a paper that cannot be opened says why on the choosing screen', async () =
   fireEvent.click(await screen.findByRole('button', { name: /bill/ }));
   fireEvent.click(screen.getByRole('button', { name: 'Lay out the pages' }));
   expect((await screen.findByRole('alert')).textContent).toBe(REFUSALS.pdfUnreadable);
+});
+
+test('a PDF that is too big, too long or one of too many open says its own sentence', async () => {
+  const refusals = [
+    ['pdfTooLarge', 'This PDF is bigger than 128 MB, so it cannot be opened here. The file has not changed.'],
+    ['pdfTooManyPages', 'This PDF has more than 5,000 pages, so it cannot be opened here. The file has not changed.'],
+    ['tooManyPdfsOpen', 'Too many PDFs are open here. Go back, choose fewer, and try again.'],
+  ] as const;
+  for (const [code, sentence] of refusals) {
+    expect(REFUSALS[code]).toBe(sentence);
+    render(<PdfDesk core={{ ...core(saved), openPdf: async () => Promise.reject({ code }) }} />);
+    fireEvent.click(await screen.findByRole('button', { name: /bill/ }));
+    fireEvent.click(screen.getByRole('button', { name: 'Lay out the pages' }));
+    expect((await screen.findByRole('alert')).textContent).toBe(sentence);
+    cleanup();
+  }
+});
+
+test('going back from too many open PDFs closes them and lets a smaller choice open', async () => {
+  const opened = new Set<string>();
+  const papers = [
+    { id: 'a', name: 'first.pdf', folder: 'Bills/2026', pages: 1, locked: false },
+    { id: 'b', name: 'second.pdf', folder: 'Bills/2026', pages: 1, locked: false },
+  ];
+  const closePdfs = vi.fn(async (ids: string[]) => {
+    for (const id of ids) opened.delete(id);
+  });
+  const openPdf = vi.fn(async (id: string) => {
+    if (opened.size >= 1) throw { code: 'tooManyPdfsOpen' };
+    opened.add(id);
+    return { pages: [{ paper: id, index: 0, damaged: false }], losses: [] };
+  });
+  const pdfCore: PdfCore = {
+    listPdfs: async () => papers,
+    openPdf,
+    pageImage: () => new Promise<ArrayBuffer>(() => {}),
+    closePdfs,
+    savePdfs: saved,
+  };
+  function Host() {
+    const [here, setHere] = useState(false);
+    return here
+      ? <PdfDesk core={pdfCore} onExit={() => setHere(false)} />
+      : <button type="button" onClick={() => setHere(true)}>PDF pages</button>;
+  }
+  render(<Host />);
+  fireEvent.click(screen.getByRole('button', { name: 'PDF pages' }));
+  fireEvent.click(await screen.findByRole('button', { name: /first/ }));
+  fireEvent.click(screen.getByRole('button', { name: /second/ }));
+  fireEvent.click(screen.getByRole('button', { name: 'Lay out the pages' }));
+  expect((await screen.findByRole('alert')).textContent).toBe(REFUSALS.tooManyPdfsOpen);
+  expect(opened.size).toBe(1);
+  fireEvent.click(screen.getByRole('button', { name: /Back to desk/ }));
+  expect(await screen.findByRole('button', { name: 'PDF pages' })).toBeTruthy();
+  await waitFor(() => expect(closePdfs).toHaveBeenCalledWith(['a']));
+  expect(opened.size).toBe(0);
+  fireEvent.click(screen.getByRole('button', { name: 'PDF pages' }));
+  fireEvent.click(await screen.findByRole('button', { name: /second/ }));
+  fireEvent.click(screen.getByRole('button', { name: 'Lay out the pages' }));
+  expect(await screen.findByRole('button', { name: /Turn left/ })).toBeTruthy();
+  expect(opened.has('b')).toBe(true);
 });
 
 test('2,000 pages draw only the first screenful, and End reaches the last', async () => {

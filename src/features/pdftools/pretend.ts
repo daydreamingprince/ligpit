@@ -28,7 +28,7 @@ const PAPERS: Pretend[] = [
   paper('bank', '2026-12-01_Harbour-Credit_statement.pdf', 'Bills/2026', 4, 'Statement', '#3B6B54', { pages: null, locked: true, losses: ['password'] }),
   paper('scan', '2026-08-20_Port-Ellery_clinic-scan.pdf', 'Medical/2026', 6, 'Clinic visit', '#6B4A6E', { bad: [2] }),
   paper('broken', '2026-05-11_Juniper-Home_boiler-manual.pdf', 'Warranties/2026', 2, 'Boiler manual', '#A4472F', { refuses: 'pdfUnreadable' }),
-  paper('huge', '2026-01-02_Northlight_meter-log.pdf', 'Bills/2026', 9000, 'Meter log', '#2F5D73', { refuses: 'pdfTooLarge' }),
+  paper('huge', '2026-01-02_Northlight_meter-log.pdf', 'Bills/2026', 9000, 'Meter log', '#2F5D73', { refuses: 'pdfTooManyPages' }),
 ];
 
 const find = (id: string) => PAPERS.find((p) => p.id === id)!;

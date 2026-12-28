@@ -1204,9 +1204,19 @@ fn open_pdf_refuses_unreadable_too_large_and_over_the_open_limit() {
     let broken = id_named(&state, "broken.pdf");
     assert_eq!(code_of(state.open_pdf(&broken, None)), "pdfUnreadable");
     let meter = id_named(&state, "meter-log.pdf");
-    assert_eq!(code_of(state.open_pdf(&meter, None)), "pdfTooLarge");
+    let meter_error = state.open_pdf(&meter, None).expect_err("too many pages");
+    assert_eq!(meter_error.code, "pdfTooManyPages");
+    assert_eq!(
+        meter_error.message,
+        "This PDF has more than 5,000 pages, so it cannot be opened here. The file has not changed."
+    );
     let oversize = id_named(&state, "oversize.pdf");
-    assert_eq!(code_of(state.open_pdf(&oversize, None)), "pdfTooLarge");
+    let oversize_error = state.open_pdf(&oversize, None).expect_err("too big");
+    assert_eq!(oversize_error.code, "pdfTooLarge");
+    assert_eq!(
+        oversize_error.message,
+        "This PDF is bigger than 128 MB, so it cannot be opened here. The file has not changed."
+    );
 
     let mut opened_ids = Vec::new();
     for index in 0..MAX_OPEN_PDFS {
@@ -1215,10 +1225,13 @@ fn open_pdf_refuses_unreadable_too_large_and_over_the_open_limit() {
         opened_ids.push(id);
     }
     let extra = id_named(&state, &format!("many-{MAX_OPEN_PDFS}.pdf"));
+    let extra_error = state
+        .open_pdf(&extra, None)
+        .expect_err("one paper past the open limit is refused");
+    assert_eq!(extra_error.code, "tooManyPdfsOpen");
     assert_eq!(
-        code_of(state.open_pdf(&extra, None)),
-        "pdfTooLarge",
-        "one paper past the open limit is refused"
+        extra_error.message,
+        "Too many PDFs are open here. Go back, choose fewer, and try again."
     );
     let first = vec![opened_ids[0].clone()];
     state.close_pdfs(&first).expect("close one paper");
