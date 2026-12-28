@@ -6575,7 +6575,11 @@ fn old_empty_code_check_one_receipt_gets_words_and_amount_on_next_start() {
     let kept = money::read(&root, &typed_sha)
         .expect("read")
         .expect("typed record");
-    assert_eq!(kept.total_minor.as_deref(), Some("777"), "typed amount stays");
+    assert_eq!(
+        kept.total_minor.as_deref(),
+        Some("777"),
+        "typed amount stays"
+    );
     assert_eq!(kept.currency.as_deref(), Some("PHP"));
     assert_eq!(kept.source, MoneySource::Typed);
 

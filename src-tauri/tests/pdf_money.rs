@@ -22,7 +22,9 @@ use tempfile::TempDir;
 static TEST_LOCK: Mutex<()> = Mutex::new(());
 
 fn serial() -> std::sync::MutexGuard<'static, ()> {
-    TEST_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    TEST_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
 struct NoEngine;
@@ -97,10 +99,7 @@ fn fixture(name: &str) -> Fixture {
 }
 
 fn settle_state(state: &AppState) {
-    assert!(
-        state.wait_until_ocr_idle(WAIT_TIMEOUT),
-        "OCR should finish"
-    );
+    assert!(state.wait_until_ocr_idle(WAIT_TIMEOUT), "OCR should finish");
     assert!(
         state.wait_until_money_idle(WAIT_TIMEOUT),
         "money work should finish"
@@ -617,8 +616,8 @@ fn saving_a_copy_writes_the_source_record_and_undo_removes_it() {
 #[test]
 fn cancelled_or_failed_saves_write_no_source_record() {
     use ligpit_lib::commands::testing::{
-        clear_fail_next_pdf_save_index_insert, clear_pdf_save_stages, fail_next_pdf_save_index_insert,
-        pause_next_pdf_save_at, PdfSaveStage,
+        clear_fail_next_pdf_save_index_insert, clear_pdf_save_stages,
+        fail_next_pdf_save_index_insert, pause_next_pdf_save_at, PdfSaveStage,
     };
 
     struct Cleanup {
@@ -771,18 +770,16 @@ fn identical_copies_keep_the_source_record_until_the_last_one_is_removed() {
     fx.state.remove_file(second_id).expect("remove last copy");
     assert!(!record_path.exists(), "the last copy takes the record");
 
-    fx.state.restore_removed(second_id).expect("restore last copy");
+    fx.state
+        .restore_removed(second_id)
+        .expect("restore last copy");
     settle(&fx);
-    assert_eq!(
-        fs::read(&record_path).expect("record restored"),
-        saved
-    );
-    fx.state.restore_removed(first_id).expect("restore first copy");
+    assert_eq!(fs::read(&record_path).expect("record restored"), saved);
+    fx.state
+        .restore_removed(first_id)
+        .expect("restore first copy");
     settle(&fx);
-    assert_eq!(
-        fs::read(&record_path).expect("record kept"),
-        saved
-    );
+    assert_eq!(fs::read(&record_path).expect("record kept"), saved);
 }
 
 #[test]
@@ -881,12 +878,7 @@ fn removing_and_restoring_the_original_changes_which_copy_is_counted() {
     assert_eq!(total_of(&restored), 125_000);
     let restored_original = shelf_row(&fx, original_rel).id;
     let ids = vec![restored_original, copy_id];
-    assert_eq!(
-        restored.doubles.len(),
-        1,
-        "doubles: {:?}",
-        restored.doubles
-    );
+    assert_eq!(restored.doubles.len(), 1, "doubles: {:?}", restored.doubles);
     assert_eq!(
         assert_same_double(&restored, &ids, "Made from the same paper."),
         restored_original
@@ -968,7 +960,11 @@ fn removing_the_original_of_a_split_leaves_only_the_part_with_the_amount() {
     let part2_id = shelf_row(&fx, part2_rel).id;
     let before = book(&fx);
     assert_eq!(before.papers.len(), 3);
-    assert_eq!(total_of(&before), 125_000, "the split counts once while the original is there");
+    assert_eq!(
+        total_of(&before),
+        125_000,
+        "the split counts once while the original is there"
+    );
     let ids = vec![original_id, part1_id, part2_id];
     assert_eq!(
         assert_same_double(&before, &ids, "Made from the same paper."),
@@ -1095,9 +1091,7 @@ fn saying_a_copy_is_different_counts_it_and_taking_it_back_folds_it_again() {
         .collect();
     assert_eq!(counted, HashSet::from([original_id, copy_id]));
 
-    fx.state
-        .money_decide_double(&ids, None)
-        .expect("take back");
+    fx.state.money_decide_double(&ids, None).expect("take back");
     let together = book(&fx);
     assert_eq!(total_of(&together), 125_000);
     assert_eq!(
@@ -1194,12 +1188,7 @@ fn a_join_missing_one_source_with_a_different_amount_asks_and_keeps_the_answer()
         .expect("take back same");
     let reopened = book(&fx);
     assert_eq!(total_of(&reopened), 255_000);
-    assert_eq!(
-        reopened.doubles.len(),
-        1,
-        "doubles: {:?}",
-        reopened.doubles
-    );
+    assert_eq!(reopened.doubles.len(), 1, "doubles: {:?}", reopened.doubles);
     assert_made_open(&reopened, joined_id, first_id);
 
     fx.state

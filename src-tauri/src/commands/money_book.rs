@@ -440,8 +440,7 @@ impl AppState {
             reason: "damaged".to_string(),
         }));
         problems.sort_by(|a, b| a.name.cmp(&b.name));
-        let (mut doubles, excluded) =
-            plan_doubles(&papers, &paper_shas, &paper_sources, &answers);
+        let (mut doubles, excluded) = plan_doubles(&papers, &paper_shas, &paper_sources, &answers);
         let (normal_candidates, normal_of): (Vec<Candidate>, Vec<usize>) = candidates
             .into_iter()
             .zip(candidate_of)

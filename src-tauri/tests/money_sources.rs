@@ -80,7 +80,10 @@ fn write_stores_sorted_direct_and_transitive_sources_and_read_accepts_any_order(
         .iter()
         .map(|value| value.as_str().unwrap().to_string())
         .collect();
-    assert_eq!(got, want, "the record holds direct and transitive sources once");
+    assert_eq!(
+        got, want,
+        "the record holds direct and transitive sources once"
+    );
     assert_eq!(got, {
         let mut sorted = got.clone();
         sorted.sort();
@@ -221,7 +224,11 @@ fn damaged_newer_unknown_and_mismatched_records_are_reported_not_used() {
             .into_bytes(),
             1,
         ),
-        ("wrong file name hash", json_for(&sha(32), &[source.clone()], 1), 2),
+        (
+            "wrong file name hash",
+            json_for(&sha(32), &[source.clone()], 1),
+            2,
+        ),
         ("newer version", json_for(&made, &[source.clone()], 2), 3),
     ];
     for (label, bytes, kind) in cases {

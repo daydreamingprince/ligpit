@@ -93,15 +93,17 @@ fn ensure_real_dir(path: &Path, create: bool) -> Result<bool, SourceError> {
             }
             match fs::create_dir(path) {
                 Ok(()) => Ok(true),
-                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => match kind_of(path)? {
-                    Some(EntryKind::Dir) => Ok(true),
-                    Some(EntryKind::Link) => Err(SourceError::Link {
-                        path: path.to_path_buf(),
-                    }),
-                    _ => Err(SourceError::NotDirectory {
-                        path: path.to_path_buf(),
-                    }),
-                },
+                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+                    match kind_of(path)? {
+                        Some(EntryKind::Dir) => Ok(true),
+                        Some(EntryKind::Link) => Err(SourceError::Link {
+                            path: path.to_path_buf(),
+                        }),
+                        _ => Err(SourceError::NotDirectory {
+                            path: path.to_path_buf(),
+                        }),
+                    }
+                }
                 Err(source) => Err(SourceError::Io {
                     path: path.to_path_buf(),
                     source,
@@ -248,11 +250,10 @@ fn read_record_file(path: &Path, sha256: &str) -> Result<Option<SourceRecord>, S
             version: u32::try_from(version).unwrap_or(u32::MAX),
         });
     }
-    let record: SourceRecord =
-        serde_json::from_value(value).map_err(|_| SourceError::Corrupt {
-            path: path.to_path_buf(),
-            reason: "record fields do not match version 1".to_string(),
-        })?;
+    let record: SourceRecord = serde_json::from_value(value).map_err(|_| SourceError::Corrupt {
+        path: path.to_path_buf(),
+        reason: "record fields do not match version 1".to_string(),
+    })?;
     validate_sources(&record, path)?;
     if record.sha256 != sha256 {
         return Err(SourceError::HashMismatch {
@@ -276,11 +277,7 @@ pub fn read(vault: &Path, sha256: &str) -> Result<Option<SourceRecord>, SourceEr
 
 /// Writes a source record atomically, listing the direct sources and every
 /// source their own records name. Source hashes are sorted and stored once.
-pub fn write(
-    vault: &Path,
-    made_sha: &str,
-    direct_sources: &[String],
-) -> Result<(), SourceError> {
+pub fn write(vault: &Path, made_sha: &str, direct_sources: &[String]) -> Result<(), SourceError> {
     if !metadata::is_valid_sha256(made_sha) {
         return Err(SourceError::InvalidHash);
     }
@@ -425,11 +422,7 @@ pub fn take_for_trash(vault: &Path, sha256: &str) -> Result<Option<Vec<u8>>, Sou
 }
 
 /// Puts back the exact bytes taken by [`take_for_trash`].
-pub fn restore_trashed_bytes(
-    vault: &Path,
-    sha256: &str,
-    bytes: &[u8],
-) -> Result<(), SourceError> {
+pub fn restore_trashed_bytes(vault: &Path, sha256: &str, bytes: &[u8]) -> Result<(), SourceError> {
     if !metadata::is_valid_sha256(sha256) {
         return Err(SourceError::InvalidHash);
     }
