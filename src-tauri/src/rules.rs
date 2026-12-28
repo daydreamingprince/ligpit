@@ -10389,26 +10389,33 @@ fn has_letterhead_identity(text: &str) -> bool {
         .filter(|line| !line.is_empty())
         .take(12)
         .collect();
-    let heading_index = non_empty.iter().take(3).position(|line| {
-        if line.chars().count() > MAX_LINE_CHARS
-            || line.contains(':')
-            || line.contains(',')
-            || line.chars().any(|ch| ch.is_ascii_digit())
-            || is_document_title_line(line)
-            || line_is_non_store_line(line)
-            || looks_like_sentence(line)
-            || GENERIC_FIELD_LINE_RE.is_match(line)
-            || line_is_mostly_date(line)
-            || looks_like_address_line(line)
-        {
-            return false;
-        }
-        let alpha_count = line.chars().filter(|ch| ch.is_alphabetic()).count();
-        let words = line.split_whitespace().count();
-        alpha_count >= 3
-            && words <= 8
-            && (is_all_uppercase_heading(line) || STORE_HEADING_RE.is_match(line))
-    });
+    let heading_index = non_empty
+        .iter()
+        .enumerate()
+        .take(3)
+        .position(|(index, line)| {
+            if index > 0 && is_document_title_line(non_empty[index - 1]) {
+                return false;
+            }
+            if line.chars().count() > MAX_LINE_CHARS
+                || line.contains(':')
+                || line.contains(',')
+                || line.chars().any(|ch| ch.is_ascii_digit())
+                || is_document_title_line(line)
+                || line_is_non_store_line(line)
+                || looks_like_sentence(line)
+                || GENERIC_FIELD_LINE_RE.is_match(line)
+                || line_is_mostly_date(line)
+                || looks_like_address_line(line)
+            {
+                return false;
+            }
+            let alpha_count = line.chars().filter(|ch| ch.is_alphabetic()).count();
+            let words = line.split_whitespace().count();
+            alpha_count >= 3
+                && words <= 8
+                && (is_all_uppercase_heading(line) || STORE_HEADING_RE.is_match(line))
+        });
     let Some(heading_index) = heading_index else {
         return false;
     };

@@ -9447,3 +9447,41 @@ fn recipient_labels_are_never_the_shop_and_a_real_heading_beats_received_by() {
         Some("Casa Bueno Supermarket")
     );
 }
+
+#[test]
+fn service_subtitles_below_titles_are_not_the_issuer_when_an_issuer_label_exists() {
+    let receipt = checked_suggest(input(
+        "scan.jpg",
+        "OFFICIAL RECEIPT\n\
+         GARDEN CARE DESIGN AND MAINTENANCE\n\
+         123 Garden Street, Sample City\n\
+         Date paid: 13 October 2026\n\
+         Total Amount Paid: ₱2,500.00\n\
+         RECEIVED BY\n\
+         Dalisay M. Halimbawa\n",
+    ));
+    assert_eq!(receipt.store.as_deref(), Some("Dalisay M. Halimbawa"));
+
+    let invoice = checked_suggest(input(
+        "scan.jpg",
+        "INVOICE\n\
+         GARDEN CARE, DESIGN & MAINTENANCE\n\
+         Date: 13 October 2026\n\
+         Total Due: ₱2,500.00\n\
+         ISSUED BY\n\
+         Dalisay M. Halimbawa\n",
+    ));
+    assert_eq!(invoice.store.as_deref(), Some("Dalisay M. Halimbawa"));
+
+    let without_label = checked_suggest(input(
+        "scan.jpg",
+        "OFFICIAL RECEIPT\n\
+         GARDEN CARE DESIGN AND MAINTENANCE\n\
+         Date paid: 13 October 2026\n\
+         Total Amount Paid: ₱2,500.00\n",
+    ));
+    assert_eq!(
+        without_label.store.as_deref(),
+        Some("Garden Care Design and Maintenance")
+    );
+}
