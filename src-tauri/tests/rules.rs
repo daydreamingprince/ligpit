@@ -9756,3 +9756,100 @@ fn transfer_headings_win_and_other_receipts_ignore_to_labels() {
         "a To label on an ordinary receipt is not the shop"
     );
 }
+
+#[test]
+fn photo_heading_with_repeated_company_first_word_drops_a_stray_tail() {
+    let photo = checked_suggest(input(
+        "photo.jpg",
+        "HALAMAN BE\n\
+         HALAMAN GARDENMART INC\n\
+         Date: 13 October 2026\n\
+         Monthly Garden Care ₱2,500.00\n\
+         Total Amount Paid: ₱2,500.00\n",
+    ));
+    assert_eq!(photo.store.as_deref(), Some("Halaman"));
+
+    let blank_between = checked_suggest(input(
+        "photo.jpg",
+        "OFFICIAL RECEIPT\n\
+         HALAMAN BE\n\
+         \n\
+         HALAMAN GARDENMART INC\n\
+         Date: 13 October 2026\n\
+         Monthly Garden Care ₱2,500.00\n\
+         Total Amount Paid: ₱2,500.00\n",
+    ));
+    assert_eq!(blank_between.store.as_deref(), Some("Halaman"));
+
+    let one_letter_tail = checked_suggest(input(
+        "photo.jpg",
+        "HALAMAN B\n\
+         HALAMAN GARDENMART INC\n\
+         Date: 13 October 2026\n\
+         Total Amount Paid: ₱2,500.00\n",
+    ));
+    assert_eq!(one_letter_tail.store.as_deref(), Some("Halaman"));
+
+    let three_letter_tail = checked_suggest(input(
+        "photo.jpg",
+        "HALAMAN POS\n\
+         HALAMAN GARDENMART INC\n\
+         Date: 13 October 2026\n\
+         Total Amount Paid: ₱2,500.00\n",
+    ));
+    assert_eq!(three_letter_tail.store.as_deref(), Some("Halaman"));
+}
+
+#[test]
+fn real_store_endings_are_kept_beside_a_repeated_first_word() {
+    let cases = [
+        (
+            "OFFICIAL RECEIPT\nSHOP A1\nSHOP GARDENMART INC\nDate: 13 October 2026\n",
+            "Shop A1",
+        ),
+        (
+            "OFFICIAL RECEIPT\nCAFE 24\nCAFE GARDENMART INC\nDate: 13 October 2026\n",
+            "Cafe 24",
+        ),
+        (
+            "OFFICIAL RECEIPT\nHALAMAN CO\nHALAMAN GARDENMART INC\nDate: 13 October 2026\n",
+            "Halaman Co",
+        ),
+        (
+            "OFFICIAL RECEIPT\nHALAMAN INC\nHALAMAN GARDENMART INC\nDate: 13 October 2026\n",
+            "Halaman Inc",
+        ),
+        (
+            "OFFICIAL RECEIPT\nHALAMAN PH\nHALAMAN GARDENMART INC\nDate: 13 October 2026\n",
+            "Halaman PH",
+        ),
+        (
+            "OFFICIAL RECEIPT\nHALAMAN SM\nHALAMAN GARDENMART INC\nDate: 13 October 2026\n",
+            "Halaman SM",
+        ),
+        (
+            "OFFICIAL RECEIPT\nHALAMAN 7-ELEVEN\nHALAMAN GARDENMART INC\nDate: 13 October 2026\n",
+            "Halaman 7-Eleven",
+        ),
+        (
+            "OFFICIAL RECEIPT\nHALAMAN A1\nHALAMAN GARDENMART INC\nDate: 13 October 2026\n",
+            "Halaman A1",
+        ),
+        (
+            "OFFICIAL RECEIPT\nHALAMAN 24\nHALAMAN GARDENMART INC\nDate: 13 October 2026\n",
+            "Halaman 24",
+        ),
+        (
+            "OFFICIAL RECEIPT\nHALAMAN GARDEN\nHALAMAN GARDENMART INC\nDate: 13 October 2026\n",
+            "Halaman Garden",
+        ),
+        (
+            "OFFICIAL RECEIPT\nHALAMAN BE\nOTHER GARDENMART INC\nDate: 13 October 2026\n",
+            "Halaman BE",
+        ),
+    ];
+    for (text, want) in cases {
+        let got = checked_suggest(input("photo.jpg", text));
+        assert_eq!(got.store.as_deref(), Some(want), "text {text:?}");
+    }
+}

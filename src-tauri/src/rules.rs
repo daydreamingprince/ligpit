@@ -11549,6 +11549,53 @@ fn heading_store_line(line: &str) -> &str {
     }
 }
 
+fn stray_heading_tail_token(first_token: &str, tail_token: &str) -> bool {
+    let first = first_token.trim_matches(|ch: char| !ch.is_alphanumeric());
+    let tail = tail_token.trim_matches(|ch: char| !ch.is_alphanumeric());
+    if first.len() < 4 || !first.chars().all(|ch| ch.is_ascii_alphabetic()) {
+        return false;
+    }
+    if tail.is_empty() || tail.len() > 3 || !tail.chars().all(|ch| ch.is_ascii_alphabetic()) {
+        return false;
+    }
+    let lower = tail.to_ascii_lowercase();
+    if company_ending_case(&lower).is_some()
+        || matches!(lower.as_str(), "sm" | "ph")
+        || KNOWN_ACRONYMS
+            .iter()
+            .any(|acronym| acronym.eq_ignore_ascii_case(&lower))
+    {
+        return false;
+    }
+    true
+}
+
+fn trim_repeated_heading_tail(line: &str, lines: &[&str], index: usize) -> Option<String> {
+    let trimmed = line.trim();
+    let tokens: Vec<&str> = trimmed.split_whitespace().collect();
+    if tokens.len() < 2 {
+        return None;
+    }
+    let first_token = tokens[0].trim_matches(|ch: char| !ch.is_alphanumeric());
+    let tail_token = tokens[tokens.len() - 1];
+    if !stray_heading_tail_token(first_token, tail_token) {
+        return None;
+    }
+    let next = next_non_empty_line(lines, index + 1)?;
+    let next_first = next
+        .split_whitespace()
+        .next()
+        .unwrap_or("")
+        .trim_matches(|ch: char| !ch.is_alphanumeric());
+    if next_first.len() < 4
+        || !next_first.chars().all(|ch| ch.is_ascii_alphabetic())
+        || !next_first.eq_ignore_ascii_case(first_token)
+    {
+        return None;
+    }
+    Some(tokens[..tokens.len() - 1].join(" "))
+}
+
 fn heading_store(text: &str, doc_kind: DocKind) -> Option<String> {
     let mut title_case_fallback: Option<String> = None;
     let mut non_empty = 0usize;
@@ -11556,16 +11603,19 @@ fn heading_store(text: &str, doc_kind: DocKind) -> Option<String> {
     let lines: Vec<&str> = text.lines().collect();
     let label_skips = label_skips_for_heading(&lines);
     for (index, line) in lines.iter().enumerate() {
-        let trimmed = heading_store_line(line);
-        if trimmed.is_empty() || is_placeholder_line(trimmed) {
+        let original_trimmed = heading_store_line(line);
+        if original_trimmed.is_empty() || is_placeholder_line(original_trimmed) {
             continue;
         }
-        if is_split_heading_line(trimmed) {
-            if let Some(joined) = join_split_heading(trimmed, &lines, index) {
+        if is_split_heading_line(original_trimmed) {
+            if let Some(joined) = join_split_heading(original_trimmed, &lines, index) {
                 return Some(joined);
             }
             continue;
         }
+        let trimmed_tail = trim_repeated_heading_tail(original_trimmed, &lines, index);
+        let stray_trimmed = trimmed_tail.is_some();
+        let trimmed = trimmed_tail.as_deref().unwrap_or(original_trimmed);
         non_empty += 1;
         if non_empty > 32 {
             break;
@@ -11653,7 +11703,7 @@ fn heading_store(text: &str, doc_kind: DocKind) -> Option<String> {
             .map(|ch| ch.is_uppercase() || ch.is_numeric())
             .unwrap_or(false);
         if doc_kind == DocKind::Unknown {
-            if has_keyword {
+            if has_keyword || stray_trimmed {
                 return Some(cleaned);
             }
             if non_payment_doc
