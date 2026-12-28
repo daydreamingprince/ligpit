@@ -1,6 +1,6 @@
 // PDF pages on the desk. The one idea: what lies on the desk is the new file, page by page,
 // and each run of pages between cuts is one file.
-import { useEffect, useMemo, useReducer, useRef, useState, type CSSProperties, type KeyboardEvent, type PointerEvent } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState, type CSSProperties, type KeyboardEvent, type PointerEvent } from 'react';
 import { FONT_WARNING_ADVICE, FONT_WARNING_TEXT, LOSSES, REFUSALS, refusalCode, type Loss, type OpenPdf, type PdfCore, type PdfPaper, type PdfPaperState, type RefusalCode } from './core';
 import { EMPTY, files, removed, step, type Sheet } from './layout';
 import { Filed } from './Filed';
@@ -73,7 +73,7 @@ export function PdfDesk({ core, start = [], onExit = () => {} }: { core: PdfCore
     // eslint-disable-next-line
   }, [core]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!laid && focusIsLost()) win.current?.focus({ preventScroll: true });
   }, [laid]);
 
@@ -320,7 +320,7 @@ function Table({ core, papers, opened, layout, send, onBack, onExit, onAgain }: 
   useEffect(() => {
     if (!refocus.current && focusIsLost()) win.current?.focus({ preventScroll: true });
   });
-  useEffect(() => {
+  useLayoutEffect(() => {
     desk.current?.querySelector<HTMLElement>('[data-at="0"]')?.focus({ preventScroll: true });
   }, []);
   useEffect(() => {

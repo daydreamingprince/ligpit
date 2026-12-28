@@ -25,6 +25,17 @@ async function open(scenario: Scenario) {
   return core;
 }
 
+// A key pressed as soon as the DOM shows the screen, before React's passive effects get a turn.
+const pressEscapeWhenShown = (shown: () => boolean) => new Promise<void>((resolve) => {
+  const watcher = new MutationObserver(() => {
+    if (!shown()) return;
+    watcher.disconnect();
+    fireEvent.keyDown(document.activeElement ?? window, { key: 'Escape' });
+    resolve();
+  });
+  watcher.observe(document.body, { childList: true, subtree: true });
+});
+
 const pdfOnDesk = () => fake(1, 'warranty');
 
 test('a PDF on the desk offers PDF pages beside File it, with the split hint', async () => {
@@ -81,6 +92,15 @@ test('Escape goes from the laid-out pages to the choosing screen, and again to t
   await waitFor(() => expect(document.querySelector('.win')).toHaveFocus());
   expect(screen.queryByRole('heading', { name: 'Which papers?' })).toBeNull();
   expect(core.called('close_pdfs')).toHaveLength(1);
+});
+
+test('Escape works on the first frame the laid-out pages show', async () => {
+  await open({ inbox: [pdfOnDesk()] });
+  await screen.findByRole('button', { name: /File it/ });
+  const laidOut = pressEscapeWhenShown(() => !!screen.queryByRole('button', { name: /Turn left/ }));
+  fireEvent.click(screen.getByRole('button', { name: 'PDF pages' }));
+  await laidOut;
+  await screen.findByRole('heading', { name: 'Which papers?' });
 });
 
 test('a filed PDF preview offers PDF pages, and closing it forgets the paper', async () => {
