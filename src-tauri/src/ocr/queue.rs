@@ -1554,10 +1554,31 @@ fn read_with_codes<E: OcrEngine + ?Sized>(
     image_with_codes(bytes, engine, normalized, cancelled)
 }
 
+fn is_sc_pwd_receipt_field(lower: &str) -> bool {
+    let trimmed = lower.trim_start();
+    let label = trimmed
+        .strip_prefix("sc")
+        .map(str::trim_start)
+        .and_then(|rest| rest.strip_prefix('/'))
+        .and_then(|rest| rest.trim_start().strip_prefix("pwd"))
+        .is_some_and(|rest| {
+            rest.is_empty() || rest.starts_with(|ch: char| !ch.is_alphanumeric())
+        });
+    if !label {
+        return false;
+    }
+    trimmed
+        .split(|ch: char| !ch.is_alphanumeric())
+        .any(|word| matches!(word, "id" | "name" | "signature" | "discount"))
+}
+
 fn line_names_password(line: &str) -> bool {
     let lower = line.to_lowercase();
     if lower.contains("password") || lower.contains("passphrase") || lower.contains("passcode") {
         return true;
+    }
+    if is_sc_pwd_receipt_field(&lower) {
+        return false;
     }
     if lower
         .split(|ch: char| !ch.is_alphanumeric())

@@ -10576,7 +10576,7 @@ fn heading_store(text: &str, doc_kind: DocKind) -> Option<String> {
         let Some(cleaned) = clean_store_value(trimmed, MAX_STORE_CHARS) else {
             continue;
         };
-        if is_document_title_line(&cleaned) {
+        if is_document_title_line(&cleaned) || is_currency_token_loose(&cleaned) {
             continue;
         }
         let words = cleaned.split_whitespace().count();

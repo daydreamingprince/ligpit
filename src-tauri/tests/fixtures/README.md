@@ -37,6 +37,21 @@ personal data.
 - `oriented.jpg` and `oriented.heic` (80x40) are a synthetic four-quadrant
   colour image written with macOS CoreGraphics/ImageIO with EXIF orientation 6.
   They check that EXIF orientation is applied exactly once for JPEG and HEIC.
+- `receipt-photos/` holds twelve invented Philippine receipt pictures drawn by
+  `scripts/draw_receipt_photos.swift`: a hardware sales invoice with blank
+  SC/PWD lines, a supermarket thermal VAT breakdown, a restaurant bill with
+  service charge and senior discount, pharmacy, fuel, an official receipt with
+  a handwritten-like boxed amount, electric and water bills with previous
+  balance and due date, an e-wallet payment-sent screenshot with reference, a
+  cafe slip with a printed Wi-Fi password, a P-instead-of-₱ slip, and a slip
+  with no currency. Each file is stored as an upright 4000x3000 JPEG with EXIF
+  Orientation 6 (viewers show 3000x4000) and slight phone-photo tilt, uneven
+  light, a crease and noise; EXIF capture dates are in December 2026 while the
+  printed receipt dates are in November 2026. Some carry finder-only QR-like
+  marks so the code check answers `CouldNotCheck` without reading a code. They
+  check the real Apple Vision path from picture import through saved words,
+  suggestion, filing and Money page totals, and the one-month CSV and waiting
+  list in `src-tauri/tests/receipt_photos.rs` and `ledger.test.ts`.
 
 48-megapixel HEIC images are generated into a temporary directory by the
 macOS test using `sips`; they are not committed. Other PDF fixtures (text

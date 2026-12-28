@@ -147,4 +147,51 @@ describe('adding up', () => {
       ['2026-12-05', '@mart', 'groceries', 'Receipts', '', 'PHP', 'no', 'no amount'],
     ]);
   });
+
+  it('adds up the twelve invented Philippine photo receipts and writes exact waiting and CSV rows', () => {
+    const photo = (id: number, date: string, store: string, over: Partial<BookPaper> = {}): BookPaper =>
+      paper({ id, date, store, item: null, type: null, docKind: 'receipt', drawer: 'Receipts', places: 2, ...over });
+    const b = book([
+      photo(1, '2026-11-03', 'Datu Hardware and Building Supplies', { totalMinor: '57120' }),
+      photo(2, '2026-11-04', 'Casa Bueno Supermarket', { totalMinor: '55000' }),
+      photo(7, '2026-11-05', 'Bayanihan Electric Cooperative', { totalMinor: '284500', docKind: 'bill', drawer: 'Bills', item: 'electricity' }),
+      photo(8, '2026-11-06', 'Tagumpay Water District', { totalMinor: '68550', docKind: 'bill', drawer: 'Bills', item: 'water' }),
+      photo(3, '2026-11-07', 'Sampaguita Kitchen and Grill', { totalMinor: '102960' }),
+      photo(4, '2026-11-09', 'Stella Maris Pharmacy', { totalMinor: '31920' }),
+      photo(5, '2026-11-11', 'Alon Polaris Fuel Station', { totalMinor: '72500', item: 'Price/Liter' }),
+      photo(6, '2026-11-13', 'Bayanihan Printing and Signs', { totalMinor: '235000' }),
+      photo(9, '2026-11-15', 'BayanWallet', { totalMinor: '125000' }),
+      photo(10, '2026-11-17', 'Kapehan ni Maria', { totalMinor: '24000' }),
+      photo(11, '2026-11-19', "Mang Bino's Carinderia", { totalMinor: '20000' }),
+      photo(12, '2026-11-22', "Aling Nena's Laundry Shop", { totalMinor: '19500', currency: null }),
+    ]);
+    const of = monthBook(b, '2026-11', 'out');
+    expect(of.lines.map((p) => p.id)).toEqual([1, 2, 7, 8, 3, 4, 5, 6, 9, 10, 11]);
+    expect(of.totals).toEqual([{ currency: 'PHP', minor: 1076550n, count: 11, doubtful: false }]);
+    expect(of.waiting.map((p) => [p.id, p.store, p.currency, p.totalMinor])).toEqual([
+      [12, "Aling Nena's Laundry Shop", null, '19500'],
+    ]);
+    const rows = csvRows(of);
+    expect(rows).toEqual([
+      ['Date', 'Shop', 'What', 'Drawer', 'Amount', 'Currency', 'Counted', 'Why not'],
+      ['2026-11-03', 'Datu Hardware and Building Supplies', '', 'Receipts', '571.20', 'PHP', 'yes', ''],
+      ['2026-11-04', 'Casa Bueno Supermarket', '', 'Receipts', '550.00', 'PHP', 'yes', ''],
+      ['2026-11-05', 'Bayanihan Electric Cooperative', 'electricity', 'Bills', '2845.00', 'PHP', 'yes', ''],
+      ['2026-11-06', 'Tagumpay Water District', 'water', 'Bills', '685.50', 'PHP', 'yes', ''],
+      ['2026-11-07', 'Sampaguita Kitchen and Grill', '', 'Receipts', '1029.60', 'PHP', 'yes', ''],
+      ['2026-11-09', 'Stella Maris Pharmacy', '', 'Receipts', '319.20', 'PHP', 'yes', ''],
+      ['2026-11-11', 'Alon Polaris Fuel Station', 'Price/Liter', 'Receipts', '725.00', 'PHP', 'yes', ''],
+      ['2026-11-13', 'Bayanihan Printing and Signs', '', 'Receipts', '2350.00', 'PHP', 'yes', ''],
+      ['2026-11-15', 'BayanWallet', '', 'Receipts', '1250.00', 'PHP', 'yes', ''],
+      ['2026-11-17', 'Kapehan ni Maria', '', 'Receipts', '240.00', 'PHP', 'yes', ''],
+      ['2026-11-19', "Mang Bino's Carinderia", '', 'Receipts', '200.00', 'PHP', 'yes', ''],
+      ['2026-11-22', "Aling Nena's Laundry Shop", '', 'Receipts', '195.00', '', 'no', 'no currency'],
+    ]);
+    const csvSum = rows.slice(1).filter((row) => row[6] === 'yes').reduce((sum, row) => sum + BigInt(row[4]!.replace('.', '')), 0n);
+    expect(csvSum).toBe(1076550n);
+    const said = text(monthSheet(b, '2026-11', 'out', 'list', false));
+    expect(said).toContain('₱10,765.50');
+    expect(said).toContain('1 paper is not counted');
+    expect(said).toContain('No currency');
+  });
 });

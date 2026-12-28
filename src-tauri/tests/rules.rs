@@ -7137,6 +7137,17 @@ fn confirmation_line_is_not_the_item() {
 }
 
 #[test]
+fn currency_amount_is_not_the_shop() {
+    let text = "9:41\nBayanWallet\nPayment Receipt\nPayment Sent\nYou sent\nPHP 1,250.00\n\
+                To: Marisol Hardware\nFrom: Savings Wallet\nDate: 15 Nov 2026 02:35 PM\n\
+                Reference No. 778899123\nStatus: Successful\nThank you for using BayanWallet";
+    let got = checked_suggest(country_input(text, DateOrder::Dmy));
+    assert_eq!(got.shelf, Some(ShelfKind::Receipts));
+    assert_eq!(got.store.as_deref(), Some("BayanWallet"));
+    assert_eq!(got.item, None);
+}
+
+#[test]
 fn sender_is_not_the_shop() {
     let text = "GCash\nExpress Send\nFrom: MARIA SANTOS\nTo: JUAN CRUZ\n\
                 Amount 500.00\nTotal ₱500.00\nMar 2, 2026 10:15 AM\nRef No. 1234 567 890\n";

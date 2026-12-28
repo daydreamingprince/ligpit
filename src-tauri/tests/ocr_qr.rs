@@ -4258,6 +4258,62 @@ fn unsure_scan_drops_password_lines_and_next_value_but_keeps_other_words() {
 }
 
 #[test]
+fn unsure_scan_keeps_sc_pwd_receipt_fields_and_drops_wifi_password() {
+    let _serial = serial();
+    let _fault_guard = FaultGuard;
+    let inline_secret = "LocalWifiPass42";
+    let next_line_secret = "NextLineValue84";
+    let receipt_secret = "ReceiptSecret99";
+    let text = format!(
+        "Receipt total 571.20\nSC/PWD ID No.: ____\nSC/PWD Name: ____\nSC/PWD Signature: ____\nSC/PWD Discount: ____\nSC/PWD password: {receipt_secret}\nWiFi password: {inline_secret}\nKeep this line\nNetwork password:\n{next_line_secret}\nThank you for shopping"
+    );
+    let expected = "Receipt total 571.20\nSC/PWD ID No.: ____\nSC/PWD Name: ____\nSC/PWD Signature: ____\nSC/PWD Discount: ____\nKeep this line\nThank you for shopping";
+    for (label, error) in [
+        ("too-slow", ligpit_lib::qr_detect::DetectError::TooSlow),
+        ("failed", ligpit_lib::qr_detect::DetectError::Failed),
+    ] {
+        let temp = temp_dir(&format!("ligpit-qr-unsure-sc-pwd-{label}"));
+        let app_data = temp.path().join("app-data");
+        let vault_root = temp.path().join("Vault");
+        let image = RgbImage::from_pixel(137, 89, Rgb([240, 240, 240]));
+        ligpit_lib::qr_detect::testing::clear();
+        ligpit_lib::qr_detect::testing::fail_size(137, 89, error);
+        ligpit_lib::qr_detect::testing::fail_size(69, 45, error);
+        let engine = TextEngine::new(&text);
+        let state = AppState::new(&app_data, engine.clone());
+        state.vault_choose(&vault_root).expect("choose vault");
+        let source = temp.path().join("sc-pwd.png");
+        write_file(&source, &png_bytes(&image));
+        let imported = state
+            .import_paths(vec![source.to_string_lossy().into_owned()])
+            .expect("import");
+        let id = imported[0].id.expect("id");
+        assert!(state.wait_until_ocr_idle(WAIT_TIMEOUT));
+        let preview = state.get_preview_text(id).expect("preview");
+        assert_eq!(preview.state, OcrState::Done, "{label}");
+        assert_eq!(preview.text, expected, "{label}");
+        assert!(!preview.text.contains(inline_secret), "{label}");
+        assert!(!preview.text.contains(next_line_secret), "{label}");
+        assert!(!preview.text.contains(receipt_secret), "{label}");
+        assert_eq!(
+            state.search("SC/PWD Discount").expect("search discount").len(),
+            1,
+            "{label}"
+        );
+        let file = state.get_file(id).expect("file");
+        let raw = String::from_utf8(read_file(&metadata::ocr_path(&vault_root, &file.sha256)))
+            .expect("record utf8");
+        assert!(raw.contains("code-check: 2\n"), "{label}: {raw}");
+        assert!(raw.contains("has-code: no\n"), "{label}: {raw}");
+        assert!(!raw.contains(inline_secret), "{label}: {raw}");
+        assert!(!raw.contains(next_line_secret), "{label}: {raw}");
+        assert!(!raw.contains(receipt_secret), "{label}: {raw}");
+        assert!(raw.contains(expected), "{label}: {raw}");
+        ligpit_lib::qr_detect::testing::clear();
+    }
+}
+
+#[test]
 fn unsure_scan_with_setup_key_still_withholds_all_words() {
     let _serial = serial();
     let _fault_guard = FaultGuard;
