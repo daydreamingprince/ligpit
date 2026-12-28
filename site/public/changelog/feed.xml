@@ -37,6 +37,7 @@
 &lt;ul&gt;
 &lt;li&gt;Filing no longer waits while Ligpit builds its list of papers again.&lt;/li&gt;
 &lt;li&gt;Papers added while that list is being built are no longer missed.&lt;/li&gt;
+&lt;li&gt;With very large text, the ? button at the top is no longer blank.&lt;/li&gt;
 &lt;/ul&gt;
 &lt;/section&gt;
 &lt;section class=&quot;section known&quot;&gt;

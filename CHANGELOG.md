@@ -32,6 +32,7 @@ Two big things are new: send a photo from your phone, and work with the pages of
 
 - Filing no longer waits while Ligpit builds its list of papers again.
 - Papers added while that list is being built are no longer missed.
+- With very large text, the ? button at the top is no longer blank.
 
 ### Known problems
 
