@@ -37,6 +37,10 @@ pub mod in_process {
         super::direct_open(bytes)
     }
 
+    pub fn read_info(bytes: &[u8], secret: &[u8]) -> Result<PdfReadInfo, PdfError> {
+        super::direct_open_reading(bytes, secret)
+    }
+
     pub fn extract_text(bytes: &[u8]) -> Result<PdfText, PdfError> {
         super::direct_extract_text(bytes)
     }
@@ -602,9 +606,10 @@ fn has_signature(document: &PdfDocument<'_>) -> bool {
         let Ok(signature) = signatures.get(index) else {
             break;
         };
-        if signature.byte_range().is_ok_and(|range| !range.is_empty())
-            || !signature.bytes().is_empty()
-        {
+        // Do not use signature.byte_range(): the crate treats PDFium's int count
+        // as a byte count and can write past its buffer. Only non-empty
+        // signature contents mean the field is actually signed.
+        if !signature.bytes().is_empty() {
             return true;
         }
     }
