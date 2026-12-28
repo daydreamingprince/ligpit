@@ -15,6 +15,7 @@ use lopdf::{
     dictionary, Document, EncryptionState, EncryptionVersion, Object, Permissions, Stream,
     StringFormat,
 };
+use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -144,8 +145,57 @@ struct PdfTestGuard;
 impl Drop for PdfTestGuard {
     fn drop(&mut self) {
         pdf::testing::reset_operation_timeout();
+        pdf::testing::reset_startup_timeout();
+        pdf::testing::reset_ready_delay();
+        pdf::testing::reset_cache_idle_timeout();
+        pdf::testing::reset_clock();
+        pdf::testing::reset_sessions_started();
+        pdf::testing::reset_last_session_pid();
         pdf::testing::clear_cached_document();
     }
+}
+
+fn kill_helper(pid: u32) -> bool {
+    #[cfg(windows)]
+    let status = std::process::Command::new("taskkill")
+        .args(["/PID", &pid.to_string(), "/F"])
+        .status();
+    #[cfg(not(windows))]
+    let status = std::process::Command::new("/bin/kill")
+        .args(["-9", &pid.to_string()])
+        .status();
+    status.map(|status| status.success()).unwrap_or(false)
+}
+
+fn open_pdf_killing_helpers(
+    state: &AppState,
+    id: &str,
+    password: Option<&str>,
+    kills: usize,
+) -> (Result<usize, CommandError>, usize) {
+    let (result, killed) = std::thread::scope(|scope| {
+        let id = id.to_string();
+        let password = password.map(str::to_string);
+        let handle = scope.spawn(move || {
+            state
+                .open_pdf(&id, password.as_deref())
+                .map(|opened| opened.pages.len())
+        });
+        let mut killed = HashSet::new();
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while !handle.is_finished() {
+            if killed.len() < kills && pdf::testing::active_sessions() > 0 {
+                let pid = pdf::testing::last_session_pid();
+                if pid != 0 && killed.insert(pid) {
+                    assert!(kill_helper(pid), "kill pdf helper {pid}");
+                }
+            }
+            assert!(Instant::now() < deadline, "PDF open should finish");
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        (handle.join().expect("open thread"), killed.len())
+    });
+    (result, killed)
 }
 
 fn damaged_page_pdf() -> Vec<u8> {
@@ -1238,6 +1288,166 @@ fn open_pdf_refuses_unreadable_too_large_and_over_the_open_limit() {
     state
         .open_pdf(&extra, None)
         .expect("a closed place can be used again");
+}
+
+#[test]
+fn open_pdf_retries_once_when_helper_dies_during_startup() {
+    let _serial = serial();
+    let _guard = PdfTestGuard;
+    let temp = temp_dir("ligpit-pdf-pages-helper-dies-once");
+    let (state, vault) = quiet_state(&temp);
+    write_pdfs(&vault, &[("Bills/2026/bill.pdf", many_page_pdf(2))]);
+    rebuild_and_wait(&state);
+    let id = id_named(&state, "bill.pdf");
+    pdf::testing::clear_cached_document();
+    pdf::testing::reset_sessions_started();
+    pdf::testing::reset_last_session_pid();
+    pdf::testing::set_ready_delay(Duration::from_millis(500));
+
+    let (result, killed) = open_pdf_killing_helpers(&state, &id, None, 1);
+    assert_eq!(killed, 1);
+    assert_eq!(result.expect("a fresh helper retries the open once"), 2);
+    assert_eq!(
+        pdf::testing::sessions_started(),
+        2,
+        "exactly one fresh helper is started for the retry"
+    );
+    assert_eq!(pdf::testing::active_sessions(), 1);
+}
+
+#[test]
+fn open_pdf_reopens_with_its_password_when_cached_helper_died() {
+    let _serial = serial();
+    let _guard = PdfTestGuard;
+    let temp = temp_dir("ligpit-pdf-pages-cached-helper-dies");
+    let (state, vault) = quiet_state(&temp);
+    write_pdfs(
+        &vault,
+        &[(
+            "Bills/2026/locked.pdf",
+            include_bytes!("fixtures/locked.pdf").to_vec(),
+        )],
+    );
+    rebuild_and_wait(&state);
+    let id = id_named(&state, "locked.pdf");
+    pdf::testing::clear_cached_document();
+    pdf::testing::reset_sessions_started();
+
+    let first = state
+        .open_pdf(&id, Some("ligpit-open"))
+        .expect("first open caches a helper");
+    assert_eq!(first.pages.len(), 1);
+    assert_eq!(pdf::testing::sessions_started(), 1);
+    let dead_pid = pdf::testing::last_session_pid();
+    assert_ne!(dead_pid, 0);
+    assert!(kill_helper(dead_pid), "kill cached pdf helper");
+    std::thread::sleep(Duration::from_millis(100));
+
+    let reopened = state
+        .open_pdf(&id, Some("ligpit-open"))
+        .expect("a fresh helper retries the open with the same password");
+    assert_eq!(reopened.pages.len(), 1);
+    assert_eq!(reopened.losses, vec![PdfLoss::Password]);
+    assert_eq!(
+        pdf::testing::sessions_started(),
+        2,
+        "the dead cached helper is replaced once"
+    );
+    assert_ne!(pdf::testing::last_session_pid(), dead_pid);
+    assert_eq!(pdf::testing::active_sessions(), 1);
+}
+
+#[test]
+fn open_pdf_answers_not_opened_when_two_helpers_die() {
+    let _serial = serial();
+    let _guard = PdfTestGuard;
+    let temp = temp_dir("ligpit-pdf-pages-helper-dies-twice");
+    let (state, vault) = quiet_state(&temp);
+    write_pdfs(&vault, &[("Bills/2026/bill.pdf", many_page_pdf(1))]);
+    rebuild_and_wait(&state);
+    let id = id_named(&state, "bill.pdf");
+    pdf::testing::clear_cached_document();
+    pdf::testing::reset_sessions_started();
+    pdf::testing::reset_last_session_pid();
+    pdf::testing::set_ready_delay(Duration::from_millis(500));
+
+    let (result, killed) = open_pdf_killing_helpers(&state, &id, None, 2);
+    let error = result.expect_err("open must fail after the one retry also loses its helper");
+    assert_eq!(error.code, "pdfNotOpened");
+    assert_eq!(
+        error.message,
+        "Ligpit could not open this PDF just now. Try again. The file has not changed."
+    );
+    assert_eq!(
+        killed, 2,
+        "the first try and its one retry both lost a helper"
+    );
+    assert_eq!(
+        pdf::testing::sessions_started(),
+        2,
+        "no third helper starts after the one retry"
+    );
+    assert_eq!(pdf::testing::active_sessions(), 0);
+}
+
+#[test]
+fn open_pdf_timeout_answers_not_opened_without_retry() {
+    let _serial = serial();
+    let _guard = PdfTestGuard;
+    let temp = temp_dir("ligpit-pdf-pages-open-timeout");
+    let (state, vault) = quiet_state(&temp);
+    write_pdfs(&vault, &[("Bills/2026/bill.pdf", many_page_pdf(1))]);
+    rebuild_and_wait(&state);
+    let id = id_named(&state, "bill.pdf");
+    pdf::testing::clear_cached_document();
+    pdf::testing::reset_sessions_started();
+    pdf::testing::reset_last_session_pid();
+    pdf::testing::set_startup_timeout(Duration::from_millis(200));
+    pdf::testing::set_ready_delay(Duration::from_millis(800));
+
+    let error = state
+        .open_pdf(&id, None)
+        .expect_err("a helper that never becomes ready must not open the PDF");
+    assert_eq!(error.code, "pdfNotOpened");
+    assert_eq!(
+        error.message,
+        "Ligpit could not open this PDF just now. Try again. The file has not changed."
+    );
+    assert_eq!(
+        pdf::testing::sessions_started(),
+        1,
+        "a timeout is not retried"
+    );
+    assert_eq!(pdf::testing::active_sessions(), 0);
+}
+
+#[test]
+fn damaged_pdf_stays_unreadable_and_starts_one_helper() {
+    let _serial = serial();
+    let _guard = PdfTestGuard;
+    let temp = temp_dir("ligpit-pdf-pages-damaged-helper-count");
+    let (state, vault) = quiet_state(&temp);
+    write_pdfs(
+        &vault,
+        &[("Warranties/2026/broken.pdf", b"not a pdf".to_vec())],
+    );
+    rebuild_and_wait(&state);
+    let id = id_named(&state, "broken.pdf");
+    pdf::testing::clear_cached_document();
+    pdf::testing::reset_sessions_started();
+    pdf::testing::reset_last_session_pid();
+
+    let error = state
+        .open_pdf(&id, None)
+        .expect_err("a damaged PDF stays unreadable");
+    assert_eq!(error.code, "pdfUnreadable");
+    assert_eq!(error.message, "This PDF couldn't be read.");
+    assert_eq!(
+        pdf::testing::sessions_started(),
+        1,
+        "a genuinely damaged PDF must not start a second helper"
+    );
+    assert_eq!(pdf::testing::active_sessions(), 0);
 }
 
 #[test]
