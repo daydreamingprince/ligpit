@@ -24,6 +24,7 @@ export const PDF_SCENES: Record<string, PdfScene> = {
   'pdf-refused': { title: 'PDF pages: remove a page, save, and it is refused', start: ['lease'], core: { refuse: 'removedContentRemains', slowMs: 600 } },
   'pdf-slow': { title: 'PDF pages: a save that takes long', start: ['manual'], core: { slowMs: 30_000 } },
   'pdf-disk-full': { title: 'PDF pages: the disk is full', start: ['lease'], core: { refuse: 'diskFull' } },
+  'pdf-shared-font': { title: 'PDF pages: remove a page and save, letter shapes stay', start: ['form'], core: { fontWarning: true } },
   'pdf-moved': { title: 'PDF pages: a file was moved meanwhile', start: ['lease'], core: { refuse: 'fileMoved' } },
   'pdf-from-desk': { title: 'PDF pages: the way in from a PDF on the desk (drawing)', way: 'desk' },
   'pdf-from-filed': { title: 'PDF pages: the way in from a filed PDF (drawing)', way: 'filed' },

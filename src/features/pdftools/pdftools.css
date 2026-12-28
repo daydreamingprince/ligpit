@@ -169,6 +169,7 @@
 .pdf-refused h3 { margin-top: var(--space-2); }
 .pdf-refused .primary, .pdf-refused .secondary { height: auto; min-height: var(--control-height-primary); white-space: normal; text-align: center; }
 .pdf-refused .primary { font-size: var(--text-md); }
+.pdf-even { display: grid; grid-template-columns: repeat(auto-fit, minmax(8em, 1fr)); gap: var(--space-2); margin-top: var(--space-2); }
 .pdf-refusal { margin-top: var(--space-2); padding: var(--space-2) var(--space-3); background: var(--color-paper); border-left: 3px solid var(--color-accent); font-size: var(--text-sm); }
 
 /* A long PDF: every page takes the same height, so the rows that are not drawn can be counted. */

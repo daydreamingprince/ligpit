@@ -181,8 +181,8 @@ test('a shared-font warning asks first and Save anyway places the checked file',
   await expect(card).toBeVisible();
   await expect(card).toBeFocused();
   await expect(card.getByRole('heading', { name: 'Some letter shapes stay in the file.' })).toBeVisible();
-  await expect(card).toContainText('The pages you left out will not be in the new file.');
-  await expect(card).toContainText('do not share this file.');
+  await expect(card).toContainText('The pages you left out are not in the new file');
+  await expect(card).toContainText('do not share the new file.');
   await expect(page.locator('.pdf-done')).toHaveCount(0);
   const save = (await devCalls(page, 'save_pdfs'))[0]!;
   expect(await devCalls(page, 'place_pdf_save')).toEqual([]);

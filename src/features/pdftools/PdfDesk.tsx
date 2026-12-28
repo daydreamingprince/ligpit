@@ -1,7 +1,7 @@
 // PDF pages on the desk. The one idea: what lies on the desk is the new file, page by page,
 // and each run of pages between cuts is one file.
 import { useEffect, useMemo, useReducer, useRef, useState, type KeyboardEvent, type PointerEvent } from 'react';
-import { FONT_WARNING_TEXT, LOSSES, REFUSALS, refusalCode, type Loss, type OpenPdf, type PdfCore, type PdfPaper, type PdfPaperState, type RefusalCode } from './core';
+import { FONT_WARNING_ADVICE, FONT_WARNING_TEXT, LOSSES, REFUSALS, refusalCode, type Loss, type OpenPdf, type PdfCore, type PdfPaper, type PdfPaperState, type RefusalCode } from './core';
 import { EMPTY, files, removed, step, type Sheet } from './layout';
 import { Filed } from './Filed';
 import { PageImage } from './PageImage';
@@ -683,8 +683,13 @@ function Table({ core, papers, opened, layout, send, onBack, onExit, onAgain }: 
             <div className="pdf-refused" role="alert" tabIndex={-1}>
               <h2>{REFUSALS.needsFontWarning}</h2>
               <p>{FONT_WARNING_TEXT}</p>
-              <button type="button" className="primary" disabled={typeof core.placePdfSave !== 'function'} onClick={() => void saveAnyway()}>Save anyway</button>
-              <button type="button" className="secondary" onClick={() => void cancelWarning()}>Cancel</button>
+              <p><strong>{FONT_WARNING_ADVICE}</strong></p>
+              <p>{originals}</p>
+              {/* Two of the same button: neither answer is pushed. */}
+              <div className="pdf-even">
+                <button type="button" className="secondary" onClick={() => void cancelWarning()}>Cancel</button>
+                <button type="button" className="secondary" disabled={typeof core.placePdfSave !== 'function'} onClick={() => void saveAnyway()}>Save anyway</button>
+              </div>
             </div>
           ) : (
             <>
