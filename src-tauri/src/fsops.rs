@@ -50,6 +50,7 @@ use std::collections::HashSet;
 use std::fs::{self, File, Metadata, OpenOptions};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use thiserror::Error;
 
 const BUFFER_SIZE: usize = 64 * 1024;
@@ -538,6 +539,8 @@ pub enum FsError {
     },
     #[error("name is already taken: {}", path.display())]
     NameTaken { path: PathBuf },
+    #[error("cancelled: {}", path.display())]
+    Cancelled { path: PathBuf },
 }
 
 impl FsError {
@@ -568,7 +571,8 @@ impl FsError {
             | FsError::DestinationLink { path }
             | FsError::DestinationNotDir { path }
             | FsError::Hash { path, .. }
-            | FsError::NameTaken { path } => path,
+            | FsError::NameTaken { path }
+            | FsError::Cancelled { path } => path,
         }
     }
 
@@ -849,17 +853,41 @@ struct HashResult {
     bytes: u64,
 }
 
-fn hash_reader(reader: &mut impl Read) -> io::Result<HashResult> {
+enum HashReadError {
+    Io(io::Error),
+    Cancelled,
+}
+
+fn cancel_requested(cancel: Option<&AtomicBool>) -> bool {
+    cancel.is_some_and(|flag| flag.load(Ordering::SeqCst))
+}
+
+fn cancelled_error(path: &Path) -> FsError {
+    FsError::Cancelled {
+        path: path.to_path_buf(),
+    }
+}
+
+fn hash_reader_cancellable(
+    reader: &mut impl Read,
+    cancel: Option<&AtomicBool>,
+) -> Result<HashResult, HashReadError> {
     let mut hasher = Sha256::new();
     let mut buffer = [0u8; BUFFER_SIZE];
     let mut bytes = 0u64;
     loop {
-        let read = reader.read(&mut buffer)?;
+        if cancel_requested(cancel) {
+            return Err(HashReadError::Cancelled);
+        }
+        let read = reader.read(&mut buffer).map_err(HashReadError::Io)?;
         if read == 0 {
             break;
         }
         hasher.update(&buffer[..read]);
         bytes += read as u64;
+    }
+    if cancel_requested(cancel) {
+        return Err(HashReadError::Cancelled);
     }
     let digest = hasher.finalize();
     Ok(HashResult {
@@ -918,6 +946,13 @@ pub(crate) fn note_hash_file() {
 pub(crate) fn note_hash_file() {}
 
 pub fn sha256_file(path: &Path) -> Result<String, FsError> {
+    sha256_file_cancellable(path, None)
+}
+
+pub(crate) fn sha256_file_cancellable(
+    path: &Path,
+    cancel: Option<&AtomicBool>,
+) -> Result<String, FsError> {
     note_hash_file();
     let meta = fs::symlink_metadata(path).map_err(|source| FsError::Hash {
         path: path.to_path_buf(),
@@ -946,9 +981,12 @@ pub fn sha256_file(path: &Path) -> Result<String, FsError> {
             path: path.to_path_buf(),
         });
     }
-    let result = hash_reader(&mut file).map_err(|source| FsError::Hash {
-        path: path.to_path_buf(),
-        source,
+    let result = hash_reader_cancellable(&mut file, cancel).map_err(|error| match error {
+        HashReadError::Io(source) => FsError::Hash {
+            path: path.to_path_buf(),
+            source,
+        },
+        HashReadError::Cancelled => cancelled_error(path),
     })?;
     Ok(result.sha256)
 }
@@ -1454,11 +1492,15 @@ fn copy_stream(
     src_file: &mut File,
     partial: &mut File,
     partial_path: &Path,
+    cancel: Option<&AtomicBool>,
 ) -> Result<(String, u64), FsError> {
     let mut hasher = Sha256::new();
     let mut buffer = [0u8; BUFFER_SIZE];
     let mut bytes = 0u64;
     loop {
+        if cancel_requested(cancel) {
+            return Err(cancelled_error(src));
+        }
         let read = src_file
             .read(&mut buffer)
             .map_err(|source| FsError::SourceRead {
@@ -1481,6 +1523,9 @@ fn copy_stream(
             source,
         })?;
     }
+    if cancel_requested(cancel) {
+        return Err(cancelled_error(src));
+    }
     partial.flush().map_err(|source| FsError::Flush {
         path: partial_path.to_path_buf(),
         source,
@@ -1493,14 +1538,22 @@ fn copy_stream(
     Ok((hex_digest(digest.as_slice()), bytes))
 }
 
-fn verify_file(path: &Path, expected_sha: &str, expected_bytes: u64) -> Result<(), FsError> {
+fn verify_file(
+    path: &Path,
+    expected_sha: &str,
+    expected_bytes: u64,
+    cancel: Option<&AtomicBool>,
+) -> Result<(), FsError> {
     let mut file = File::open(path).map_err(|source| FsError::VerifyIo {
         path: path.to_path_buf(),
         source,
     })?;
-    let result = hash_reader(&mut file).map_err(|source| FsError::VerifyIo {
-        path: path.to_path_buf(),
-        source,
+    let result = hash_reader_cancellable(&mut file, cancel).map_err(|error| match error {
+        HashReadError::Io(source) => FsError::VerifyIo {
+            path: path.to_path_buf(),
+            source,
+        },
+        HashReadError::Cancelled => cancelled_error(path),
     })?;
     if result.bytes != expected_bytes || result.sha256 != expected_sha {
         return Err(FsError::Verify {
@@ -1731,6 +1784,7 @@ fn cleanup_reserved(file: File, guard: &mut CreatedGuard) {
     let _ = guard.remove_now();
 }
 
+#[allow(clippy::too_many_arguments)]
 fn try_reserve_publish(
     partial: &Path,
     candidate: &Path,
@@ -1739,7 +1793,11 @@ fn try_reserve_publish(
     source_meta: &Metadata,
     mut journal: Option<&mut MoveJournalGuard>,
     observer: Option<&mut ReserveObserver<'_>>,
+    cancel: Option<&AtomicBool>,
 ) -> Result<ReserveOutcome, FsError> {
+    if cancel_requested(cancel) {
+        return Err(cancelled_error(candidate));
+    }
     let mut dest_file = match create_private_file(candidate) {
         Ok(file) => file,
         Err(error)
@@ -1770,6 +1828,10 @@ fn try_reserve_publish(
         id: FileId::from_metadata(&meta),
         armed: true,
     };
+    if cancel_requested(cancel) {
+        cleanup_reserved(dest_file, &mut dest_guard);
+        return Err(cancelled_error(candidate));
+    }
     if let Some(journal) = journal.as_mut() {
         if let Some(identity) = identity_token(candidate) {
             if let Err(error) = journal.set_expected_identity(identity) {
@@ -1808,6 +1870,10 @@ fn try_reserve_publish(
     let mut buffer = [0u8; BUFFER_SIZE];
     let mut written = 0u64;
     loop {
+        if cancel_requested(cancel) {
+            cleanup_reserved(dest_file, &mut dest_guard);
+            return Err(cancelled_error(candidate));
+        }
         let read = match partial_file.read(&mut buffer) {
             Ok(0) => break,
             Ok(read) => read,
@@ -1837,6 +1903,10 @@ fn try_reserve_publish(
             reason: "reserved copy did not match the verified partial".to_string(),
         });
     }
+    if cancel_requested(cancel) {
+        cleanup_reserved(dest_file, &mut dest_guard);
+        return Err(cancelled_error(candidate));
+    }
     apply_times(&dest_file, source_meta);
     if let Err(source) = set_published_permissions(&dest_file, source_meta) {
         cleanup_reserved(dest_file, &mut dest_guard);
@@ -1861,14 +1931,30 @@ fn try_reserve_publish(
         });
     }
     drop(dest_file);
-    if let Err(error) = verify_file(candidate, expected_sha, expected_bytes) {
+    if cancel_requested(cancel) {
+        let _ = dest_guard.remove_now();
+        return Err(cancelled_error(candidate));
+    }
+    if let Err(error) = verify_file(candidate, expected_sha, expected_bytes, cancel) {
         let _ = dest_guard.remove_now();
         return Err(error);
     }
+    if cancel_requested(cancel) {
+        let _ = dest_guard.remove_now();
+        return Err(cancelled_error(candidate));
+    }
     apply_times_to_path(candidate, source_meta);
+    if cancel_requested(cancel) {
+        let _ = dest_guard.remove_now();
+        return Err(cancelled_error(candidate));
+    }
     // Windows knows this copy by its creation time, which was just restored.
     if let Ok(file) = File::open(candidate) {
         dest_guard.refresh_from_file(&file);
+    }
+    if cancel_requested(cancel) {
+        let _ = dest_guard.remove_now();
+        return Err(cancelled_error(candidate));
     }
     if let Some(journal) = journal.as_mut() {
         if let Err(error) = journal.set_complete(true) {
@@ -2019,11 +2105,15 @@ fn publish_no_clobber(
     journal_source: Option<&MoveJournalSource>,
     exact: bool,
     mut observer: Option<&mut ReserveObserver<'_>>,
+    cancel: Option<&AtomicBool>,
 ) -> Result<PublishedEntry, FsError> {
     let mut used = existing_collision_keys(dest_dir)?;
 
     let mut sequence = 1u64;
     while sequence <= MAX_PUBLISH_ATTEMPTS {
+        if cancel_requested(cancel) {
+            return Err(cancelled_error(&dest_dir.join(base_name)));
+        }
         if exact && sequence > 1 {
             return Err(FsError::NameTaken {
                 path: dest_dir.join(base_name),
@@ -2059,6 +2149,9 @@ fn publish_no_clobber(
             )?),
             None => None,
         };
+        if cancel_requested(cancel) {
+            return Err(cancelled_error(&candidate_path));
+        }
         let finish = |journal: Option<MoveJournalGuard>,
                       partial_guard: &mut CreatedGuard|
          -> Result<PublishedEntry, FsError> {
@@ -2137,6 +2230,7 @@ fn publish_no_clobber(
                 source_meta,
                 journal.as_mut(),
                 observer.as_deref_mut(),
+                cancel,
             )? {
                 ReserveOutcome::Published => {
                     return finish(journal, partial_guard);
@@ -2161,6 +2255,13 @@ fn publish_no_clobber(
 }
 
 fn hash_regular_file(path: &Path) -> Result<HashResult, FsError> {
+    hash_regular_file_cancellable(path, None)
+}
+
+fn hash_regular_file_cancellable(
+    path: &Path,
+    cancel: Option<&AtomicBool>,
+) -> Result<HashResult, FsError> {
     let meta = fs::symlink_metadata(path).map_err(|source| FsError::Hash {
         path: path.to_path_buf(),
         source,
@@ -2183,9 +2284,12 @@ fn hash_regular_file(path: &Path) -> Result<HashResult, FsError> {
             path: path.to_path_buf(),
         });
     }
-    let result = hash_reader(&mut file).map_err(|source| FsError::Hash {
-        path: path.to_path_buf(),
-        source,
+    let result = hash_reader_cancellable(&mut file, cancel).map_err(|error| match error {
+        HashReadError::Io(source) => FsError::Hash {
+            path: path.to_path_buf(),
+            source,
+        },
+        HashReadError::Cancelled => cancelled_error(path),
     })?;
     let after = file.metadata().map_err(|source| FsError::Hash {
         path: path.to_path_buf(),
@@ -2306,11 +2410,18 @@ fn try_direct_move(
     max_component: usize,
     allow_self: bool,
     exact: bool,
+    cancel: Option<&AtomicBool>,
 ) -> Result<Option<PublishedFile>, FsError> {
+    if cancel_requested(cancel) {
+        return Err(cancelled_error(src));
+    }
     let (mut source_file, source_meta) = open_source(src)?;
-    let pre = hash_reader(&mut source_file).map_err(|source| FsError::SourceRead {
-        path: src.to_path_buf(),
-        source,
+    let pre = hash_reader_cancellable(&mut source_file, cancel).map_err(|error| match error {
+        HashReadError::Io(source) => FsError::SourceRead {
+            path: src.to_path_buf(),
+            source,
+        },
+        HashReadError::Cancelled => cancelled_error(src),
     })?;
     drop(source_file);
     let current = match fs::symlink_metadata(src) {
@@ -2380,6 +2491,9 @@ fn try_direct_move(
                 path: candidate_path,
                 source,
             });
+        }
+        if cancel_requested(cancel) {
+            return Err(cancelled_error(src));
         }
         let case_only = same_parent && Some(&key) == source_key.as_ref();
         let rename_result = if case_only && same_file_without_follow(src, &candidate_path) {
@@ -2454,6 +2568,7 @@ enum SourceStatus {
     Same,
     Changed,
     Unconfirmed(String),
+    Cancelled,
 }
 
 fn source_status(
@@ -2461,7 +2576,11 @@ fn source_status(
     original: &Metadata,
     expected_sha: &str,
     expected_bytes: u64,
+    cancel: Option<&AtomicBool>,
 ) -> SourceStatus {
+    if cancel_requested(cancel) {
+        return SourceStatus::Cancelled;
+    }
     let current = match fs::symlink_metadata(src) {
         Ok(meta) => meta,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return SourceStatus::Changed,
@@ -2487,12 +2606,15 @@ fn source_status(
     if !handle_meta.is_file() || !metadata_matches(original, &handle_meta) {
         return SourceStatus::Changed;
     }
-    match hash_reader(&mut file) {
+    match hash_reader_cancellable(&mut file, cancel) {
         Ok(result) if result.bytes == expected_bytes && result.sha256 == expected_sha => {
             SourceStatus::Same
         }
         Ok(_) => SourceStatus::Changed,
-        Err(error) => SourceStatus::Unconfirmed(format!("cannot re-read source: {error}")),
+        Err(HashReadError::Io(error)) => {
+            SourceStatus::Unconfirmed(format!("cannot re-read source: {error}"))
+        }
+        Err(HashReadError::Cancelled) => SourceStatus::Cancelled,
     }
 }
 
@@ -2503,7 +2625,11 @@ fn copy_or_move(
     delete_source: bool,
     exact: bool,
     mut observer: Option<&mut ReserveObserver<'_>>,
+    cancel: Option<&AtomicBool>,
 ) -> Result<PublishedFile, FsError> {
+    if cancel_requested(cancel) {
+        return Err(cancelled_error(src));
+    }
     let base = if exact {
         preferred_name.to_string()
     } else {
@@ -2518,11 +2644,15 @@ fn copy_or_move(
             delete_source,
             true,
             observer.as_deref_mut(),
+            cancel,
         );
     }
     let mut attempt_base = base;
     let mut attempts = 0u8;
     loop {
+        if cancel_requested(cancel) {
+            return Err(cancelled_error(src));
+        }
         match copy_or_move_attempt(
             src,
             dest_dir,
@@ -2530,6 +2660,7 @@ fn copy_or_move(
             delete_source,
             false,
             observer.as_deref_mut(),
+            cancel,
         ) {
             Ok(published) => return Ok(published),
             Err(error) if error.is_name_too_long() && attempts < 5 => {
@@ -2553,7 +2684,11 @@ fn copy_or_move_attempt(
     delete_source: bool,
     exact: bool,
     observer: Option<&mut ReserveObserver<'_>>,
+    cancel: Option<&AtomicBool>,
 ) -> Result<PublishedFile, FsError> {
+    if cancel_requested(cancel) {
+        return Err(cancelled_error(src));
+    }
     let (max_component, base_name) = component_limits(dest_dir, base, exact)?;
     let journal_source = if delete_source {
         vault_root_for_move(dest_dir).and_then(|vault_root| {
@@ -2574,6 +2709,7 @@ fn copy_or_move_attempt(
             max_component,
             delete_source,
             exact,
+            cancel,
         )? {
             return Ok(published);
         }
@@ -2582,14 +2718,15 @@ fn copy_or_move_attempt(
     let (mut partial_file, mut partial_guard, partial_path) =
         create_partial(dest_dir, &base_name, max_component)?;
 
-    let (sha256, bytes) = match copy_stream(src, &mut src_file, &mut partial_file, &partial_path) {
-        Ok(result) => result,
-        Err(error) => {
-            drop(partial_file);
-            drop(src_file);
-            return Err(error);
-        }
-    };
+    let (sha256, bytes) =
+        match copy_stream(src, &mut src_file, &mut partial_file, &partial_path, cancel) {
+            Ok(result) => result,
+            Err(error) => {
+                drop(partial_file);
+                drop(src_file);
+                return Err(error);
+            }
+        };
     drop(partial_file);
     drop(src_file);
 
@@ -2599,7 +2736,7 @@ fn copy_or_move_attempt(
             source,
         });
     }
-    verify_file(&partial_path, &sha256, bytes)?;
+    verify_file(&partial_path, &sha256, bytes, cancel)?;
 
     {
         let file = OpenOptions::new()
@@ -2625,8 +2762,9 @@ fn copy_or_move_attempt(
     }
 
     if !delete_source {
-        match source_status(src, &source_meta, &sha256, bytes) {
+        match source_status(src, &source_meta, &sha256, bytes, cancel) {
             SourceStatus::Same => {}
+            SourceStatus::Cancelled => return Err(cancelled_error(src)),
             SourceStatus::Changed | SourceStatus::Unconfirmed(_) => {
                 return Err(FsError::SourceUnstable {
                     path: src.to_path_buf(),
@@ -2647,6 +2785,7 @@ fn copy_or_move_attempt(
         journal_source.as_ref(),
         exact,
         observer,
+        cancel,
     )?;
     let published_path = published_entry.path;
     apply_times_to_path(&published_path, &source_meta);
@@ -2661,7 +2800,7 @@ fn copy_or_move_attempt(
                 reason: format!("source check aborted: {source}"),
             });
         }
-        match source_status(src, &source_meta, &sha256, bytes) {
+        match source_status(src, &source_meta, &sha256, bytes, None) {
             SourceStatus::Same => {}
             SourceStatus::Changed => {
                 return Err(FsError::SourceChanged {
@@ -2674,6 +2813,13 @@ fn copy_or_move_attempt(
                     path: src.to_path_buf(),
                     published: published_path,
                     reason,
+                });
+            }
+            SourceStatus::Cancelled => {
+                return Err(FsError::SourceCheck {
+                    path: src.to_path_buf(),
+                    published: published_path,
+                    reason: "the source check was cancelled".to_string(),
                 });
             }
         }
@@ -2865,7 +3011,7 @@ pub fn copy_into_dir(
     dest_dir: &Path,
     preferred_name: &str,
 ) -> Result<PublishedFile, FsError> {
-    copy_or_move(src, dest_dir, preferred_name, false, false, None)
+    copy_or_move(src, dest_dir, preferred_name, false, false, None, None)
 }
 
 pub fn move_into_dir(
@@ -2873,19 +3019,20 @@ pub fn move_into_dir(
     dest_dir: &Path,
     preferred_name: &str,
 ) -> Result<PublishedFile, FsError> {
-    copy_or_move(src, dest_dir, preferred_name, true, false, None)
+    copy_or_move(src, dest_dir, preferred_name, true, false, None, None)
 }
 
 /// Copies a file to exactly this name without adding a collision suffix. If the
 /// name is already taken the source is left untouched and `FsError::NameTaken`
 /// is returned.
-pub(crate) fn copy_into_dir_exact(
+pub(crate) fn copy_into_dir_exact_cancellable(
     src: &Path,
     dest_dir: &Path,
     name: &str,
     observer: Option<&mut ReserveObserver<'_>>,
+    cancel: Option<&AtomicBool>,
 ) -> Result<PublishedFile, FsError> {
-    copy_or_move(src, dest_dir, name, false, true, observer)
+    copy_or_move(src, dest_dir, name, false, true, observer, cancel)
 }
 
 /// Moves a file to exactly this name without adding a collision suffix. If the
@@ -2896,7 +3043,7 @@ pub fn move_into_dir_exact(
     dest_dir: &Path,
     name: &str,
 ) -> Result<PublishedFile, FsError> {
-    copy_or_move(src, dest_dir, name, true, true, None)
+    copy_or_move(src, dest_dir, name, true, true, None, None)
 }
 
 /// Removes a copy that a failed move just published at a brand new destination

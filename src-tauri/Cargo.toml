@@ -103,3 +103,8 @@ windows = { version = "=0.101.0", features = [
 # a lot of it. Only dev and test builds change.
 [profile.dev.package.chrono]
 opt-level = 3
+
+# Hashing large PDFs during saves and rollback is slow without optimisation.
+# Only dev and test builds change.
+[profile.dev.package.sha2]
+opt-level = 3

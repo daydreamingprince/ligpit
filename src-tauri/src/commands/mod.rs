@@ -2970,6 +2970,73 @@ pub mod testing {
     static PDF_SAVE_AFTER_PUBLISH_PAUSE: Mutex<Option<(Arc<PauseGate>, String)>> = Mutex::new(None);
     static PDF_SAVE_BEFORE_SOURCE_CHECK_PAUSE: Mutex<Option<(Arc<PauseGate>, String)>> =
         Mutex::new(None);
+
+    /// A step in saving where a test can pause a job.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+    pub enum PdfSaveStage {
+        Checking,
+        Writing,
+        Placing,
+        Rechecking,
+        Finishing,
+    }
+
+    struct PdfSaveStageState {
+        logs: Vec<(String, Vec<PdfSaveStage>)>,
+        pauses: Vec<(Arc<PauseGate>, String, PdfSaveStage)>,
+    }
+
+    static PDF_SAVE_STAGES: Mutex<PdfSaveStageState> = Mutex::new(PdfSaveStageState {
+        logs: Vec::new(),
+        pauses: Vec::new(),
+    });
+
+    pub fn pause_next_pdf_save_at(marker: &str, stage: PdfSaveStage) -> Arc<PauseGate> {
+        let gate = Arc::new(PauseGate::new());
+        let mut state = PDF_SAVE_STAGES.lock().unwrap_or_else(|p| p.into_inner());
+        if !state.logs.iter().any(|(job, _)| job == marker) {
+            state.logs.push((marker.to_string(), Vec::new()));
+        }
+        state.pauses.retain(|(_, job, _)| job != marker);
+        state
+            .pauses
+            .push((Arc::clone(&gate), marker.to_string(), stage));
+        gate
+    }
+
+    pub(crate) fn pdf_save_stage_reached(job_id: &str, stage: PdfSaveStage) {
+        let gate = {
+            let mut state = PDF_SAVE_STAGES.lock().unwrap_or_else(|p| p.into_inner());
+            let Some((_, log)) = state.logs.iter_mut().find(|(job, _)| job == job_id) else {
+                return;
+            };
+            log.push(stage);
+            let index = state
+                .pauses
+                .iter()
+                .position(|(_, job, paused)| job == job_id && *paused == stage);
+            index.map(|index| state.pauses.remove(index).0)
+        };
+        if let Some(gate) = gate {
+            gate.enter_and_wait();
+        }
+    }
+
+    pub fn pdf_save_stages(marker: &str) -> Vec<PdfSaveStage> {
+        let state = PDF_SAVE_STAGES.lock().unwrap_or_else(|p| p.into_inner());
+        state
+            .logs
+            .iter()
+            .find(|(job, _)| job == marker)
+            .map(|(_, log)| log.clone())
+            .unwrap_or_default()
+    }
+
+    pub fn clear_pdf_save_stages(marker: &str) {
+        let mut state = PDF_SAVE_STAGES.lock().unwrap_or_else(|p| p.into_inner());
+        state.logs.retain(|(job, _)| job != marker);
+        state.pauses.retain(|(_, job, _)| job != marker);
+    }
     static IMPORT_PAUSE: Mutex<Option<(Arc<PauseGate>, String)>> = Mutex::new(None);
     static IMPORT_AFTER_PAUSE: Mutex<Option<(Arc<PauseGate>, String, usize)>> = Mutex::new(None);
     static FILING_PAUSE: Mutex<Vec<(Arc<PauseGate>, String)>> = Mutex::new(Vec::new());
@@ -3257,6 +3324,11 @@ pub mod testing {
     /// new files are placed.
     pub fn fail_next_pdf_save_index_insert() {
         FAIL_NEXT_PDF_SAVE_INDEX_INSERT.with(|flag| flag.set(true));
+    }
+
+    /// Clears a pending injected `save_pdfs` index insert failure.
+    pub fn clear_fail_next_pdf_save_index_insert() {
+        FAIL_NEXT_PDF_SAVE_INDEX_INSERT.with(|flag| flag.set(false));
     }
 
     /// Makes the next Vault switch fail when saving settings on this thread.
