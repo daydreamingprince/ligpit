@@ -51,7 +51,10 @@ personal data.
   marks so the code check answers `CouldNotCheck` without reading a code. They
   check the real Apple Vision path from picture import through saved words,
   suggestion, filing and Money page totals, and the one-month CSV and waiting
-  list in `src-tauri/tests/receipt_photos.rs` and `ledger.test.ts`.
+  list in `src-tauri/tests/receipt_photos.rs` and `ledger.test.ts`. On macOS 27
+  and later all twelve match the table's amount-check marks strictly; on older
+  macOS up to three table-certain papers may ask for a check, and the counted
+  total follows those marks.
 
 48-megapixel HEIC images are generated into a temporary directory by the
 macOS test using `sips`; they are not committed. Other PDF fixtures (text

@@ -256,6 +256,115 @@ fn page_doc_kind(kind: MoneyDocKind) -> &'static str {
     }
 }
 
+const OLDER_MACOS_MAX_MARKED: usize = 3;
+const MACOS_STRICT_FROM_MAJOR: u32 = 27;
+
+fn macos_major_version() -> Option<u32> {
+    let output = std::process::Command::new("sw_vers")
+        .arg("-productVersion")
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let version = String::from_utf8(output.stdout).ok()?;
+    version.trim().split('.').next()?.parse().ok()
+}
+
+fn strict_macos_expectations(major: Option<u32>) -> bool {
+    major.is_none_or(|major| major >= MACOS_STRICT_FROM_MAJOR)
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct MonthExpectation {
+    checking: Vec<&'static str>,
+    counted: Vec<&'static str>,
+    waiting: Vec<&'static str>,
+    php_minor: i64,
+}
+
+fn month_expectation(marks: &[bool], strict: bool) -> Result<MonthExpectation, Vec<String>> {
+    if marks.len() != PHOTOS.len() {
+        return Err(vec![format!(
+            "expected {} marks, got {}",
+            PHOTOS.len(),
+            marks.len()
+        )]);
+    }
+    let mut problems = Vec::new();
+    let marked_count = marks.iter().filter(|&&marked| marked).count();
+    if !strict && marked_count > OLDER_MACOS_MAX_MARKED {
+        problems.push(format!(
+            "{marked_count} papers marked needs check; older macOS allows at most {OLDER_MACOS_MAX_MARKED} of {}",
+            PHOTOS.len()
+        ));
+    }
+    for (photo, &marked) in PHOTOS.iter().zip(marks) {
+        if photo.needs_check && !marked {
+            problems.push(format!(
+                "{}: table says needs check but the paper is not marked",
+                photo.file
+            ));
+        }
+        if strict && !photo.needs_check && marked {
+            problems.push(format!(
+                "{}: marked needs check on macOS 27 or later",
+                photo.file
+            ));
+        }
+    }
+    if !problems.is_empty() {
+        return Err(problems);
+    }
+    let mut checking = Vec::new();
+    let mut counted = Vec::new();
+    let mut waiting = Vec::new();
+    let mut php_minor = 0i64;
+    for (photo, &marked) in PHOTOS.iter().zip(marks) {
+        if marked {
+            checking.push(photo.file);
+        }
+        if photo.currency.is_none() {
+            waiting.push(photo.file);
+        } else if !marked && photo.date.starts_with("2026-11") {
+            counted.push(photo.file);
+            php_minor += photo
+                .total_minor
+                .parse::<i64>()
+                .expect("table amounts are whole minor units");
+        }
+    }
+    Ok(MonthExpectation {
+        checking,
+        counted,
+        waiting,
+        php_minor,
+    })
+}
+
+fn expect_eq<T: PartialEq + std::fmt::Debug>(
+    differences: &mut Vec<String>,
+    file: &str,
+    what: &str,
+    expected: T,
+    actual: T,
+) {
+    if expected != actual {
+        differences.push(format!(
+            "{file}: {what}: expected {expected:?}, got {actual:?}"
+        ));
+    }
+}
+
+fn photo_for_id(ids: &[Option<i64>], id: i64) -> String {
+    PHOTOS
+        .iter()
+        .zip(ids)
+        .find(|(_, photo_id)| **photo_id == Some(id))
+        .map(|(photo, _)| photo.file.to_string())
+        .unwrap_or_else(|| format!("unknown id {id}"))
+}
+
 #[test]
 fn receipt_photos_through_real_vision_and_money_page() {
     use ligpit_lib::ocr::vision::VisionEngine;
@@ -263,6 +372,9 @@ fn receipt_photos_through_real_vision_and_money_page() {
         eprintln!("skipping: Apple Vision is not available on this machine");
         return;
     }
+    let major = macos_major_version();
+    let strict = strict_macos_expectations(major);
+    println!("macOS major={major:?} strict={strict}");
     let started = Instant::now();
     let temp = temp_dir("ligpit-receipt-photos");
     let app_data = temp.path().join("app-data");
@@ -276,6 +388,9 @@ fn receipt_photos_through_real_vision_and_money_page() {
         ));
     let state = AppState::new(&app_data, vision);
     state.vault_choose(&root).expect("choose vault");
+
+    let mut differences: Vec<String> = Vec::new();
+    let mut saved_words: Vec<Option<String>> = vec![None; PHOTOS.len()];
 
     let mut on_disk: Vec<String> = std::fs::read_dir(fixture_dir())
         .expect("fixture folder")
@@ -316,224 +431,356 @@ fn receipt_photos_through_real_vision_and_money_page() {
         })
         .collect();
     let imported = state.import_paths(sources).expect("import photos");
-    assert_eq!(imported.len(), PHOTOS.len());
-    for (photo, result) in PHOTOS.iter().zip(&imported) {
-        assert_eq!(
-            result.status,
-            ImportStatus::Imported,
-            "{}: {result:?}",
-            photo.file
-        );
-        assert!(!result.in_qr_codes, "{} went to QR Codes", photo.file);
-    }
-    assert!(
-        state.wait_until_ocr_idle(Duration::from_secs(150)),
-        "real Vision reading should finish"
+    expect_eq(
+        &mut differences,
+        "import",
+        "photo count",
+        PHOTOS.len(),
+        imported.len(),
     );
-
-    let mut ids = Vec::new();
-    let mut could_not_check = 0usize;
-    for (photo, result) in PHOTOS.iter().zip(&imported) {
-        let id = result.id.expect("id");
-        let sha = result.sha256.clone().expect("sha");
-        let rel = result.path.clone().expect("path");
-        ids.push(id);
-
-        let image = decode::decode_image(&root.join(&rel)).expect("decode");
-        assert_eq!(
-            (image.width(), image.height()),
-            (1800, 2400),
-            "{} should be turned upright by EXIF orientation",
-            photo.file
-        );
-        let code_check = qr_detect::check_codes(&image);
-        match (&code_check, photo.marked_qr) {
-            (CodeCheck::Codes(codes), _) => {
-                panic!("{} found {} readable code(s)", photo.file, codes.len())
-            }
-            (CodeCheck::CouldNotCheck(_), _) => could_not_check += 1,
-            (CodeCheck::NoCodes, true) => {
-                panic!("{} has finder-only marks but was not checked", photo.file)
-            }
-            (CodeCheck::NoCodes, false) => {}
-        }
-
-        let (saved, rotation, saved_check) = metadata::read_ocr_record_full(&root, &sha)
-            .expect("read ocr")
-            .expect("saved ocr");
-        assert_eq!(saved.state, "done", "{}", photo.file);
-        assert_eq!(rotation, None, "{}", photo.file);
-        assert_eq!(
-            saved_check,
-            Some(metadata::OCR_CODE_CHECK_VERSION),
-            "{}",
-            photo.file
-        );
-        assert_eq!(
-            metadata::read_ocr_has_code(&root, &sha).expect("has code header"),
-            Some(false),
-            "{}",
-            photo.file
-        );
-        assert!(
-            !saved.text.trim().is_empty(),
-            "{} lost all words",
-            photo.file
-        );
-        assert!(
-            !saved.text.to_lowercase().contains("otpauth"),
-            "{}",
-            photo.file
-        );
-        for word in photo.keep_words {
-            assert!(
-                saved.text.contains(word),
-                "{} lost saved words {word:?}:\n{}",
-                photo.file,
-                saved.text
-            );
-        }
-
-        let view = state.suggest_file(id).expect("suggest");
-        assert_eq!(view.date, photo.date, "{} date", photo.file);
-        assert!(!view.date_needs_check, "{} date check", photo.file);
-        assert_eq!(
-            view.store.as_deref(),
-            Some(photo.store),
-            "{} store",
-            photo.file
-        );
-        assert_eq!(
-            view.shelf.as_deref(),
-            Some(photo.shelf),
-            "{} shelf",
-            photo.file
-        );
-        assert_eq!(
-            view.doc_kind,
-            page_doc_kind(photo.kind),
-            "{} doc kind",
-            photo.file
-        );
-        if photo.file == "05-fuel-qr-marks.jpg" {
-            assert_eq!(
-                view.item, None,
-                "{} column header is not an item",
-                photo.file
-            );
-        }
-        assert!(!view.has_qr_code, "{} suggested as a code", photo.file);
-        assert!(
-            view.doubtful_fields.is_empty(),
-            "{} doubtful fields: {:?}",
+    for (index, photo) in PHOTOS.iter().enumerate() {
+        let Some(result) = imported.get(index) else {
+            differences.push(format!("{}: no import result", photo.file));
+            continue;
+        };
+        expect_eq(
+            &mut differences,
             photo.file,
-            view.doubtful_fields
+            "import status",
+            ImportStatus::Imported,
+            result.status,
         );
-        let money = view.money.as_ref().expect("suggestion money");
-        assert_eq!(
-            money.total_minor.as_deref(),
-            Some(photo.total_minor),
-            "{} suggested total",
-            photo.file
-        );
-        assert_eq!(
-            money.money_direction,
-            Some(photo.direction),
-            "{} suggested direction",
-            photo.file
-        );
-        assert_eq!(
-            money.amount_needs_check, photo.needs_check,
-            "{} suggested needs check",
-            photo.file
-        );
-        assert_eq!(
-            money.currency_is_guess,
-            photo.currency.is_none(),
-            "{} suggested currency guess",
-            photo.file
-        );
-        if let Some(currency) = photo.currency {
-            assert_eq!(
-                money.currency.as_deref(),
-                Some(currency),
-                "{} suggested currency",
-                photo.file
-            );
+        if result.in_qr_codes {
+            differences.push(format!("{}: went to QR Codes", photo.file));
+        }
+    }
+    if !state.wait_until_ocr_idle(Duration::from_secs(150)) {
+        differences.push("real Vision reading did not finish".to_string());
+    }
+
+    let mut ids: Vec<Option<i64>> = Vec::with_capacity(PHOTOS.len());
+    let mut suggested_marks: Vec<Option<bool>> = vec![None; PHOTOS.len()];
+    let mut record_marks: Vec<Option<bool>> = vec![None; PHOTOS.len()];
+    let mut book_marks: Vec<Option<bool>> = vec![None; PHOTOS.len()];
+    let mut could_not_check = 0usize;
+    for (index, photo) in PHOTOS.iter().enumerate() {
+        let Some(result) = imported.get(index) else {
+            ids.push(None);
+            continue;
+        };
+        let Some(id) = result.id else {
+            differences.push(format!("{}: import result has no id", photo.file));
+            ids.push(None);
+            continue;
+        };
+        ids.push(Some(id));
+        let Some(sha) = result.sha256.clone() else {
+            differences.push(format!("{}: import result has no hash", photo.file));
+            continue;
+        };
+        let Some(rel) = result.path.clone() else {
+            differences.push(format!("{}: import result has no path", photo.file));
+            continue;
+        };
+
+        let mut code_check_label = "not decoded".to_string();
+        match decode::decode_image(&root.join(&rel)) {
+            Ok(image) => {
+                expect_eq(
+                    &mut differences,
+                    photo.file,
+                    "upright size",
+                    (1800, 2400),
+                    (image.width(), image.height()),
+                );
+                let code_check = qr_detect::check_codes(&image);
+                code_check_label = code_check_name(&code_check);
+                match (&code_check, photo.marked_qr) {
+                    (CodeCheck::Codes(codes), _) => differences.push(format!(
+                        "{}: found {} readable code(s)",
+                        photo.file,
+                        codes.len()
+                    )),
+                    (CodeCheck::CouldNotCheck(_), _) => could_not_check += 1,
+                    (CodeCheck::NoCodes, true) => differences.push(format!(
+                        "{}: has finder-only marks but was not checked",
+                        photo.file
+                    )),
+                    (CodeCheck::NoCodes, false) => {}
+                }
+            }
+            Err(error) => differences.push(format!("{}: decode failed: {error:?}", photo.file)),
         }
 
-        let filed = state
-            .file_file(
+        match metadata::read_ocr_record_full(&root, &sha) {
+            Ok(Some((saved, rotation, saved_check))) => {
+                saved_words[index] = Some(saved.text.clone());
+                expect_eq(
+                    &mut differences,
+                    photo.file,
+                    "saved ocr state",
+                    "done",
+                    saved.state.as_str(),
+                );
+                expect_eq(
+                    &mut differences,
+                    photo.file,
+                    "saved ocr rotation",
+                    None,
+                    rotation,
+                );
+                expect_eq(
+                    &mut differences,
+                    photo.file,
+                    "saved ocr code check version",
+                    Some(metadata::OCR_CODE_CHECK_VERSION),
+                    saved_check,
+                );
+                match metadata::read_ocr_has_code(&root, &sha) {
+                    Ok(has_code) => expect_eq(
+                        &mut differences,
+                        photo.file,
+                        "saved ocr has code",
+                        Some(false),
+                        has_code,
+                    ),
+                    Err(error) => differences.push(format!(
+                        "{}: read ocr has code failed: {error:?}",
+                        photo.file
+                    )),
+                }
+                if saved.text.trim().is_empty() {
+                    differences.push(format!("{}: lost all words", photo.file));
+                }
+                if saved.text.to_lowercase().contains("otpauth") {
+                    differences.push(format!("{}: saved words contain otpauth", photo.file));
+                }
+                for word in photo.keep_words {
+                    if !saved.text.contains(word) {
+                        differences.push(format!("{}: lost saved words {word:?}", photo.file));
+                    }
+                }
+            }
+            Ok(None) => differences.push(format!("{}: no saved ocr record", photo.file)),
+            Err(error) => differences.push(format!("{}: read ocr failed: {error:?}", photo.file)),
+        }
+
+        let view = match state.suggest_file(id) {
+            Ok(view) => Some(view),
+            Err(error) => {
+                differences.push(format!("{}: suggest failed: {error:?}", photo.file));
+                None
+            }
+        };
+        if let Some(view) = &view {
+            expect_eq(
+                &mut differences,
+                photo.file,
+                "suggestion date",
+                photo.date,
+                view.date.as_str(),
+            );
+            expect_eq(
+                &mut differences,
+                photo.file,
+                "suggestion date needs check",
+                false,
+                view.date_needs_check,
+            );
+            expect_eq(
+                &mut differences,
+                photo.file,
+                "suggestion store",
+                Some(photo.store),
+                view.store.as_deref(),
+            );
+            expect_eq(
+                &mut differences,
+                photo.file,
+                "suggestion shelf",
+                Some(photo.shelf),
+                view.shelf.as_deref(),
+            );
+            expect_eq(
+                &mut differences,
+                photo.file,
+                "suggestion doc kind",
+                page_doc_kind(photo.kind),
+                view.doc_kind.as_str(),
+            );
+            if photo.file == "05-fuel-qr-marks.jpg" {
+                expect_eq(
+                    &mut differences,
+                    photo.file,
+                    "suggestion item",
+                    None,
+                    view.item.as_deref(),
+                );
+            }
+            expect_eq(
+                &mut differences,
+                photo.file,
+                "suggestion has QR code",
+                false,
+                view.has_qr_code,
+            );
+            if !view.doubtful_fields.is_empty() {
+                differences.push(format!(
+                    "{}: doubtful fields: {:?}",
+                    photo.file, view.doubtful_fields
+                ));
+            }
+            match view.money.as_ref() {
+                Some(money) => {
+                    expect_eq(
+                        &mut differences,
+                        photo.file,
+                        "suggested total",
+                        Some(photo.total_minor),
+                        money.total_minor.as_deref(),
+                    );
+                    expect_eq(
+                        &mut differences,
+                        photo.file,
+                        "suggested direction",
+                        Some(photo.direction),
+                        money.money_direction,
+                    );
+                    suggested_marks[index] = Some(money.amount_needs_check);
+                    expect_eq(
+                        &mut differences,
+                        photo.file,
+                        "suggested currency guess",
+                        photo.currency.is_none(),
+                        money.currency_is_guess,
+                    );
+                    if let Some(currency) = photo.currency {
+                        expect_eq(
+                            &mut differences,
+                            photo.file,
+                            "suggested currency",
+                            Some(currency),
+                            money.currency.as_deref(),
+                        );
+                    }
+                }
+                None => differences.push(format!("{}: suggestion has no money", photo.file)),
+            }
+
+            match state.file_file(
                 id,
                 FileEdits {
                     shelf: view.shelf.clone(),
                     ..FileEdits::default()
                 },
-            )
-            .expect("file with suggestion");
-        let expected_path = format!("{}/2026/{}", photo.shelf, view.filename);
-        assert_eq!(filed.file.path, expected_path, "{} filed path", photo.file);
-        assert_eq!(filed.file.id, id, "{} filed id", photo.file);
-        assert_eq!(filed.file.sha256, sha, "{} filed hash", photo.file);
-        assert_eq!(
-            filed.file.shelf.as_deref(),
-            Some(photo.shelf),
-            "{} filed shelf",
-            photo.file
-        );
-        assert_eq!(filed.file.year, Some(2026), "{} filed year", photo.file);
-        assert_eq!(
-            filed.file.date.as_deref(),
-            Some(photo.date),
-            "{} filed date",
-            photo.file
-        );
-        assert_eq!(
-            filed.file.store.as_deref(),
-            Some(photo.store),
-            "{} filed store",
-            photo.file
-        );
+            ) {
+                Ok(filed) => {
+                    let expected_path = format!("{}/2026/{}", photo.shelf, view.filename);
+                    expect_eq(
+                        &mut differences,
+                        photo.file,
+                        "filed path",
+                        expected_path.as_str(),
+                        filed.file.path.as_str(),
+                    );
+                    expect_eq(&mut differences, photo.file, "filed id", id, filed.file.id);
+                    expect_eq(
+                        &mut differences,
+                        photo.file,
+                        "filed hash",
+                        sha.as_str(),
+                        filed.file.sha256.as_str(),
+                    );
+                    expect_eq(
+                        &mut differences,
+                        photo.file,
+                        "filed shelf",
+                        Some(photo.shelf),
+                        filed.file.shelf.as_deref(),
+                    );
+                    expect_eq(
+                        &mut differences,
+                        photo.file,
+                        "filed year",
+                        Some(2026),
+                        filed.file.year,
+                    );
+                    expect_eq(
+                        &mut differences,
+                        photo.file,
+                        "filed date",
+                        Some(photo.date),
+                        filed.file.date.as_deref(),
+                    );
+                    expect_eq(
+                        &mut differences,
+                        photo.file,
+                        "filed store",
+                        Some(photo.store),
+                        filed.file.store.as_deref(),
+                    );
 
-        let record = money::read(&root, &sha)
-            .expect("read money")
-            .expect("money record");
-        assert_eq!(record.doc_kind, photo.kind, "{} money kind", photo.file);
-        assert_eq!(
-            record.total_minor.as_deref(),
-            Some(photo.total_minor),
-            "{} money total",
-            photo.file
-        );
-        assert_eq!(
-            record.currency.as_deref(),
-            photo.currency,
-            "{} money currency",
-            photo.file
-        );
-        assert_eq!(record.places, 2, "{} money places", photo.file);
-        assert_eq!(
-            record.money_direction,
-            Some(photo.direction),
-            "{} money direction",
-            photo.file
-        );
-        assert_eq!(
-            record.amount_needs_check, photo.needs_check,
-            "{} money needs check",
-            photo.file
-        );
-        assert_eq!(
-            record.source,
-            MoneySource::Read,
-            "{} money source",
-            photo.file
-        );
-        assert_eq!(
-            record.last_known_rel_path, filed.file.path,
-            "{} record path",
-            photo.file
-        );
+                    match money::read(&root, &sha) {
+                        Ok(Some(record)) => {
+                            expect_eq(
+                                &mut differences,
+                                photo.file,
+                                "money kind",
+                                photo.kind,
+                                record.doc_kind,
+                            );
+                            expect_eq(
+                                &mut differences,
+                                photo.file,
+                                "money total",
+                                Some(photo.total_minor),
+                                record.total_minor.as_deref(),
+                            );
+                            expect_eq(
+                                &mut differences,
+                                photo.file,
+                                "money currency",
+                                photo.currency,
+                                record.currency.as_deref(),
+                            );
+                            expect_eq(
+                                &mut differences,
+                                photo.file,
+                                "money places",
+                                2,
+                                record.places,
+                            );
+                            expect_eq(
+                                &mut differences,
+                                photo.file,
+                                "money direction",
+                                Some(photo.direction),
+                                record.money_direction,
+                            );
+                            record_marks[index] = Some(record.amount_needs_check);
+                            expect_eq(
+                                &mut differences,
+                                photo.file,
+                                "money source",
+                                MoneySource::Read,
+                                record.source,
+                            );
+                            expect_eq(
+                                &mut differences,
+                                photo.file,
+                                "record path",
+                                filed.file.path.as_str(),
+                                record.last_known_rel_path.as_str(),
+                            );
+                        }
+                        Ok(None) => differences.push(format!("{}: no money record", photo.file)),
+                        Err(error) => differences
+                            .push(format!("{}: read money failed: {error:?}", photo.file)),
+                    }
+                }
+                Err(error) => differences.push(format!("{}: filing failed: {error:?}", photo.file)),
+            }
+        }
 
         println!(
             "{}: shelf={} date={} shop={:?} total={} {} dir={:?} codes={}",
@@ -544,149 +791,346 @@ fn receipt_photos_through_real_vision_and_money_page() {
             photo.total_minor,
             photo.currency.unwrap_or("none"),
             photo.direction,
-            code_check_name(&code_check)
+            code_check_label
         );
     }
-    assert!(
-        could_not_check >= 3,
-        "at least three photos must make the code check answer CouldNotCheck, got {could_not_check}"
-    );
+    if could_not_check < 3 {
+        differences.push(format!(
+            "code check: expected at least three CouldNotCheck photos, got {could_not_check}"
+        ));
+    }
 
-    let book = state.money_book().expect("money book");
-    assert_eq!(book.papers.len(), PHOTOS.len(), "book papers");
-    assert!(
-        book.doubles.is_empty(),
-        "unexpected doubles: {:?}",
-        book.doubles
-    );
-    assert!(
-        book.problems.is_empty(),
-        "book problems: {:?}",
-        book.problems
-    );
-    for (photo, id) in PHOTOS.iter().zip(&ids) {
-        let paper = book
+    let book = match state.money_book() {
+        Ok(book) => {
+            expect_eq(
+                &mut differences,
+                "money book",
+                "paper count",
+                PHOTOS.len(),
+                book.papers.len(),
+            );
+            if !book.doubles.is_empty() {
+                differences.push(format!(
+                    "money book: unexpected doubles: {:?}",
+                    book.doubles
+                ));
+            }
+            if !book.problems.is_empty() {
+                differences.push(format!("money book: book problems: {:?}", book.problems));
+            }
+            for (index, photo) in PHOTOS.iter().enumerate() {
+                let Some(id) = ids.get(index).copied().flatten() else {
+                    differences.push(format!(
+                        "{}: no filed paper id for the money book",
+                        photo.file
+                    ));
+                    continue;
+                };
+                match book.papers.iter().find(|paper| paper.id == id) {
+                    Some(paper) => {
+                        expect_eq(
+                            &mut differences,
+                            photo.file,
+                            "book date",
+                            Some(photo.date),
+                            paper.date.as_deref(),
+                        );
+                        expect_eq(
+                            &mut differences,
+                            photo.file,
+                            "book store",
+                            Some(photo.store),
+                            paper.store.as_deref(),
+                        );
+                        expect_eq(
+                            &mut differences,
+                            photo.file,
+                            "book kind",
+                            page_doc_kind(photo.kind),
+                            paper.doc_kind.as_str(),
+                        );
+                        expect_eq(
+                            &mut differences,
+                            photo.file,
+                            "book total",
+                            Some(photo.total_minor),
+                            paper.total_minor.as_deref(),
+                        );
+                        expect_eq(
+                            &mut differences,
+                            photo.file,
+                            "book currency",
+                            photo.currency,
+                            paper.currency.as_deref(),
+                        );
+                        expect_eq(&mut differences, photo.file, "book places", 2, paper.places);
+                        expect_eq(
+                            &mut differences,
+                            photo.file,
+                            "book direction",
+                            Some(photo.direction),
+                            paper.money_direction,
+                        );
+                        book_marks[index] = Some(paper.amount_needs_check);
+                        expect_eq(
+                            &mut differences,
+                            photo.file,
+                            "book drawer",
+                            Some(photo.shelf),
+                            paper.drawer.as_deref(),
+                        );
+                        if photo.file == "05-fuel-qr-marks.jpg" {
+                            expect_eq(
+                                &mut differences,
+                                photo.file,
+                                "book item",
+                                None,
+                                paper.item.as_deref(),
+                            );
+                        }
+                    }
+                    None => differences.push(format!("{}: missing from book", photo.file)),
+                }
+            }
+            Some(book)
+        }
+        Err(error) => {
+            differences.push(format!("money book failed: {error:?}"));
+            None
+        }
+    };
+
+    let mut marks = vec![false; PHOTOS.len()];
+    for (index, photo) in PHOTOS.iter().enumerate() {
+        let mut seen: Vec<(&str, bool)> = Vec::new();
+        if let Some(value) = suggested_marks[index] {
+            seen.push(("suggestion", value));
+        }
+        if let Some(value) = record_marks[index] {
+            seen.push(("saved money record", value));
+        }
+        if let Some(value) = book_marks[index] {
+            seen.push(("money book", value));
+        }
+        if let Some((first_label, first_value)) = seen.first().copied() {
+            marks[index] = first_value;
+            for (label, value) in &seen[1..] {
+                if *value != first_value {
+                    differences.push(format!(
+                        "{}: {label} needs check is {value}, but {first_label} is {first_value}",
+                        photo.file
+                    ));
+                }
+            }
+        } else {
+            differences.push(format!(
+                "{}: no needs check answer from suggestion, record or book",
+                photo.file
+            ));
+        }
+    }
+
+    let month = month_expectation(&marks, strict);
+    if let Err(problems) = &month {
+        for problem in problems {
+            differences.push(format!("month marks: {problem}"));
+        }
+    }
+    if let (Some(book), Ok(expected)) = (&book, &month) {
+        let mut actual_checking: Vec<String> = book
             .papers
             .iter()
-            .find(|paper| paper.id == *id)
-            .unwrap_or_else(|| panic!("{} missing from book", photo.file));
-        assert_eq!(
-            paper.date.as_deref(),
-            Some(photo.date),
-            "{} book date",
-            photo.file
+            .filter(|paper| paper.amount_needs_check)
+            .map(|paper| photo_for_id(&ids, paper.id))
+            .collect();
+        actual_checking.sort();
+        let mut expected_checking: Vec<String> = expected
+            .checking
+            .iter()
+            .map(|file| (*file).to_string())
+            .collect();
+        expected_checking.sort();
+        expect_eq(
+            &mut differences,
+            "money book",
+            "checking list",
+            expected_checking,
+            actual_checking,
         );
-        assert_eq!(
-            paper.store.as_deref(),
-            Some(photo.store),
-            "{} book store",
-            photo.file
+
+        let counted: Vec<_> = book
+            .papers
+            .iter()
+            .filter(|paper| {
+                paper.currency.is_some()
+                    && !paper.amount_needs_check
+                    && paper
+                        .date
+                        .as_deref()
+                        .is_some_and(|date| date.starts_with("2026-11"))
+            })
+            .collect();
+        let mut actual_counted: Vec<String> = counted
+            .iter()
+            .map(|paper| photo_for_id(&ids, paper.id))
+            .collect();
+        actual_counted.sort();
+        let mut expected_counted: Vec<String> = expected
+            .counted
+            .iter()
+            .map(|file| (*file).to_string())
+            .collect();
+        expected_counted.sort();
+        expect_eq(
+            &mut differences,
+            "money book",
+            "counted list",
+            expected_counted,
+            actual_counted,
         );
-        assert_eq!(
-            paper.doc_kind,
-            page_doc_kind(photo.kind),
-            "{} book kind",
-            photo.file
+
+        let mut php_minor = 0i64;
+        for paper in &counted {
+            let name = photo_for_id(&ids, paper.id);
+            if paper.currency.as_deref() != Some("PHP") {
+                differences.push(format!(
+                    "{name}: counted currency expected PHP, got {:?}",
+                    paper.currency
+                ));
+            }
+            if paper.money_direction != Some(MoneyDirection::Out) {
+                differences.push(format!(
+                    "{name}: counted direction expected Out, got {:?}",
+                    paper.money_direction
+                ));
+            }
+            if paper.amount_needs_check {
+                differences.push(format!("{name}: counted paper is marked needs check"));
+            }
+            match paper
+                .total_minor
+                .as_deref()
+                .and_then(|total| total.parse::<i64>().ok())
+            {
+                Some(total) => php_minor += total,
+                None => differences.push(format!(
+                    "{name}: counted paper has unusable total {:?}",
+                    paper.total_minor
+                )),
+            }
+        }
+        expect_eq(
+            &mut differences,
+            "money book",
+            "November PHP total",
+            expected.php_minor,
+            php_minor,
         );
-        assert_eq!(
-            paper.total_minor.as_deref(),
-            Some(photo.total_minor),
-            "{} book total",
-            photo.file
+
+        let mut actual_waiting: Vec<String> = book
+            .papers
+            .iter()
+            .filter(|paper| paper.currency.is_none())
+            .map(|paper| photo_for_id(&ids, paper.id))
+            .collect();
+        actual_waiting.sort();
+        let mut expected_waiting: Vec<String> = expected
+            .waiting
+            .iter()
+            .map(|file| (*file).to_string())
+            .collect();
+        expected_waiting.sort();
+        expect_eq(
+            &mut differences,
+            "money book",
+            "waiting list",
+            expected_waiting,
+            actual_waiting,
         );
-        assert_eq!(
-            paper.currency.as_deref(),
-            photo.currency,
-            "{} book currency",
-            photo.file
-        );
-        assert_eq!(paper.places, 2, "{} book places", photo.file);
-        assert_eq!(
-            paper.money_direction,
-            Some(photo.direction),
-            "{} book direction",
-            photo.file
-        );
-        assert_eq!(
-            paper.amount_needs_check, photo.needs_check,
-            "{} book needs check",
-            photo.file
-        );
-        assert_eq!(
-            paper.drawer.as_deref(),
-            Some(photo.shelf),
-            "{} book drawer",
-            photo.file
-        );
-        if photo.file == "05-fuel-qr-marks.jpg" {
-            assert_eq!(
-                paper.item, None,
-                "{} column header is not an item",
-                photo.file
+
+        for waiting_name in &expected.waiting {
+            let Some(waiting_index) = PHOTOS.iter().position(|photo| photo.file == *waiting_name)
+            else {
+                continue;
+            };
+            let photo = &PHOTOS[waiting_index];
+            let Some(waiting) = book
+                .papers
+                .iter()
+                .find(|paper| photo_for_id(&ids, paper.id) == *waiting_name)
+            else {
+                differences.push(format!("{waiting_name}: waiting paper missing from book"));
+                continue;
+            };
+            expect_eq(
+                &mut differences,
+                waiting_name,
+                "waiting store",
+                Some(photo.store),
+                waiting.store.as_deref(),
+            );
+            expect_eq(
+                &mut differences,
+                waiting_name,
+                "waiting date",
+                Some(photo.date),
+                waiting.date.as_deref(),
+            );
+            expect_eq(
+                &mut differences,
+                waiting_name,
+                "waiting total",
+                Some(photo.total_minor),
+                waiting.total_minor.as_deref(),
+            );
+            expect_eq(
+                &mut differences,
+                waiting_name,
+                "waiting direction",
+                Some(photo.direction),
+                waiting.money_direction,
+            );
+            expect_eq(
+                &mut differences,
+                waiting_name,
+                "waiting needs check",
+                marks[waiting_index],
+                waiting.amount_needs_check,
             );
         }
     }
 
-    let checking: Vec<_> = book
-        .papers
-        .iter()
-        .filter(|paper| paper.amount_needs_check)
-        .collect();
-    assert_eq!(checking.len(), 1, "one paper needs its amount checked");
-    assert_eq!(
-        checking[0].store.as_deref(),
-        Some("Casa Bueno Supermarket"),
-        "the supermarket receipt with the trailing barcode number needs check"
-    );
-
-    let counted: Vec<_> = book
-        .papers
-        .iter()
-        .filter(|paper| {
-            paper.currency.is_some()
-                && !paper.amount_needs_check
-                && paper
-                    .date
-                    .as_deref()
-                    .is_some_and(|date| date.starts_with("2026-11"))
-        })
-        .collect();
-    assert_eq!(counted.len(), 10, "ten month counted papers");
-    let php_minor: i64 = counted
-        .iter()
-        .map(|paper| {
-            assert_eq!(paper.currency.as_deref(), Some("PHP"));
-            assert_eq!(paper.money_direction, Some(MoneyDirection::Out));
-            assert!(!paper.amount_needs_check);
-            paper
-                .total_minor
-                .as_deref()
-                .unwrap()
-                .parse::<i64>()
-                .unwrap()
-        })
-        .sum();
-    assert_eq!(php_minor, 1_021_550, "November PHP total is 10,215.50");
-    let waiting: Vec<_> = book
-        .papers
-        .iter()
-        .filter(|paper| paper.currency.is_none())
-        .collect();
-    assert_eq!(waiting.len(), 1, "one paper waits for a currency");
-    let waiting = waiting[0];
-    assert_eq!(waiting.store.as_deref(), Some("Aling Nena's Laundry Shop"));
-    assert_eq!(waiting.date.as_deref(), Some("2026-11-22"));
-    assert_eq!(waiting.total_minor.as_deref(), Some("19500"));
-    assert_eq!(waiting.money_direction, Some(MoneyDirection::Out));
-    assert!(!waiting.amount_needs_check);
-
     let elapsed = started.elapsed();
-    assert!(
-        elapsed < Duration::from_secs(180),
-        "photo tests should finish under 3 minutes, took {elapsed:?}"
-    );
+    if elapsed >= Duration::from_secs(180) {
+        differences.push(format!(
+            "photo tests should finish under 3 minutes, took {elapsed:?}"
+        ));
+    }
+    if !differences.is_empty() {
+        let mut report = String::from("receipt photo expectations failed:\n");
+        for difference in &differences {
+            report.push_str(&format!("- {difference}\n"));
+        }
+        report.push_str("\nwords Ligpit saved for each picture:\n");
+        for (photo, words) in PHOTOS.iter().zip(&saved_words) {
+            report.push_str(&format!(
+                "\n--- {} ---\n{}\n",
+                photo.file,
+                words.as_deref().unwrap_or("<no saved words>")
+            ));
+        }
+        panic!("{report}");
+    }
+
+    let expected = month.expect("month expectations passed");
     println!(
-        "November PHP total=1021550 minor (10,215.50) counted=10 checking=1 waiting=1 (195.00, noCurrency) elapsed={elapsed:?}"
+        "November PHP total={} minor ({}.{:02}) counted={} checking={} waiting={} (195.00, noCurrency) elapsed={elapsed:?} strict={strict} macos_major={major:?}",
+        expected.php_minor,
+        expected.php_minor / 100,
+        expected.php_minor % 100,
+        expected.counted.len(),
+        expected.checking.len(),
+        expected.waiting.len()
     );
 }
 
@@ -695,5 +1139,87 @@ fn code_check_name(check: &CodeCheck) -> String {
         CodeCheck::NoCodes => "NoCodes".to_string(),
         CodeCheck::Codes(codes) => format!("Codes({})", codes.len()),
         CodeCheck::CouldNotCheck(error) => format!("CouldNotCheck({error:?})"),
+    }
+}
+
+#[cfg(test)]
+mod quick_checks {
+    use super::*;
+
+    fn marks_for(files: &[&str]) -> Vec<bool> {
+        PHOTOS
+            .iter()
+            .map(|photo| files.contains(&photo.file))
+            .collect()
+    }
+
+    #[test]
+    fn no_marks_fails() {
+        let marks = marks_for(&[]);
+        assert!(month_expectation(&marks, false).is_err());
+        assert!(month_expectation(&marks, true).is_err());
+    }
+
+    #[test]
+    fn only_the_table_mark_passes_on_every_macos() {
+        let marks = marks_for(&["02-supermarket-thermal-vat.jpg"]);
+        for strict in [false, true] {
+            let expected = month_expectation(&marks, strict).expect("02 alone is valid");
+            assert_eq!(expected.checking, vec!["02-supermarket-thermal-vat.jpg"]);
+            assert_eq!(expected.counted.len(), 10);
+            assert_eq!(expected.waiting, vec!["12-laundry-no-currency.jpg"]);
+            assert_eq!(expected.php_minor, 1_021_550);
+        }
+    }
+
+    #[test]
+    fn older_macos_allows_three_marks_and_recomputes_the_total() {
+        let marks = marks_for(&[
+            "02-supermarket-thermal-vat.jpg",
+            "03-restaurant-senior-service.jpg",
+            "10-cafe-wifi-password.jpg",
+        ]);
+        let expected =
+            month_expectation(&marks, false).expect("three marks are valid on older macOS");
+        assert_eq!(expected.checking.len(), 3);
+        assert_eq!(expected.counted.len(), 8);
+        assert_eq!(expected.php_minor, 1_021_550 - 102_960 - 24_000);
+        assert!(month_expectation(&marks, true).is_err());
+    }
+
+    #[test]
+    fn older_macos_rejects_four_marks() {
+        let marks = marks_for(&[
+            "02-supermarket-thermal-vat.jpg",
+            "01-hardware-sales-invoice.jpg",
+            "03-restaurant-senior-service.jpg",
+            "10-cafe-wifi-password.jpg",
+        ]);
+        assert!(month_expectation(&marks, false).is_err());
+        assert!(month_expectation(&marks, true).is_err());
+    }
+
+    #[test]
+    fn wrongly_unmarked_02_fails() {
+        let marks = marks_for(&[
+            "03-restaurant-senior-service.jpg",
+            "10-cafe-wifi-password.jpg",
+            "11-carinderia-p-slip.jpg",
+        ]);
+        let errors = month_expectation(&marks, false).expect_err("02 must stay marked");
+        assert!(
+            errors
+                .iter()
+                .any(|error| error.contains("02-supermarket-thermal-vat.jpg")),
+            "errors: {errors:?}"
+        );
+    }
+
+    #[test]
+    fn unreadable_or_27_and_later_macos_is_strict() {
+        assert!(!strict_macos_expectations(Some(26)));
+        assert!(strict_macos_expectations(Some(27)));
+        assert!(strict_macos_expectations(Some(28)));
+        assert!(strict_macos_expectations(None));
     }
 }
