@@ -672,11 +672,22 @@ function Table({ core, papers, opened, layout, send, onBack, onExit, onAgain }: 
               <h3>What you can do</h3>
               {apart && (
                 <>
-                  <p>Keep the pages together in one file.</p>
-                  <button type="button" className="primary" onClick={() => { send({ type: 'whole' }); setTrouble(null); refocus.current = true; }}>Put the pages back together</button>
+                  <section className="pdf-way">
+                    <h4>In Ligpit</h4>
+                    <p>Keep the pages together in one file.</p>
+                    <button type="button" className="primary" onClick={() => { send({ type: 'whole' }); setTrouble(null); refocus.current = true; }}>Put the pages back together</button>
+                  </section>
+                  <p className="pdf-or">or</p>
                 </>
               )}
-              <p>Or make the smaller file yourself: open {used.length > 1 ? 'each original' : 'the original'} in your usual PDF reader, print only the pages you want, and choose to save as PDF.</p>
+              <section className="pdf-way other">
+                <h4>Make the smaller file yourself</h4>
+                <ol>
+                  <li>Open {used.length > 1 ? 'each original' : 'the original'} in your usual PDF reader.</li>
+                  <li>Print only the pages you want.</li>
+                  <li>Choose to save as PDF.</li>
+                </ol>
+              </section>
               <button type="button" className="secondary" onClick={() => { setTrouble(null); refocus.current = true; }}>Back to the pages <kbd>Esc</kbd></button>
             </div>
           ) : warning ? (
