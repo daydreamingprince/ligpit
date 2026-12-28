@@ -1939,8 +1939,8 @@ impl AppState {
         let report = loop {
             let scan_under_lock = discarded_scans >= 2;
             let held = scan_under_lock.then(|| {
-                let storage = self.lock_storage();
                 let apply = self.lock_apply();
+                let storage = self.lock_storage();
                 (storage, apply)
             });
             let revision = self.storage_revision.load(Ordering::SeqCst);
@@ -1949,8 +1949,8 @@ impl AppState {
             let (storage, apply) = match held {
                 Some(held) => held,
                 None => {
-                    let storage = self.lock_storage();
                     let apply = self.lock_apply();
+                    let storage = self.lock_storage();
                     (storage, apply)
                 }
             };
