@@ -6,7 +6,7 @@ import {
   errorCode, moneyGet, moneySet, moneyUndo, moveFile, onOcrProgress, renameFile, showInFolder,
   type FileView, type MoneyPaperView, type MoneySetChanges, type Shelf,
 } from '../../lib/ipc';
-import type { DeskStore } from '../desk/deskStore';
+import type { DeskStore, UndoOffer } from '../desk/deskStore';
 import { formatDate, parseDate, safeName, titleFromFilename } from '../desk/format';
 import { NOTES, PLACEHOLDER, split, type MessageKey } from '../desk/messages';
 import type { Edits, PaperMoney } from '../desk/paperModel';
@@ -58,6 +58,7 @@ export function FiledSentence({ file, store, onLook, onLeave, onDone }: Props) {
   const moneyRoot = useRef<HTMLDivElement>(null);
   const moneyLine = useRef<Promise<void>>(Promise.resolve());
   const moneyOrigin = useRef<'inline' | 'below' | null>(null);
+  const moneyOffer = useRef<UndoOffer | null>(null);
   const focusTrack = useRef<FocusTrack | null>(null);
   const focusSeq = useRef(0);
   const ownFocus = useRef(false);
@@ -349,7 +350,7 @@ export function FiledSentence({ file, store, onLook, onLeave, onDone }: Props) {
       }
     });
     // The offer is kept from the moment the change starts, not from the moment it is drawn.
-    store.offerUndo(() => {
+    moneyOffer.current = store.offerUndo(() => {
       const focusId = startFocus('undo');
       return enqueue(async () => {
         if (!ok) {
@@ -582,7 +583,7 @@ export function FiledSentence({ file, store, onLook, onLeave, onDone }: Props) {
             <p className="reminder-said money-said" role="status">
               {said.text}
               {said.undo && (
-                <button type="button" className="filed-link" onClick={() => store.undo()}>
+                <button type="button" className="filed-link" onClick={() => store.undoOffer(moneyOffer.current)}>
                   Undo <kbd>{shortcut('Z')}</kbd>
                 </button>
               )}

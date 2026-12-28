@@ -34,6 +34,13 @@ export interface Notice {
   known?: { name: string; id: number | null; at: string }[];
 }
 
+/** A change offered for Undo, kept so it can still be taken back on its own later. */
+export interface UndoOffer {
+  run: () => boolean | Promise<boolean>;
+  /** Set once this offer has been used, so it never takes back two changes. */
+  taken: boolean;
+}
+
 export interface Filed {
   file: FileView;
   shelf: Shelf;
@@ -193,7 +200,7 @@ export class DeskStore {
   /** Puts back the paper just removed: Undo does that before anything older. */
   private back: (() => Promise<void>) | null = null;
   /** A change the desk does not keep itself, such as a reminder. False means it is gone. */
-  private other: (() => boolean | Promise<boolean>) | null = null;
+  private other: UndoOffer | null = null;
   /** An Undo waiting on a save or another slow answer; further presses wait their turn. */
   private undoBusy = false;
 
@@ -1014,24 +1021,30 @@ export class DeskStore {
 
   /* ----- undo ----- */
 
+  /** Runs one offered undo, waiting on its save before another Undo may start. */
+  private runUndo(undo: () => boolean | Promise<boolean>): boolean | 'waiting' {
+    const handled = undo();
+    if (typeof handled === 'boolean') return handled;
+    this.undoBusy = true;
+    void handled.then(
+      () => { this.undoBusy = false; },
+      () => { this.undoBusy = false; },
+    );
+    return 'waiting';
+  }
+
   /** Takes back the latest filing. The paper returns at once; its file follows. */
   undo = () => {
     if (this.undoBusy) return;
     // Whatever replaces the removal or the filing clears this, so when it is set it is the newest.
     const other = this.other;
     this.other = null;
-    if (other && this.state.phase === 'desk') {
-      const handled = other();
-      if (typeof handled === 'boolean') {
-        if (handled) return;
-      } else {
+    if (other) {
+      other.taken = true;
+      if (this.state.phase === 'desk') {
+        const handled = this.runUndo(other.run);
         // A save still on its way answers first: nothing older is touched meanwhile.
-        this.undoBusy = true;
-        void handled.then(
-          () => { this.undoBusy = false; },
-          () => { this.undoBusy = false; },
-        );
-        return;
+        if (handled === 'waiting' || handled) return;
       }
     }
     const back = this.back;
@@ -1297,9 +1310,19 @@ export class DeskStore {
     await this.settle(shelf, 0);
   }
 
-  offerUndo = (undo: () => boolean | Promise<boolean>) => {
-    this.other = undo;
+  offerUndo = (undo: () => boolean | Promise<boolean>): UndoOffer => {
+    const offer: UndoOffer = { run: undo, taken: false };
+    this.other = offer;
     if (this.state.slip?.undo) this.hideSlip();
+    return offer;
+  };
+
+  /** Takes back one offered change, even if something newer holds the desk's Undo. */
+  undoOffer = (offer: UndoOffer | null | undefined) => {
+    if (!offer || offer.taken || this.undoBusy || this.state.phase !== 'desk') return;
+    if (this.other === offer) this.other = null;
+    offer.taken = true;
+    this.runUndo(offer.run);
   };
 
   /** Something about a filed paper was saved elsewhere: open lists read it again. */
