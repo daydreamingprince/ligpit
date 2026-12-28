@@ -81,7 +81,8 @@ progress::-moz-progress-bar { background: var(--accent); }
 .btn.quiet { font-size: 0.9375rem; font-weight: 500; box-shadow: none; }
 .btn:active { transform: scale(0.98); }
 .btn:focus-visible { outline: 3px solid var(--paper); outline-offset: 2px; box-shadow: 0 0 0 7px var(--ink); }
-.note { font-size: 0.875rem; color: var(--soft); text-align: center; text-wrap: balance; }
+.note { padding: 12px 14px 12px 18px; background: var(--paper); border-radius: 4px; box-shadow: inset 5px 0 0 var(--accent), var(--lift); font-size: 1rem; font-weight: 600; line-height: 1.35; }
+.whole { white-space: nowrap; }
 @media (max-height: 700px) {
   main { gap: 10px; }
   .sheet { gap: 12px; padding: 14px 16px; }
@@ -91,5 +92,5 @@ progress::-moz-progress-bar { background: var(--accent); }
   * { animation: none !important; transition: none !important; }
 }
 @media (forced-colors: active) {
-  .sheet, .drawer { border: 1px solid CanvasText; }
+  .sheet, .note, .drawer { border: 1px solid CanvasText; }
 }

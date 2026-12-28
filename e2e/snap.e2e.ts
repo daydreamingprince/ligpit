@@ -700,6 +700,7 @@ for (const theme of THEMES) {
     await expect(page.locator('.art-frame')).toBeVisible();
     await expect(print).toBeHidden();
     await expect(bar).toBeHidden();
+    await expect(page.locator('.note')).toHaveText('Only use this on a Wi-Fi you trust. Someone who controls it could take the photo.');
     await inspect('ready');
 
     await pickPhoto(page, '#first', PHOTO_A);

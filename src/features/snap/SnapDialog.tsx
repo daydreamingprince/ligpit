@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, type KeyboardEvent, type ReactNode } from 'react';
 import { WoodGrain } from '../desk/WoodGrain';
 import type { Arrived, SnapView } from './types';
-import { FIREWALL_LINE, PRIVATE_LINE, STEPS, TITLE, count, status } from './words';
+import { FIREWALL_LINE, STEPS, TITLE, WIFI_LINE, count, status } from './words';
 import './snap.css';
 
 interface Props {
@@ -109,7 +109,7 @@ export function SnapDialog({ view, mac, onClose, onNewCode, onRetry, picture }: 
               <Broken />
             ) : (
               <>
-                <p className="snap-private">{PRIVATE_LINE}</p>
+                <p className="snap-warn">{WIFI_LINE}</p>
                 <p className="snap-private">{FIREWALL_LINE}</p>
               </>
             )}
