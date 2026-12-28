@@ -804,6 +804,7 @@ fn save_pdfs_journal_write_failures_clean_up_every_step() {
     );
     assert_eq!(trash.names(), vec!["one.pdf", "two.pdf"]);
     assert!(!vault.join("Writes").exists());
+    assert!(state.wait_until_ocr_idle(WAIT_TIMEOUT), "OCR queue idle");
     assert!(journal_names(&vault).is_empty());
     assert!(
         leftovers(&vault).is_empty(),
@@ -919,6 +920,7 @@ fn save_pdfs_copy_stage_faults_map_errors_and_clean_up() {
         vec!["one.pdf", "two.pdf"]
     );
     assert!(!vault.join("Faults").exists());
+    assert!(state.wait_until_ocr_idle(WAIT_TIMEOUT), "OCR queue idle");
     assert!(journal_names(&vault).is_empty());
     assert!(
         leftovers(&vault).is_empty(),
@@ -977,6 +979,7 @@ fn save_pdfs_retries_when_an_outside_file_claims_the_name_before_copy() {
     assert!(page_texts(&saved_bytes)
         .join("\n")
         .contains("COLLISION-RACE"));
+    assert!(state.wait_until_ocr_idle(WAIT_TIMEOUT), "OCR queue idle");
     assert!(journal_names(&vault).is_empty());
     assert!(
         leftovers(&vault).is_empty(),
@@ -1076,6 +1079,7 @@ fn save_pdfs_writes_one_new_file_from_chosen_pages() {
         !turned_text.contains("ALPHA"),
         "left-out page text: {turned_text}"
     );
+    assert!(state.wait_until_ocr_idle(WAIT_TIMEOUT), "OCR queue idle");
     assert!(
         leftovers(&vault).is_empty(),
         "leftovers: {:?}",
@@ -1209,6 +1213,7 @@ fn save_pdfs_numbers_taken_names() {
     }
     assert_eq!(read_file(&vault.join("Inbox/Already.pdf")), b"old already");
     assert_eq!(read_file(&vault.join("Inbox/caf\u{e9}.pdf")), b"old cafe");
+    assert!(state.wait_until_ocr_idle(WAIT_TIMEOUT), "OCR queue idle");
     assert!(
         leftovers(&vault).is_empty(),
         "leftovers: {:?}",
@@ -1255,6 +1260,7 @@ fn save_pdfs_strips_trailing_dots_and_spaces_from_names() {
         vec!["report.pdf", "mixed.pdf", "dots.pdf", "_CON.pdf"]
     );
     assert!(!vault.join("Trailing").exists());
+    assert!(state.wait_until_ocr_idle(WAIT_TIMEOUT), "OCR queue idle");
     assert!(journal_names(&vault).is_empty());
     assert!(
         leftovers(&vault).is_empty(),
@@ -1448,6 +1454,7 @@ fn save_pdfs_handles_long_case_unicode_and_reserved_names() {
         reserved_names
     );
     assert!(!vault.join("Reserved").exists());
+    assert!(state.wait_until_ocr_idle(WAIT_TIMEOUT), "OCR queue idle");
     assert!(journal_names(&vault).is_empty());
     assert!(
         leftovers(&vault).is_empty(),
@@ -1502,6 +1509,7 @@ fn save_pdfs_keeps_names_and_folders_inside_the_vault() {
     assert!(vault.join("evil.pdf").is_file());
     assert!(!temp.path().join("evil.pdf").exists());
     assert!(entry_names(&outside).is_empty());
+    assert!(state.wait_until_ocr_idle(WAIT_TIMEOUT), "OCR queue idle");
     assert!(
         leftovers(&vault).is_empty(),
         "leftovers: {:?}",
@@ -1674,6 +1682,7 @@ fn save_pdfs_waits_for_confirmation_when_a_shared_font_stays() {
     ];
     saved.sort();
     assert_eq!(saved, expected, "confirmation places the checked files");
+    assert!(state.wait_until_ocr_idle(WAIT_TIMEOUT), "OCR queue idle");
     assert!(
         leftovers(&vault).is_empty(),
         "leftovers: {:?}",
@@ -1867,6 +1876,7 @@ fn font_warning_place_refuses_a_duplicate_concurrent_call() {
             .count(),
         1
     );
+    assert!(state.wait_until_ocr_idle(WAIT_TIMEOUT), "OCR queue idle");
     assert!(journal_names(&vault).is_empty());
     assert!(
         leftovers(&vault).is_empty(),
@@ -1907,6 +1917,7 @@ fn a_new_font_warning_save_for_the_same_job_removes_the_old_one() {
     let papers = state.list_pdfs().expect("list PDFs");
     assert!(papers.iter().any(|paper| paper.name == "fresh.pdf"));
     assert!(!papers.iter().any(|paper| paper.name == "warned.pdf"));
+    assert!(state.wait_until_ocr_idle(WAIT_TIMEOUT), "OCR queue idle");
     assert!(journal_names(&vault).is_empty());
     assert!(
         leftovers(&vault).is_empty(),
@@ -2005,6 +2016,7 @@ fn concurrent_saves_pick_separate_names_and_undo_independently() {
     assert_eq!(trashed, names);
     let papers = state.list_pdfs().expect("list PDFs after undo");
     assert!(!papers.iter().any(|paper| paper.name == "shared.pdf"));
+    assert!(state.wait_until_ocr_idle(WAIT_TIMEOUT), "OCR queue idle");
     assert!(journal_names(&vault).is_empty());
     assert!(
         leftovers(&vault).is_empty(),
@@ -2720,6 +2732,7 @@ fn undo_pdf_save_finishes_remaining_files_after_a_trash_failure() {
         "undoUnavailable"
     );
     assert_eq!(trash.names(), vec!["one.pdf", "three.pdf", "two.pdf"]);
+    assert!(state.wait_until_ocr_idle(WAIT_TIMEOUT), "OCR queue idle");
     assert!(
         leftovers(&vault).is_empty(),
         "leftovers: {:?}",
@@ -3125,6 +3138,7 @@ fn save_pdfs_crash_after_every_journal_write_recovers_cleanly() {
         vec!["first.pdf", "second.pdf"]
     );
     assert!(!vault.join("CrashMatrix").exists());
+    assert!(state.wait_until_ocr_idle(WAIT_TIMEOUT), "OCR queue idle");
     assert!(journal_names(&vault).is_empty());
     assert!(
         leftovers(&vault).is_empty(),

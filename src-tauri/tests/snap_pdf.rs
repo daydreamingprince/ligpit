@@ -487,6 +487,7 @@ fn a_phone_snap_photo_imports_while_undo_waits_inside_the_trash() {
         .expect("list Inbox")
         .iter()
         .any(|paper| paper.filename == "phone-photo.jpg"));
+    assert!(state.wait_until_ocr_idle(WAIT_TIMEOUT), "OCR queue idle");
     assert!(journal_names(&vault).is_empty());
     assert!(temp_pdf_contents(&vault).is_empty());
     assert!(
