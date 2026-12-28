@@ -412,7 +412,7 @@ export function MoneyBook({ onLook, onBack, onAnnounce, covered: under, revision
                 {doubles.map((double) => {
                   const papers = double.ids.flatMap((id) => byId.get(id) ?? []);
                   return (
-                    <article className="ask" role="article" key={double.countId} aria-label="Is this one payment?">
+                    <article className="ask" role="article" key={double.ids.join(',')} aria-label="Is this one payment?">
                       <h3>Is this one payment?</h3>
                       <p>{double.reason}</p>
                       <ul>

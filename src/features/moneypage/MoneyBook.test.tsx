@@ -174,6 +174,26 @@ it('marks in the CSV the payments that may be counted twice', async () => {
   ]);
 });
 
+it('shows two questions that share the same countable paper', async () => {
+  await open({
+    papers: [
+      paper({ id: 1, store: 'Corner Shop', totalMinor: '1000' }),
+      paper({ id: 2, store: 'Corner Shop', totalMinor: '1000' }),
+      paper({ id: 3, store: 'Hilltop', totalMinor: '2000' }),
+    ],
+    doubles: [
+      { ids: [1, 2], countId: 1, reason: 'Made from the same paper, but the amount is different.', decision: null },
+      { ids: [1, 3], countId: 1, reason: 'Same amount and reference 7777.', decision: null },
+    ],
+  });
+  const questions = screen.getAllByRole('article', { name: 'Is this one payment?' });
+  expect(questions).toHaveLength(2);
+  expect(questions.map((question) => question.textContent)).toEqual([
+    expect.stringContaining('Made from the same paper, but the amount is different.'),
+    expect.stringContaining('Same amount and reference 7777.'),
+  ]);
+});
+
 it('shows the same total on the receipt, in the CSV and on the year’s month line', async () => {
   const original = paper({ id: 1, store: 'Corner Shop', totalMinor: '125000', date: '2026-12-05' });
   const copy = paper({ id: 2, store: 'Corner Shop', totalMinor: '125000', date: '2026-12-05' });

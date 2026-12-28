@@ -220,9 +220,10 @@ fn water_bill(fx: &Fixture) -> String {
 }
 
 fn shelf_row(fx: &Fixture, path: &str) -> ligpit_lib::commands::FileView {
+    let shelf = path.split('/').next().unwrap_or("Bills");
     fx.state
-        .list_shelf("Bills")
-        .expect("Bills shelf")
+        .list_shelf(shelf)
+        .expect("shelf")
         .into_iter()
         .find(|row| row.path == path)
         .unwrap_or_else(|| panic!("no filed paper at {path}"))
@@ -1462,4 +1463,204 @@ fn a_file_without_a_source_record_still_asks_today_s_question() {
     );
     assert_eq!(asked.doubles.len(), 1, "doubles: {:?}", asked.doubles);
     assert_one_open_double(&asked, ids);
+}
+
+fn write_payment_receipt(
+    fx: &Fixture,
+    rel: &str,
+    title: &str,
+    reference: &str,
+    date: &str,
+    total: &str,
+) -> String {
+    let ref_line = format!("Ref No: {reference}");
+    let date_line = format!("Date: {date}");
+    let total_line = format!("TOTAL PHP {total}");
+    write_file(
+        &fx.root.join(rel),
+        &build_text_pages(&[title, "PAYMENT RECEIPT", &ref_line, &date_line, &total_line]),
+    );
+    seed_paper_metadata(fx, rel, date, title);
+    index(fx);
+    open_pdf(fx, rel)
+}
+
+#[test]
+fn a_payment_receipt_for_a_bill_with_a_copy_is_still_asked_about() {
+    let _serial = serial();
+    let fx = fixture("pdf-money-copy-and-receipt");
+    let source = bill(&fx);
+    let names = save(
+        &fx,
+        "copy-beside-receipt",
+        vec![file(
+            "electricity-bill_copy",
+            "Bills/2026",
+            (0..5).map(|index| page(&source, index)).collect(),
+        )],
+    );
+    assert_eq!(names, vec!["electricity-bill_copy.pdf"]);
+    let copied = "Bills/2026/electricity-bill_copy.pdf";
+    give_dates(&fx, &[copied]);
+    write_payment_receipt(
+        &fx,
+        "Receipts/payment-receipt.pdf",
+        "BAYANIHAN PAYMENT CENTER",
+        "123456",
+        "2026-04-02",
+        "1,250.00",
+    );
+
+    let original_id = shelf_row(&fx, "Bills/2026/electricity-bill.pdf").id;
+    let copy_id = shelf_row(&fx, copied).id;
+    let receipt_id = shelf_row(&fx, "Receipts/payment-receipt.pdf").id;
+    let before = book(&fx);
+    assert_eq!(before.papers.len(), 3, "papers: {:?}", before.papers);
+    assert_eq!(
+        assert_same_double(
+            &before,
+            &[original_id, copy_id],
+            "Made from the same paper.",
+        ),
+        original_id
+    );
+    let open = before
+        .doubles
+        .iter()
+        .find(|double| double.decision.is_none())
+        .unwrap_or_else(|| panic!("the payment receipt is asked about: {:?}", before.doubles));
+    let open_ids = sorted(open.ids.clone());
+    assert_eq!(open_ids, sorted(vec![original_id, receipt_id]));
+    assert!(open.reason.contains("123456"), "reason: {}", open.reason);
+
+    fx.state
+        .money_decide_double(&open.ids, Some("same"))
+        .expect("say same");
+    let together = book(&fx);
+    assert_eq!(together.doubles.len(), 1, "doubles: {:?}", together.doubles);
+    let one = &together.doubles[0];
+    assert_eq!(one.decision.as_deref(), Some("same"));
+    assert_eq!(
+        sorted(one.ids.clone()),
+        sorted(vec![original_id, copy_id, receipt_id])
+    );
+    let counted = countable(
+        together
+            .papers
+            .iter()
+            .find(|paper| paper.id == one.count_id)
+            .expect("counted paper"),
+    );
+    assert!(counted, "the count id can count: {:?}", one);
+    assert_eq!(counted_papers(&together).len(), 1);
+    assert_eq!(total_of(&together), 125_000, "one amount for one payment");
+
+    fx.state
+        .money_decide_double(&open_ids, None)
+        .expect("take back same");
+    let asked = book(&fx);
+    assert!(
+        asked
+            .doubles
+            .iter()
+            .any(|double| double.decision.is_none() && sorted(double.ids.clone()) == open_ids),
+        "taking it back asks again: {:?}",
+        asked.doubles
+    );
+
+    fx.state
+        .money_decide_double(&open_ids, Some("different"))
+        .expect("say different");
+    let apart = book(&fx);
+    assert_eq!(counted_papers(&apart).len(), 2);
+    assert_eq!(total_of(&apart), 250_000, "two separate amounts");
+
+    fx.state
+        .money_decide_double(&open_ids, None)
+        .expect("take back different");
+    let again = book(&fx);
+    assert!(
+        again
+            .doubles
+            .iter()
+            .any(|double| double.decision.is_none() && sorted(double.ids.clone()) == open_ids),
+        "taking different back asks again: {:?}",
+        again.doubles
+    );
+}
+
+#[test]
+fn a_copy_of_a_split_part_whose_middle_paper_was_removed_asks_nothing() {
+    let _serial = serial();
+    let fx = fixture("pdf-money-split-copy-middle");
+    let source = bill(&fx);
+    let names = save(
+        &fx,
+        "split-before-copy",
+        vec![
+            file(
+                "electricity-bill_part-1",
+                "Bills/2026",
+                vec![page(&source, 0), page(&source, 1)],
+            ),
+            file(
+                "electricity-bill_part-2",
+                "Bills/2026",
+                vec![page(&source, 2), page(&source, 3), page(&source, 4)],
+            ),
+        ],
+    );
+    assert_eq!(
+        names,
+        vec!["electricity-bill_part-1.pdf", "electricity-bill_part-2.pdf"]
+    );
+    let part1_rel = "Bills/2026/electricity-bill_part-1.pdf";
+    let part2_rel = "Bills/2026/electricity-bill_part-2.pdf";
+    give_dates(&fx, &[part2_rel]);
+    let part1 = open_pdf(&fx, part1_rel);
+    let names = save(
+        &fx,
+        "copy-part-one",
+        vec![file(
+            "part_one_copy",
+            "Bills/2026",
+            vec![
+                NewPdfPage {
+                    paper: part1.clone(),
+                    index: 0,
+                    turn: 90,
+                },
+                page(&part1, 1),
+            ],
+        )],
+    );
+    assert_eq!(names, vec!["part_one_copy.pdf"]);
+    let copy_rel = "Bills/2026/part_one_copy.pdf";
+    give_dates(&fx, &[copy_rel]);
+    let part1_id = shelf_row(&fx, part1_rel).id;
+    fx.state.remove_file(part1_id).expect("remove middle paper");
+    settle(&fx);
+
+    let after = book(&fx);
+    assert_eq!(after.papers.len(), 3, "papers: {:?}", after.papers);
+    assert_eq!(total_of(&after), 125_000);
+    assert!(
+        after
+            .doubles
+            .iter()
+            .all(|double| double.decision.as_deref() == Some("same")),
+        "the copy with no amount asks nothing: {:?}",
+        after.doubles
+    );
+    let original_id = shelf_row(&fx, "Bills/2026/electricity-bill.pdf").id;
+    let part2_id = shelf_row(&fx, part2_rel).id;
+    let copy_id = shelf_row(&fx, copy_rel).id;
+    assert_eq!(
+        assert_same_double(
+            &after,
+            &[original_id, part2_id, copy_id],
+            "Made from the same paper.",
+        ),
+        original_id
+    );
 }

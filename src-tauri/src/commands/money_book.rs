@@ -152,7 +152,11 @@ fn plan_doubles(
     shas: &[String],
     sources: &[Option<Vec<String>>],
     answers: &Answers,
-) -> (Vec<PossibleDouble>, HashSet<usize>) {
+) -> (
+    Vec<PossibleDouble>,
+    BTreeMap<usize, Vec<usize>>,
+    HashSet<usize>,
+) {
     let by_sha: HashMap<&str, usize> = shas
         .iter()
         .enumerate()
@@ -191,6 +195,15 @@ fn plan_doubles(
             folds.insert(made, chosen);
         } else if countable_sources.is_empty() {
             direct[made] = Some(Direct::Alone);
+        } else if papers[made].total_minor.is_none() {
+            // A paper with no amount of its own adds nothing beside a source
+            // that counts, so it folds quietly and asks nothing.
+            let chosen = *countable_sources
+                .iter()
+                .min()
+                .expect("non-empty countable sources");
+            direct[made] = Some(Direct::Suppress);
+            folds.insert(made, chosen);
         } else {
             let same = countable_sources.iter().copied().find(|&source| {
                 answers.get(&shas[made], &shas[source]) == Some(Decision::Same)
@@ -286,32 +299,19 @@ fn plan_doubles(
     }
 
     let mut by_root: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
+    let mut excluded = HashSet::new();
     for (made, root) in resolved {
         if answers.get(&shas[made], &shas[root]) == Some(Decision::Different) {
             continue;
         }
         by_root.entry(root).or_default().push(made);
+        excluded.insert(made);
+    }
+    for members in by_root.values_mut() {
+        members.sort_unstable();
     }
 
     let mut doubles = Vec::new();
-    let mut excluded = HashSet::new();
-    for (root, mut members) in by_root {
-        members.sort_unstable();
-        excluded.insert(root);
-        let mut ids = vec![papers[root].id];
-        for member in members {
-            if excluded.insert(member) {
-                ids.push(papers[member].id);
-            }
-        }
-        doubles.push(PossibleDouble {
-            ids,
-            count_id: papers[root].id,
-            reason: "Made from the same paper.".to_string(),
-            decision: Some("same".to_string()),
-        });
-    }
-
     for made in 0..papers.len() {
         let Some(Direct::Open(source)) = direct[made] else {
             continue;
@@ -320,8 +320,6 @@ fn plan_doubles(
         if root == made || answers.get(&shas[made], &shas[root]) == Some(Decision::Different) {
             continue;
         }
-        excluded.insert(made);
-        excluded.insert(root);
         doubles.push(PossibleDouble {
             ids: vec![papers[made].id, papers[root].id],
             count_id: papers[made].id,
@@ -330,7 +328,26 @@ fn plan_doubles(
         });
     }
 
-    (doubles, excluded)
+    (doubles, by_root, excluded)
+}
+
+/// A paper that can count, and among those a receipt or payment before a bill.
+fn pick_count(papers: &[BookPaper], indices: &[usize]) -> i64 {
+    indices
+        .iter()
+        .copied()
+        .min_by_key(|&index| {
+            let paper = &papers[index];
+            (
+                !countable(paper),
+                paper.total_minor.is_none(),
+                paper.amount_needs_check,
+                paper.date.is_none(),
+                paper.doc_kind == "bill",
+                paper.id,
+            )
+        })
+        .map_or(0, |index| papers[index].id)
 }
 
 impl AppState {
@@ -440,41 +457,59 @@ impl AppState {
             reason: "damaged".to_string(),
         }));
         problems.sort_by(|a, b| a.name.cmp(&b.name));
-        let (mut doubles, excluded) = plan_doubles(&papers, &paper_shas, &paper_sources, &answers);
+        let (mut doubles, made_groups, excluded) =
+            plan_doubles(&papers, &paper_shas, &paper_sources, &answers);
         let (normal_candidates, normal_of): (Vec<Candidate>, Vec<usize>) = candidates
             .into_iter()
             .zip(candidate_of)
             .filter(|(_, paper)| !excluded.contains(paper))
             .unzip();
-        let normal = money_doubles::groups(&normal_candidates, &answers)
-            .into_iter()
-            .map(|group| {
-                let members: Vec<&BookPaper> = group
-                    .members
-                    .iter()
-                    .map(|&i| &papers[normal_of[i]])
-                    .collect();
-                // The paper that can be counted stands for the group, a
-                // receipt or payment before a bill.
-                let count_id = members
-                    .iter()
-                    .min_by_key(|paper| {
-                        (
-                            paper.total_minor.is_none()
-                                || paper.amount_needs_check
-                                || paper.date.is_none(),
-                            paper.doc_kind == "bill",
-                        )
-                    })
-                    .map_or(0, |paper| paper.id);
-                PossibleDouble {
-                    ids: members.iter().map(|paper| paper.id).collect(),
-                    count_id,
-                    reason: group.reason,
-                    decision: group.decision.map(|_| "same".to_string()),
+        let normal = money_doubles::groups(&normal_candidates, &answers);
+        let mut merged_roots = HashSet::new();
+        let mut normal_doubles = Vec::with_capacity(normal.len());
+        for group in normal {
+            let members: Vec<usize> = group.members.iter().map(|&i| normal_of[i]).collect();
+            if group.decision == Some(Decision::Same) {
+                let mut all = Vec::new();
+                for &member in &members {
+                    all.push(member);
+                    if let Some(made) = made_groups.get(&member) {
+                        merged_roots.insert(member);
+                        all.extend(made.iter().copied());
+                    }
                 }
+                normal_doubles.push(PossibleDouble {
+                    count_id: pick_count(&papers, &all),
+                    ids: all.iter().map(|&i| papers[i].id).collect(),
+                    reason: group.reason,
+                    decision: Some("same".to_string()),
+                });
+            } else {
+                normal_doubles.push(PossibleDouble {
+                    count_id: pick_count(&papers, &members),
+                    ids: members.iter().map(|&i| papers[i].id).collect(),
+                    reason: group.reason,
+                    decision: None,
+                });
+            }
+        }
+        let mut made_doubles = Vec::new();
+        for (root, members) in &made_groups {
+            if merged_roots.contains(root) {
+                continue;
+            }
+            let mut ids = vec![papers[*root].id];
+            ids.extend(members.iter().map(|&i| papers[i].id));
+            made_doubles.push(PossibleDouble {
+                ids,
+                count_id: papers[*root].id,
+                reason: "Made from the same paper.".to_string(),
+                decision: Some("same".to_string()),
             });
-        doubles.extend(normal);
+        }
+        made_doubles.extend(doubles);
+        doubles = made_doubles;
+        doubles.extend(normal_doubles);
         Ok(MoneyBook {
             today: chrono::Local::now()
                 .date_naive()

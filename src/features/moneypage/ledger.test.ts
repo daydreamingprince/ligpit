@@ -62,6 +62,30 @@ describe('adding up', () => {
     expect(monthBook(same, '2026-12', 'out').folded.get(receipt.id)).toEqual([bill]);
   });
 
+  it('keeps every line when a shared paper is in a same group and an open group, and the CSV counts to the page total', () => {
+    const original = paper({ id: 501, store: 'Bayani Power', totalMinor: '125000' });
+    const copy = paper({ id: 502, store: 'Bayani Power', totalMinor: '125000' });
+    const payment = paper({ id: 503, store: 'Bayani Power', totalMinor: '125000', date: '2026-12-06' });
+    const b = book([original, copy, payment], [
+      { ids: [original.id, copy.id], countId: original.id, reason: 'Made from the same paper.', decision: 'same' },
+      { ids: [original.id, payment.id], countId: original.id, reason: 'Same amount and reference 123456.', decision: null },
+    ]);
+    const of = monthBook(b, '2026-12', 'out');
+    expect(of.lines.map((p) => p.id)).toEqual([original.id, payment.id]);
+    expect(of.folded.get(original.id)?.map((p) => p.id)).toEqual([copy.id]);
+    expect(of.doubles.map((d) => d.ids)).toEqual([[original.id, payment.id]]);
+    const rows = csvRows(of);
+    expect(rows).toHaveLength(4);
+    expect(rows.slice(1).map((row) => [row[1], row[4], row[6], row[7]])).toEqual([
+      ['Bayani Power', '1250.00', 'yes', 'may be the same payment as another line'],
+      ['Bayani Power', '1250.00', 'no', 'same payment as the line above'],
+      ['Bayani Power', '1250.00', 'yes', 'may be the same payment as another line'],
+    ]);
+    const csvSum = rows.slice(1).filter((row) => row[6] === 'yes').reduce((sum, row) => sum + BigInt(row[4]!.replace('.', '')), 0n);
+    expect(csvSum).toBe(of.totals[0]!.minor);
+    expect(of.totals.map((t) => [t.currency, t.minor])).toEqual([['PHP', 250000n]]);
+  });
+
   it('lets another paper stand for the payment when the chosen one has no amount', () => {
     const [bill, receipt] = [paper(), paper({ totalMinor: null })];
     const b = book([bill, receipt], [{ ids: [bill.id, receipt.id], countId: receipt.id, reason: '', decision: 'same' }]);
