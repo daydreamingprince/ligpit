@@ -173,3 +173,46 @@ it('marks in the CSV the payments that may be counted twice', async () => {
     ['yes', 'may be the same payment as another line'],
   ]);
 });
+
+it('shows the same total on the receipt, in the CSV and on the year’s month line', async () => {
+  const original = paper({ id: 1, store: 'Corner Shop', totalMinor: '125000', date: '2026-12-05' });
+  const copy = paper({ id: 2, store: 'Corner Shop', totalMinor: '125000', date: '2026-12-05' });
+  const bill = paper({ id: 3, store: 'Hilltop', totalMinor: '50000', date: '2026-12-07' });
+  const second = paper({ id: 4, store: 'Hilltop', totalMinor: '50000', date: '2026-12-08' });
+  const core = await open({
+    papers: [original, copy, bill, second],
+    doubles: [
+      { ids: [1, 2], countId: 1, reason: 'Made from the same paper.', decision: 'same' },
+      { ids: [4, 3], countId: 4, reason: 'Made from the same paper, but the amount is different.', decision: null },
+    ],
+  });
+  const totalOf = (article: HTMLElement, label: string) =>
+    [...article.querySelectorAll('.mp-total')].find((row) => row.firstElementChild?.textContent === label)?.lastElementChild?.textContent ?? null;
+  const countedSum = (rows: string[][]) =>
+    rows.slice(1).filter((row) => row[6] === 'yes').reduce((sum, row) => sum + BigInt(row[4]!.replace('.', '')), 0n);
+
+  const month = screen.getByRole('article', { name: 'Spending, December 2026' });
+  expect(month.textContent).toContain('One payment, 2 papers');
+  expect(totalOf(month, 'TOTAL PHP *')).toBe('₱2,250.00');
+
+  await click('Save CSV');
+  const monthCsv = vi.mocked(core.saveCsv).mock.calls[0]![1];
+  expect(monthCsv.slice(1).map((row) => [row[1], row[4], row[6], row[7]])).toEqual([
+    ['Corner Shop', '1250.00', 'yes', ''],
+    ['Corner Shop', '1250.00', 'no', 'same payment as the line above'],
+    ['Hilltop', '500.00', 'yes', 'may be the same payment as another line'],
+    ['Hilltop', '500.00', 'yes', 'may be the same payment as another line'],
+  ]);
+  expect(countedSum(monthCsv)).toBe(225000n);
+
+  await click('Year');
+  const year = screen.getByRole('article', { name: 'Spending, 2026' });
+  const december = within(year).getByRole('button', { name: /December, .*₱2,250\.00 \*/ });
+  expect(december.textContent).toContain('₱2,250.00 *');
+  expect(totalOf(year, '2026 PHP *')).toBe('₱2,250.00');
+
+  await click('Save CSV');
+  const yearCsv = vi.mocked(core.saveCsv).mock.calls[1]![1];
+  expect(countedSum(yearCsv)).toBe(225000n);
+  expect(yearCsv.slice(1).map((row) => [row[1], row[4], row[6], row[7]])).toEqual(monthCsv.slice(1).map((row) => [row[1], row[4], row[6], row[7]]));
+});
