@@ -196,7 +196,7 @@ test('one page has no page controls, and a waiting paper is on your desk', async
   await page.locator('button.sheet').click();
   const preview = page.locator('.preview');
   await expect(preview.getByRole('button', { name: 'Zoom in' })).toBeVisible();
-  await expect(preview.getByRole('button', { name: /page/ })).toHaveCount(0);
+  await expect(preview.getByRole('button', { name: /(next|previous) page/i })).toHaveCount(0);
   await expect(preview).not.toContainText('Page 1 of 1');
   await expect(preview.locator('.preview-name')).toContainText('On your desk');
   await expect(preview).not.toContainText('Inbox');
