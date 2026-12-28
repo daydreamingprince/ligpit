@@ -306,6 +306,38 @@ test('a paper that cannot be opened says why on the choosing screen', async () =
   fireEvent.click(await screen.findByRole('button', { name: /bill/ }));
   fireEvent.click(screen.getByRole('button', { name: 'Lay out the pages' }));
   expect((await screen.findByRole('alert')).textContent).toBe(REFUSALS.pdfUnreadable);
+  expect(screen.getByText('Damaged')).toBeTruthy();
+  expect(screen.getByText('Cannot be opened')).toBeTruthy();
+});
+
+test('a PDF not opened just now is not called damaged and can be chosen again', async () => {
+  const exact = 'Ligpit could not open this PDF just now. Try again. The file has not changed.';
+  let attempts = 0;
+  const openPdf = vi.fn(async (id: string) => {
+    attempts += 1;
+    if (attempts === 1) throw { code: 'pdfNotOpened' };
+    return {
+      pages: [{ paper: id, index: 0, damaged: false }, { paper: id, index: 1, damaged: false }],
+      losses: [],
+    };
+  });
+  render(<PdfDesk core={{ ...core(saved), openPdf }} />);
+  const paper = await screen.findByRole('button', { name: /bill/ });
+  fireEvent.click(paper);
+  fireEvent.click(screen.getByRole('button', { name: 'Lay out the pages' }));
+  const alert = await screen.findByRole('alert');
+  expect(REFUSALS.pdfNotOpened).toBe(exact);
+  expect(alert.textContent).toBe(exact);
+  expect(screen.queryByText('Damaged')).toBeNull();
+  expect(screen.queryByText('Cannot be opened')).toBeNull();
+  const again = screen.getByRole('button', { name: /bill/ });
+  expect(again.getAttribute('aria-pressed')).toBe('false');
+  expect((again as HTMLButtonElement).disabled).toBe(false);
+  fireEvent.click(again);
+  expect(screen.queryByRole('alert')).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: 'Lay out the pages' }));
+  expect(await screen.findByRole('button', { name: 'Save as a new file' })).toBeTruthy();
+  expect(openPdf).toHaveBeenCalledTimes(2);
 });
 
 test('a PDF that is too big, too long or one of too many open says its own sentence', async () => {
