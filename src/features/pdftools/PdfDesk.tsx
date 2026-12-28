@@ -662,7 +662,7 @@ function Table({ core, papers, opened, layout, send, onBack, onExit, onAgain }: 
             <p className="pdf-keys">{one ? (canSave ? 'This PDF has one page. You can turn it and save a copy.' : 'This PDF has one page. You can turn it.') : <>Arrows choose a page, Shift chooses more. {shortcut('Z').includes('⌘') ? 'Option' : 'Alt'} with an arrow, Home or End moves it, or drag.</>}</p>
             {!one && <button ref={pile} type="button" className={`pdf-pile${top ? '' : ' empty'}`} disabled={busy || !top} onClick={() => top && send({ type: 'restore', key: top.key })}>
               <span className="pdf-stack" aria-hidden="true">{top && <PageImage key={top.key} core={core} page={top} />}</span>
-              <span>{top ? <><strong>Put back</strong><br />{gone.length} removed</> : 'Removed pages'}</span>
+              <span>{top ? <><strong>Put back</strong><br />{' '}{gone.length} removed</> : 'Removed pages'}</span>
             </button>}
           </div>
         </div>
