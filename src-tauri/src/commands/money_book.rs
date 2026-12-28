@@ -3,9 +3,10 @@
 use super::files::{filed_shelf_kind, resolve_row};
 use super::{AppState, CommandError};
 use crate::money::{self, DocKind, MoneyDirection, MoneyError, MoneySource};
-use crate::money_doubles::{self, Candidate, Decision};
+use crate::money_doubles::{self, Answers, Candidate, Decision};
+use crate::money_sources::{self, SourceError};
 use serde::{Deserialize, Serialize};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::Path;
 use tauri::State;
 use tauri_plugin_dialog::DialogExt;
@@ -70,6 +71,268 @@ fn page_kind(kind: DocKind) -> &'static str {
     }
 }
 
+/// A paper that can appear in a total as it stands.
+fn countable(paper: &BookPaper) -> bool {
+    matches!(
+        paper.money_direction,
+        Some(MoneyDirection::Out | MoneyDirection::In)
+    ) && paper.total_minor.is_some()
+        && paper.currency.is_some()
+        && !paper.amount_needs_check
+        && paper.date.is_some()
+}
+
+fn same_money(a: &BookPaper, b: &BookPaper) -> bool {
+    a.money_direction.is_some()
+        && a.money_direction == b.money_direction
+        && a.currency.is_some()
+        && a.currency == b.currency
+        && a.total_minor.is_some()
+        && a.total_minor == b.total_minor
+}
+
+#[derive(Debug, Clone, Copy)]
+enum Direct {
+    Alone,
+    Suppress,
+    Open(usize),
+}
+
+fn find_cycle(edges: &HashMap<usize, usize>) -> Option<Vec<usize>> {
+    let mut done = HashSet::new();
+    let mut keys: Vec<usize> = edges.keys().copied().collect();
+    keys.sort_unstable();
+    for start in keys {
+        if done.contains(&start) {
+            continue;
+        }
+        let mut path = Vec::new();
+        let mut seen = HashMap::new();
+        let mut at = start;
+        loop {
+            if let Some(&position) = seen.get(&at) {
+                return Some(path[position..].to_vec());
+            }
+            if done.contains(&at) {
+                break;
+            }
+            seen.insert(at, path.len());
+            path.push(at);
+            let Some(&next) = edges.get(&at) else {
+                break;
+            };
+            at = next;
+        }
+        done.extend(path);
+    }
+    None
+}
+
+fn resolve_root(
+    at: usize,
+    edges: &HashMap<usize, usize>,
+    memo: &mut HashMap<usize, usize>,
+) -> usize {
+    if let Some(&root) = memo.get(&at) {
+        return root;
+    }
+    let root = match edges.get(&at) {
+        Some(&next) if next != at => resolve_root(next, edges, memo),
+        _ => at,
+    };
+    memo.insert(at, root);
+    root
+}
+
+/// Folds copies, splits and joins into the paper that still counts. A made
+/// paper never counts beside a source that is present and countable, and the
+/// person's answer about a pair always comes first.
+fn plan_doubles(
+    papers: &[BookPaper],
+    shas: &[String],
+    sources: &[Option<Vec<String>>],
+    answers: &Answers,
+) -> (Vec<PossibleDouble>, HashSet<usize>) {
+    let by_sha: HashMap<&str, usize> = shas
+        .iter()
+        .enumerate()
+        .map(|(index, sha)| (sha.as_str(), index))
+        .collect();
+    let mut direct: Vec<Option<Direct>> = vec![None; papers.len()];
+    let mut folds: HashMap<usize, usize> = HashMap::new();
+
+    for (made, record) in sources.iter().enumerate() {
+        let Some(record) = record else {
+            continue;
+        };
+        let effective: Vec<&str> = record
+            .iter()
+            .filter(|source| answers.get(&shas[made], source) != Some(Decision::Different))
+            .map(String::as_str)
+            .collect();
+        if effective.is_empty() {
+            direct[made] = Some(Direct::Alone);
+            continue;
+        }
+        let mut countable_sources = Vec::new();
+        let mut all_countable = true;
+        for &source in &effective {
+            match by_sha.get(source).copied() {
+                Some(index) if countable(&papers[index]) => countable_sources.push(index),
+                _ => all_countable = false,
+            }
+        }
+        if all_countable {
+            let chosen = *countable_sources
+                .iter()
+                .min()
+                .expect("non-empty effective sources");
+            direct[made] = Some(Direct::Suppress);
+            folds.insert(made, chosen);
+        } else if countable_sources.is_empty() {
+            direct[made] = Some(Direct::Alone);
+        } else {
+            let same = countable_sources.iter().copied().find(|&source| {
+                answers.get(&shas[made], &shas[source]) == Some(Decision::Same)
+                    || same_money(&papers[made], &papers[source])
+            });
+            if let Some(chosen) = same {
+                direct[made] = Some(Direct::Suppress);
+                folds.insert(made, chosen);
+            } else {
+                let representative = *countable_sources
+                    .iter()
+                    .min()
+                    .expect("non-empty countable sources");
+                direct[made] = Some(Direct::Open(representative));
+            }
+        }
+    }
+
+    // Countable copies of the same missing paper count once together.
+    let mut used_siblings = HashSet::new();
+    for made in 0..papers.len() {
+        if used_siblings.contains(&made)
+            || !matches!(direct[made], Some(Direct::Alone))
+            || !countable(&papers[made])
+        {
+            continue;
+        }
+        let Some(record) = sources[made].as_ref() else {
+            continue;
+        };
+        if record.iter().any(|source| {
+            by_sha
+                .get(source.as_str())
+                .is_some_and(|&index| countable(&papers[index]))
+        }) {
+            continue;
+        }
+        let mut group = vec![made];
+        let mut common: HashSet<&str> = record.iter().map(String::as_str).collect();
+        for other in (made + 1)..papers.len() {
+            if used_siblings.contains(&other)
+                || !matches!(direct[other], Some(Direct::Alone))
+                || !countable(&papers[other])
+                || !same_money(&papers[made], &papers[other])
+            {
+                continue;
+            }
+            let Some(other_record) = sources[other].as_ref() else {
+                continue;
+            };
+            if !other_record
+                .iter()
+                .any(|source| common.contains(source.as_str()))
+            {
+                continue;
+            }
+            let apart = group.iter().any(|&member| {
+                answers.get(&shas[member], &shas[other]) == Some(Decision::Different)
+            });
+            if apart {
+                continue;
+            }
+            common.retain(|source| other_record.iter().any(|other| other.as_str() == *source));
+            group.push(other);
+        }
+        if group.len() > 1 {
+            used_siblings.extend(group.iter().copied());
+            let root = group[0];
+            for &member in &group[1..] {
+                folds.insert(member, root);
+            }
+        }
+    }
+
+    // Follow each fold to the paper that still counts. A cycle ends at its
+    // smallest paper number, and the person's "different" always wins.
+    loop {
+        let Some(cycle) = find_cycle(&folds) else {
+            break;
+        };
+        let root = *cycle.iter().min().expect("non-empty cycle");
+        folds.remove(&root);
+    }
+    let mut memo = HashMap::new();
+    let mut made_nodes: Vec<usize> = folds.keys().copied().collect();
+    made_nodes.sort_unstable();
+    let mut resolved = Vec::new();
+    for made in made_nodes {
+        let root = resolve_root(made, &folds, &mut memo);
+        if root != made {
+            resolved.push((made, root));
+        }
+    }
+
+    let mut by_root: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
+    for (made, root) in resolved {
+        if answers.get(&shas[made], &shas[root]) == Some(Decision::Different) {
+            continue;
+        }
+        by_root.entry(root).or_default().push(made);
+    }
+
+    let mut doubles = Vec::new();
+    let mut excluded = HashSet::new();
+    for (root, mut members) in by_root {
+        members.sort_unstable();
+        excluded.insert(root);
+        let mut ids = vec![papers[root].id];
+        for member in members {
+            if excluded.insert(member) {
+                ids.push(papers[member].id);
+            }
+        }
+        doubles.push(PossibleDouble {
+            ids,
+            count_id: papers[root].id,
+            reason: "Made from the same paper.".to_string(),
+            decision: Some("same".to_string()),
+        });
+    }
+
+    for made in 0..papers.len() {
+        let Some(Direct::Open(source)) = direct[made] else {
+            continue;
+        };
+        let root = resolve_root(source, &folds, &mut memo);
+        if root == made || answers.get(&shas[made], &shas[root]) == Some(Decision::Different) {
+            continue;
+        }
+        excluded.insert(made);
+        excluded.insert(root);
+        doubles.push(PossibleDouble {
+            ids: vec![papers[made].id, papers[root].id],
+            count_id: papers[made].id,
+            reason: "Made from the same paper, but the amount is different.".to_string(),
+            decision: None,
+        });
+    }
+
+    (doubles, excluded)
+}
+
 impl AppState {
     /// Reads only. Amounts come from the money records beside the papers;
     /// names, dates and drawers from the index of the records beside them.
@@ -80,6 +343,8 @@ impl AppState {
         let texts = session.db.fts_ocr_by_id().map_err(index_failed)?;
         let mut seen = HashSet::new();
         let mut papers = Vec::new();
+        let mut paper_shas = Vec::new();
+        let mut paper_sources = Vec::new();
         let mut candidates = Vec::new();
         // Which paper each candidate is.
         let mut candidate_of = Vec::new();
@@ -114,6 +379,23 @@ impl AppState {
             if nothing || record.money_direction == Some(MoneyDirection::NotPayment) {
                 continue;
             }
+            let source_record = match money_sources::read(&session.root, &row.sha256) {
+                Ok(record) => record,
+                Err(error) => {
+                    let name = row.vault_rel_path.rsplit('/').next().unwrap_or_default();
+                    let reason = match error {
+                        SourceError::UnsupportedVersion { .. } => "newer",
+                        SourceError::Io { .. } => "unread",
+                        _ => "damaged",
+                    };
+                    problems.push(BookProblem {
+                        id: Some(row.id),
+                        name: name.to_string(),
+                        reason: reason.to_string(),
+                    });
+                    continue;
+                }
+            };
             if let (Some(way), Some(currency)) = (record.money_direction, &record.currency) {
                 candidate_of.push(papers.len());
                 candidates.push(Candidate {
@@ -145,6 +427,8 @@ impl AppState {
                 amount_needs_check: record.amount_needs_check,
                 drawer: filed_shelf_kind(row).map(|shelf| shelf.folder_name().to_string()),
             });
+            paper_shas.push(row.sha256.clone());
+            paper_sources.push(source_record.map(|record| record.sources));
         }
 
         let answers = money_doubles::read(&session.root).map_err(|_| {
@@ -156,13 +440,20 @@ impl AppState {
             reason: "damaged".to_string(),
         }));
         problems.sort_by(|a, b| a.name.cmp(&b.name));
-        let doubles = money_doubles::groups(&candidates, &answers)
+        let (mut doubles, excluded) =
+            plan_doubles(&papers, &paper_shas, &paper_sources, &answers);
+        let (normal_candidates, normal_of): (Vec<Candidate>, Vec<usize>) = candidates
+            .into_iter()
+            .zip(candidate_of)
+            .filter(|(_, paper)| !excluded.contains(paper))
+            .unzip();
+        let normal = money_doubles::groups(&normal_candidates, &answers)
             .into_iter()
             .map(|group| {
                 let members: Vec<&BookPaper> = group
                     .members
                     .iter()
-                    .map(|&i| &papers[candidate_of[i]])
+                    .map(|&i| &papers[normal_of[i]])
                     .collect();
                 // The paper that can be counted stands for the group, a
                 // receipt or payment before a bill.
@@ -183,8 +474,8 @@ impl AppState {
                     reason: group.reason,
                     decision: group.decision.map(|_| "same".to_string()),
                 }
-            })
-            .collect();
+            });
+        doubles.extend(normal);
         Ok(MoneyBook {
             today: chrono::Local::now()
                 .date_naive()

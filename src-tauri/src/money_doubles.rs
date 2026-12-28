@@ -72,7 +72,7 @@ impl Answers {
         self.all.push(answer);
     }
 
-    fn get(&self, a: &str, b: &str) -> Option<Decision> {
+    pub fn get(&self, a: &str, b: &str) -> Option<Decision> {
         self.pairs.get(&pair(a, b)).and_then(|held| held.1)
     }
 

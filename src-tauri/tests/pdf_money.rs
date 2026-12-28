@@ -1,16 +1,19 @@
-//! What saving new PDFs made from a bill's pages does to Money today.
-//! These tests record current behavior: a new file gets its own money record
-//! and can be counted again beside the original. All papers are invented.
+//! What saving new PDFs made from a bill's pages does to Money.
+//! A copy, split or join counts once while any paper it came from counts,
+//! and the person's answer can always keep one separately. All papers are invented.
 
 mod common;
 
 use common::pdf_clean_fixtures_more::build_text_pages;
 use common::{temp_dir, write_file, WAIT_TIMEOUT};
 use ligpit_lib::commands::pdftools::{NewPdfFile, NewPdfPage};
-use ligpit_lib::commands::{AppState, MoneyBook};
-use ligpit_lib::money;
+use ligpit_lib::commands::{AppState, BookPaper, MoneyBook, PossibleDouble};
+use ligpit_lib::metadata::{self, Metadata};
+use ligpit_lib::money::{self, MoneyDirection};
+use ligpit_lib::money_sources;
 use ligpit_lib::ocr::{OcrEngine, OcrError, OcrOutput};
 use ligpit_lib::trash::{Trash, TrashError};
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -93,15 +96,19 @@ fn fixture(name: &str) -> Fixture {
     }
 }
 
-fn settle(fx: &Fixture) {
+fn settle_state(state: &AppState) {
     assert!(
-        fx.state.wait_until_ocr_idle(WAIT_TIMEOUT),
+        state.wait_until_ocr_idle(WAIT_TIMEOUT),
         "OCR should finish"
     );
     assert!(
-        fx.state.wait_until_money_idle(WAIT_TIMEOUT),
+        state.wait_until_money_idle(WAIT_TIMEOUT),
         "money work should finish"
     );
+}
+
+fn settle(fx: &Fixture) {
+    settle_state(&fx.state);
 }
 
 fn index(fx: &Fixture) {
@@ -149,23 +156,68 @@ fn file(name: &str, folder: &str, pages: Vec<NewPdfPage>) -> NewPdfFile {
     }
 }
 
-fn bill_pages() -> Vec<u8> {
-    build_text_pages(&[
-        "BAYANIHAN ELECTRIC COOPERATIVE",
-        "ELECTRICITY BILL",
-        "Ref No: 123456",
-        "Date: 2026-03-14",
-        "TOTAL PHP 1,250.00",
-    ])
+fn seed_paper_metadata(fx: &Fixture, rel: &str, date: &str, store: &str) {
+    let path = fx.root.join(rel);
+    let sha = ligpit_lib::fsops::sha256_file(&path).expect("hash paper");
+    let mut details = Metadata::new(sha, rel.to_string());
+    details.date = Some(date.to_string());
+    details.store = Some(store.to_string());
+    metadata::write_metadata(&fx.root, &details).expect("paper metadata");
+}
+
+fn give_dates(fx: &Fixture, rels: &[&str]) {
+    for rel in rels {
+        seed_paper_metadata(fx, rel, "2026-03-14", "Saved paper");
+    }
+    index(fx);
+}
+
+fn write_bill(
+    fx: &Fixture,
+    rel: &str,
+    title: &str,
+    reference: &str,
+    date: &str,
+    total: &str,
+) -> String {
+    let ref_line = format!("Ref No: {reference}");
+    let date_line = format!("Date: {date}");
+    let total_line = format!("TOTAL PHP {total}");
+    write_file(
+        &fx.root.join(rel),
+        &build_text_pages(&[
+            title,
+            "ELECTRICITY BILL",
+            &ref_line,
+            &date_line,
+            &total_line,
+        ]),
+    );
+    seed_paper_metadata(fx, rel, date, title);
+    index(fx);
+    open_pdf(fx, rel)
 }
 
 fn bill(fx: &Fixture) -> String {
-    write_file(
-        &fx.root.join("Bills/2026/electricity-bill.pdf"),
-        &bill_pages(),
-    );
-    index(fx);
-    open_pdf(fx, "Bills/2026/electricity-bill.pdf")
+    write_bill(
+        fx,
+        "Bills/2026/electricity-bill.pdf",
+        "BAYANIHAN ELECTRIC COOPERATIVE",
+        "123456",
+        "2026-03-14",
+        "1,250.00",
+    )
+}
+
+fn water_bill(fx: &Fixture) -> String {
+    write_bill(
+        fx,
+        "Bills/2026/water-bill.pdf",
+        "MAKILING WATER DISTRICT",
+        "654321",
+        "2026-03-15",
+        "900.00",
+    )
 }
 
 fn shelf_row(fx: &Fixture, path: &str) -> ligpit_lib::commands::FileView {
@@ -191,12 +243,100 @@ fn book(fx: &Fixture) -> MoneyBook {
     book
 }
 
-fn total_of(book: &MoneyBook) -> i64 {
+fn countable(paper: &BookPaper) -> bool {
+    matches!(
+        paper.money_direction,
+        Some(MoneyDirection::Out | MoneyDirection::In)
+    ) && paper.total_minor.is_some()
+        && paper.currency.is_some()
+        && !paper.amount_needs_check
+        && paper.date.is_some()
+}
+
+/// Mirrors how the Money page folds papers once an answer is "same".
+fn counted_papers(book: &MoneyBook) -> Vec<&BookPaper> {
+    let by_id: HashMap<i64, &BookPaper> = book.papers.iter().map(|p| (p.id, p)).collect();
+    let mut folded = HashSet::new();
+    for double in &book.doubles {
+        if double.decision.as_deref() != Some("same") {
+            continue;
+        }
+        let group: Vec<&BookPaper> = double
+            .ids
+            .iter()
+            .filter_map(|id| by_id.get(id).copied())
+            .collect();
+        let chosen = group
+            .iter()
+            .find(|p| p.id == double.count_id && countable(p))
+            .copied()
+            .or_else(|| group.iter().find(|p| countable(p)).copied());
+        if let Some(chosen) = chosen {
+            for paper in group {
+                if paper.id != chosen.id {
+                    folded.insert(paper.id);
+                }
+            }
+        }
+    }
     book.papers
+        .iter()
+        .filter(|p| !folded.contains(&p.id) && countable(p))
+        .collect()
+}
+
+fn total_of(book: &MoneyBook) -> i64 {
+    counted_papers(book)
         .iter()
         .filter_map(|paper| paper.total_minor.as_deref())
         .map(|value| value.parse::<i64>().expect("whole minor units"))
         .sum()
+}
+
+fn sorted(mut ids: Vec<i64>) -> Vec<i64> {
+    ids.sort_unstable();
+    ids
+}
+
+fn assert_same_double(book: &MoneyBook, ids: &[i64], reason: &str) -> i64 {
+    let want = sorted(ids.to_vec());
+    let found: Vec<&PossibleDouble> = book
+        .doubles
+        .iter()
+        .filter(|double| sorted(double.ids.clone()) == want)
+        .collect();
+    assert_eq!(
+        found.len(),
+        1,
+        "expected one same double for {want:?}; doubles: {:?}",
+        book.doubles
+    );
+    let double = found[0];
+    assert_eq!(double.decision.as_deref(), Some("same"));
+    assert_eq!(double.reason, reason);
+    assert!(want.contains(&double.count_id));
+    double.count_id
+}
+
+fn assert_made_open(book: &MoneyBook, made_id: i64, source_id: i64) {
+    let want = sorted(vec![made_id, source_id]);
+    let found: Vec<&PossibleDouble> = book
+        .doubles
+        .iter()
+        .filter(|double| double.decision.is_none() && sorted(double.ids.clone()) == want)
+        .collect();
+    assert_eq!(
+        found.len(),
+        1,
+        "expected one open made-from double for {want:?}; doubles: {:?}",
+        book.doubles
+    );
+    let double = found[0];
+    assert_eq!(
+        double.reason,
+        "Made from the same paper, but the amount is different."
+    );
+    assert_eq!(double.count_id, made_id);
 }
 
 fn assert_one_open_double(book: &MoneyBook, mut ids: Vec<i64>) {
@@ -215,8 +355,49 @@ fn assert_one_open_double(book: &MoneyBook, mut ids: Vec<i64>) {
     assert!(ids.contains(&double.count_id));
 }
 
+fn set_money_total(fx: &Fixture, rel: &str, total: &str, currency: &str) {
+    let row = shelf_row(fx, rel);
+    let mut record = money::read(&fx.root, &row.sha256)
+        .expect("read money record")
+        .expect("money record");
+    record.total_minor = Some(total.to_string());
+    record.currency = Some(currency.to_string());
+    record.places = if currency == "KWD" { 3 } else { 2 };
+    record.amount_needs_check = false;
+    if !matches!(
+        record.money_direction,
+        Some(MoneyDirection::Out | MoneyDirection::In)
+    ) {
+        record.money_direction = Some(MoneyDirection::Out);
+    }
+    money::write(&fx.root, &record).expect("rewrite money record");
+}
+
+fn save_join_of_two_bills(fx: &Fixture) -> (String, String, String) {
+    let first = bill(fx);
+    let second = water_bill(fx);
+    let names = save(
+        fx,
+        "join-two-bills",
+        vec![file(
+            "two_bills",
+            "Bills/2026",
+            (0..5)
+                .map(|index| page(&first, index))
+                .chain((0..5).map(|index| page(&second, index)))
+                .collect(),
+        )],
+    );
+    assert_eq!(names, vec!["two_bills.pdf"]);
+    (
+        "Bills/2026/electricity-bill.pdf".to_string(),
+        "Bills/2026/water-bill.pdf".to_string(),
+        "Bills/2026/two_bills.pdf".to_string(),
+    )
+}
+
 #[test]
-fn a_copy_of_a_bill_is_counted_again_in_money() {
+fn a_copy_of_a_bill_counts_once_in_money() {
     let _serial = serial();
     let fx = fixture("pdf-money-copy");
     let source = bill(&fx);
@@ -250,16 +431,20 @@ fn a_copy_of_a_bill_is_counted_again_in_money() {
         2,
         "the original and the copy are both money papers"
     );
-    assert_eq!(total_of(&after), 250_000, "the bill is counted twice");
-    let ids = vec![
-        shelf_row(&fx, "Bills/2026/electricity-bill.pdf").id,
-        shelf_row(&fx, copied).id,
-    ];
-    assert_one_open_double(&after, ids);
+    assert_eq!(total_of(&after), 125_000, "the bill is counted once");
+    let original_id = shelf_row(&fx, "Bills/2026/electricity-bill.pdf").id;
+    let copy_id = shelf_row(&fx, copied).id;
+    let ids = vec![original_id, copy_id];
+    assert_eq!(after.doubles.len(), 1, "doubles: {:?}", after.doubles);
+    assert_eq!(
+        assert_same_double(&after, &ids, "Made from the same paper."),
+        original_id,
+        "the copy folds into the source"
+    );
 }
 
 #[test]
-fn a_split_of_a_bill_is_counted_again_in_money() {
+fn a_split_of_a_bill_counts_once_in_money() {
     let _serial = serial();
     let fx = fixture("pdf-money-split");
     let source = bill(&fx);
@@ -296,16 +481,20 @@ fn a_split_of_a_bill_is_counted_again_in_money() {
     );
     let after = book(&fx);
     assert_eq!(after.papers.len(), 3, "original and both parts");
-    assert_eq!(total_of(&after), 250_000, "the amount is counted twice");
-    let ids = vec![
-        shelf_row(&fx, "Bills/2026/electricity-bill.pdf").id,
-        shelf_row(&fx, "Bills/2026/electricity-bill_part-2.pdf").id,
-    ];
-    assert_one_open_double(&after, ids);
+    assert_eq!(total_of(&after), 125_000, "the amount is counted once");
+    let original_id = shelf_row(&fx, "Bills/2026/electricity-bill.pdf").id;
+    let part1_id = shelf_row(&fx, "Bills/2026/electricity-bill_part-1.pdf").id;
+    let part2_id = shelf_row(&fx, "Bills/2026/electricity-bill_part-2.pdf").id;
+    let ids = vec![original_id, part1_id, part2_id];
+    assert_eq!(after.doubles.len(), 1, "doubles: {:?}", after.doubles);
+    assert_eq!(
+        assert_same_double(&after, &ids, "Made from the same paper."),
+        original_id
+    );
 }
 
 #[test]
-fn a_joined_pdf_with_a_bill_is_counted_again_in_money() {
+fn a_joined_pdf_with_a_bill_counts_once_in_money() {
     let _serial = serial();
     let fx = fixture("pdf-money-join");
     write_file(
@@ -343,12 +532,15 @@ fn a_joined_pdf_with_a_bill_is_counted_again_in_money() {
         2,
         "the original bill and the joined file"
     );
-    assert_eq!(total_of(&after), 250_000, "the amount is counted twice");
-    let ids = vec![
-        shelf_row(&fx, "Bills/2026/electricity-bill.pdf").id,
-        shelf_row(&fx, "Bills/2026/cover_joined.pdf").id,
-    ];
-    assert_one_open_double(&after, ids);
+    assert_eq!(total_of(&after), 125_000, "the amount is counted once");
+    let original_id = shelf_row(&fx, "Bills/2026/electricity-bill.pdf").id;
+    let joined_id = shelf_row(&fx, "Bills/2026/cover_joined.pdf").id;
+    let ids = vec![original_id, joined_id];
+    assert_eq!(after.doubles.len(), 1, "doubles: {:?}", after.doubles);
+    assert_eq!(
+        assert_same_double(&after, &ids, "Made from the same paper."),
+        original_id
+    );
 }
 
 fn source_record_path(fx: &Fixture, rel: &str) -> PathBuf {
@@ -591,4 +783,694 @@ fn identical_copies_keep_the_source_record_until_the_last_one_is_removed() {
         fs::read(&record_path).expect("record kept"),
         saved
     );
+}
+
+#[test]
+fn a_copy_of_a_copy_counts_once_with_the_original() {
+    let _serial = serial();
+    let fx = fixture("pdf-money-copy-of-copy");
+    let original = bill(&fx);
+    let names = save(
+        &fx,
+        "copy-one",
+        vec![file(
+            "first_copy",
+            "Bills/2026",
+            (0..5).map(|index| page(&original, index)).collect(),
+        )],
+    );
+    assert_eq!(names, vec!["first_copy.pdf"]);
+    let first_rel = "Bills/2026/first_copy.pdf";
+    give_dates(&fx, &[first_rel]);
+    let first = open_pdf(&fx, first_rel);
+    let names = save(
+        &fx,
+        "copy-two",
+        vec![file(
+            "second_copy",
+            "Bills/2026",
+            vec![
+                page(&first, 1),
+                page(&first, 0),
+                page(&first, 2),
+                page(&first, 3),
+                page(&first, 4),
+            ],
+        )],
+    );
+    assert_eq!(names, vec!["second_copy.pdf"]);
+    let second_rel = "Bills/2026/second_copy.pdf";
+    give_dates(&fx, &[second_rel]);
+
+    let after = book(&fx);
+    assert_eq!(after.papers.len(), 3);
+    assert_eq!(total_of(&after), 125_000);
+    let original_id = shelf_row(&fx, "Bills/2026/electricity-bill.pdf").id;
+    let first_id = shelf_row(&fx, first_rel).id;
+    let second_id = shelf_row(&fx, second_rel).id;
+    let ids = vec![original_id, first_id, second_id];
+    assert_eq!(after.doubles.len(), 1, "doubles: {:?}", after.doubles);
+    assert_eq!(
+        assert_same_double(&after, &ids, "Made from the same paper."),
+        original_id
+    );
+}
+
+#[test]
+fn removing_and_restoring_the_original_changes_which_copy_is_counted() {
+    let _serial = serial();
+    let fx = fixture("pdf-money-copy-original-removed");
+    let source = bill(&fx);
+    let names = save(
+        &fx,
+        "copy-before-remove",
+        vec![file(
+            "electricity-bill_copy",
+            "Bills/2026",
+            (0..5).map(|index| page(&source, index)).collect(),
+        )],
+    );
+    assert_eq!(names, vec!["electricity-bill_copy.pdf"]);
+    let original_rel = "Bills/2026/electricity-bill.pdf";
+    let copied_rel = "Bills/2026/electricity-bill_copy.pdf";
+    give_dates(&fx, &[copied_rel]);
+    let original_id = shelf_row(&fx, original_rel).id;
+    let copy_id = shelf_row(&fx, copied_rel).id;
+    assert_eq!(total_of(&book(&fx)), 125_000);
+
+    fx.state.remove_file(original_id).expect("remove original");
+    settle(&fx);
+    let without = book(&fx);
+    assert_eq!(without.papers.len(), 1);
+    assert_eq!(total_of(&without), 125_000, "the copy counts by itself");
+    assert!(without.doubles.is_empty(), "doubles: {:?}", without.doubles);
+    assert_eq!(
+        counted_papers(&without)
+            .iter()
+            .map(|paper| paper.id)
+            .collect::<Vec<_>>(),
+        vec![copy_id]
+    );
+
+    fx.state
+        .restore_removed(original_id)
+        .expect("restore original");
+    settle(&fx);
+    let restored = book(&fx);
+    assert_eq!(restored.papers.len(), 2);
+    assert_eq!(total_of(&restored), 125_000);
+    let restored_original = shelf_row(&fx, original_rel).id;
+    let ids = vec![restored_original, copy_id];
+    assert_eq!(
+        restored.doubles.len(),
+        1,
+        "doubles: {:?}",
+        restored.doubles
+    );
+    assert_eq!(
+        assert_same_double(&restored, &ids, "Made from the same paper."),
+        restored_original
+    );
+}
+
+#[test]
+fn joining_two_bills_counts_both_bills_once_and_folds_the_join() {
+    let _serial = serial();
+    let fx = fixture("pdf-money-join-two-bills");
+    let (first_rel, second_rel, joined_rel) = save_join_of_two_bills(&fx);
+    let after = book(&fx);
+    assert_eq!(after.papers.len(), 3);
+    assert_eq!(
+        total_of(&after),
+        215_000,
+        "both bills count once; the join does not"
+    );
+    let first_id = shelf_row(&fx, &first_rel).id;
+    let second_id = shelf_row(&fx, &second_rel).id;
+    let joined_id = shelf_row(&fx, &joined_rel).id;
+    assert_eq!(after.doubles.len(), 1, "doubles: {:?}", after.doubles);
+    let double = &after.doubles[0];
+    assert_eq!(double.decision.as_deref(), Some("same"));
+    assert_eq!(double.reason, "Made from the same paper.");
+    assert!(double.ids.contains(&joined_id), "the join folds away");
+    let source_id = if double.ids.contains(&first_id) {
+        first_id
+    } else {
+        second_id
+    };
+    assert_eq!(
+        double.count_id, source_id,
+        "the join folds into one of its sources"
+    );
+    let other_id = if source_id == first_id {
+        second_id
+    } else {
+        first_id
+    };
+    assert!(
+        !double.ids.contains(&other_id),
+        "the two bills are not called one payment"
+    );
+    let counted: HashSet<i64> = counted_papers(&after)
+        .iter()
+        .map(|paper| paper.id)
+        .collect();
+    assert_eq!(counted, HashSet::from([first_id, second_id]));
+}
+
+#[test]
+fn removing_the_original_of_a_split_leaves_only_the_part_with_the_amount() {
+    let _serial = serial();
+    let fx = fixture("pdf-money-split-original-removed");
+    let source = bill(&fx);
+    let names = save(
+        &fx,
+        "split-original-removed",
+        vec![
+            file(
+                "part_one",
+                "Bills/2026",
+                vec![page(&source, 0), page(&source, 1)],
+            ),
+            file(
+                "part_two",
+                "Bills/2026",
+                vec![page(&source, 2), page(&source, 3), page(&source, 4)],
+            ),
+        ],
+    );
+    assert_eq!(names, vec!["part_one.pdf", "part_two.pdf"]);
+    let part1_rel = "Bills/2026/part_one.pdf";
+    let part2_rel = "Bills/2026/part_two.pdf";
+    give_dates(&fx, &[part2_rel]);
+    let original_id = shelf_row(&fx, "Bills/2026/electricity-bill.pdf").id;
+    let part1_id = shelf_row(&fx, part1_rel).id;
+    let part2_id = shelf_row(&fx, part2_rel).id;
+    let before = book(&fx);
+    assert_eq!(before.papers.len(), 3);
+    assert_eq!(total_of(&before), 125_000, "the split counts once while the original is there");
+    let ids = vec![original_id, part1_id, part2_id];
+    assert_eq!(
+        assert_same_double(&before, &ids, "Made from the same paper."),
+        original_id
+    );
+
+    fx.state.remove_file(original_id).expect("remove original");
+    settle(&fx);
+    let after = book(&fx);
+    assert_eq!(after.papers.len(), 2);
+    assert_eq!(total_of(&after), 125_000);
+    assert_eq!(
+        counted_papers(&after)
+            .iter()
+            .map(|paper| paper.id)
+            .collect::<Vec<_>>(),
+        vec![part2_id]
+    );
+    assert!(after.doubles.is_empty(), "doubles: {:?}", after.doubles);
+}
+
+#[test]
+fn two_copies_of_a_missing_original_count_once_together() {
+    let _serial = serial();
+    let fx = fixture("pdf-money-two-copies-missing");
+    let source = bill(&fx);
+    let names = save(
+        &fx,
+        "two-copies-missing-source",
+        vec![
+            file(
+                "copy_a",
+                "Bills/2026",
+                (0..5).map(|index| page(&source, index)).collect(),
+            ),
+            file(
+                "copy_b",
+                "Bills/2026",
+                vec![
+                    page(&source, 1),
+                    page(&source, 0),
+                    page(&source, 2),
+                    page(&source, 3),
+                    page(&source, 4),
+                ],
+            ),
+        ],
+    );
+    assert_eq!(names, vec!["copy_a.pdf", "copy_b.pdf"]);
+    let a_rel = "Bills/2026/copy_a.pdf";
+    let b_rel = "Bills/2026/copy_b.pdf";
+    give_dates(&fx, &[a_rel, b_rel]);
+    assert_eq!(
+        amount(&fx, b_rel),
+        (Some("125000".to_string()), Some("PHP".to_string()))
+    );
+    let original_id = shelf_row(&fx, "Bills/2026/electricity-bill.pdf").id;
+    let a_id = shelf_row(&fx, a_rel).id;
+    let b_id = shelf_row(&fx, b_rel).id;
+    let before = book(&fx);
+    assert_eq!(before.papers.len(), 3);
+    assert_eq!(total_of(&before), 125_000);
+
+    fx.state.remove_file(original_id).expect("remove original");
+    settle(&fx);
+    let after = book(&fx);
+    assert_eq!(after.papers.len(), 2);
+    assert_eq!(
+        total_of(&after),
+        125_000,
+        "two copies of a missing paper count once"
+    );
+    let ids = vec![a_id, b_id];
+    assert_eq!(after.doubles.len(), 1, "doubles: {:?}", after.doubles);
+    let count_id = assert_same_double(&after, &ids, "Made from the same paper.");
+    assert!(ids.contains(&count_id));
+    assert!(
+        after.papers.iter().all(|paper| countable(paper)),
+        "both copies are countable: {:?}",
+        after.papers
+    );
+}
+
+#[test]
+fn saying_a_copy_is_different_counts_it_and_taking_it_back_folds_it_again() {
+    let _serial = serial();
+    let fx = fixture("pdf-money-copy-different");
+    let source = bill(&fx);
+    let names = save(
+        &fx,
+        "copy-different",
+        vec![file(
+            "electricity-bill_copy",
+            "Bills/2026",
+            (0..5).map(|index| page(&source, index)).collect(),
+        )],
+    );
+    assert_eq!(names, vec!["electricity-bill_copy.pdf"]);
+    let copied = "Bills/2026/electricity-bill_copy.pdf";
+    give_dates(&fx, &[copied]);
+    let original_id = shelf_row(&fx, "Bills/2026/electricity-bill.pdf").id;
+    let copy_id = shelf_row(&fx, copied).id;
+    let ids = vec![original_id, copy_id];
+    let folded = book(&fx);
+    assert_eq!(total_of(&folded), 125_000);
+    assert_eq!(
+        assert_same_double(&folded, &ids, "Made from the same paper."),
+        original_id
+    );
+
+    fx.state
+        .money_decide_double(&ids, Some("different"))
+        .expect("say different");
+    let apart = book(&fx);
+    assert_eq!(
+        total_of(&apart),
+        250_000,
+        "the person's different answer wins"
+    );
+    assert!(apart.doubles.is_empty(), "doubles: {:?}", apart.doubles);
+    let counted: HashSet<i64> = counted_papers(&apart)
+        .iter()
+        .map(|paper| paper.id)
+        .collect();
+    assert_eq!(counted, HashSet::from([original_id, copy_id]));
+
+    fx.state
+        .money_decide_double(&ids, None)
+        .expect("take back");
+    let together = book(&fx);
+    assert_eq!(total_of(&together), 125_000);
+    assert_eq!(
+        assert_same_double(&together, &ids, "Made from the same paper."),
+        original_id
+    );
+}
+
+#[test]
+fn a_join_missing_one_source_folds_into_the_matching_source() {
+    let _serial = serial();
+    let fx = fixture("pdf-money-join-matching-source");
+    let (first_rel, second_rel, joined_rel) = save_join_of_two_bills(&fx);
+    give_dates(&fx, &[&joined_rel]);
+    let second_id = shelf_row(&fx, &second_rel).id;
+    fx.state.remove_file(second_id).expect("remove one source");
+    settle(&fx);
+    set_money_total(&fx, &joined_rel, "125000", "PHP");
+    let after = book(&fx);
+    assert_eq!(after.papers.len(), 2, "the remaining bill and the join");
+    let first_id = shelf_row(&fx, &first_rel).id;
+    let joined_id = shelf_row(&fx, &joined_rel).id;
+    assert!(
+        after
+            .papers
+            .iter()
+            .find(|paper| paper.id == joined_id)
+            .is_some_and(countable),
+        "the join is countable: {:?}",
+        after.papers
+    );
+    assert_eq!(
+        total_of(&after),
+        125_000,
+        "the join matches the remaining bill and folds"
+    );
+    let ids = vec![first_id, joined_id];
+    assert_eq!(after.doubles.len(), 1, "doubles: {:?}", after.doubles);
+    assert_eq!(
+        assert_same_double(&after, &ids, "Made from the same paper."),
+        first_id
+    );
+}
+
+#[test]
+fn a_join_missing_one_source_with_a_different_amount_asks_and_keeps_the_answer() {
+    let _serial = serial();
+    let fx = fixture("pdf-money-join-mismatch");
+    let (first_rel, second_rel, joined_rel) = save_join_of_two_bills(&fx);
+    give_dates(&fx, &[&joined_rel]);
+    let second_id = shelf_row(&fx, &second_rel).id;
+    fx.state.remove_file(second_id).expect("remove one source");
+    settle(&fx);
+    set_money_total(&fx, &joined_rel, "130000", "PHP");
+    let first_id = shelf_row(&fx, &first_rel).id;
+    let joined_id = shelf_row(&fx, &joined_rel).id;
+    let ids = vec![first_id, joined_id];
+
+    let open = book(&fx);
+    assert_eq!(open.papers.len(), 2);
+    assert!(
+        open.papers
+            .iter()
+            .find(|paper| paper.id == joined_id)
+            .is_some_and(countable),
+        "the join is countable: {:?}",
+        open.papers
+    );
+    assert_eq!(
+        total_of(&open),
+        255_000,
+        "both count while the question is open"
+    );
+    assert_eq!(open.doubles.len(), 1, "doubles: {:?}", open.doubles);
+    assert_made_open(&open, joined_id, first_id);
+
+    fx.state
+        .money_decide_double(&ids, Some("same"))
+        .expect("say same");
+    let same = book(&fx);
+    assert_eq!(
+        total_of(&same),
+        125_000,
+        "saying same folds the join into the source"
+    );
+    assert_eq!(same.doubles.len(), 1, "doubles: {:?}", same.doubles);
+    assert_eq!(
+        assert_same_double(&same, &ids, "Made from the same paper."),
+        first_id
+    );
+
+    fx.state
+        .money_decide_double(&ids, None)
+        .expect("take back same");
+    let reopened = book(&fx);
+    assert_eq!(total_of(&reopened), 255_000);
+    assert_eq!(
+        reopened.doubles.len(),
+        1,
+        "doubles: {:?}",
+        reopened.doubles
+    );
+    assert_made_open(&reopened, joined_id, first_id);
+
+    fx.state
+        .money_decide_double(&ids, Some("different"))
+        .expect("say different");
+    let apart = book(&fx);
+    assert_eq!(
+        total_of(&apart),
+        255_000,
+        "the person's different answer counts both"
+    );
+    assert!(apart.doubles.is_empty(), "doubles: {:?}", apart.doubles);
+    let counted: HashSet<i64> = counted_papers(&apart)
+        .iter()
+        .map(|paper| paper.id)
+        .collect();
+    assert_eq!(counted, HashSet::from([first_id, joined_id]));
+
+    fx.state
+        .money_decide_double(&ids, None)
+        .expect("take back different");
+    let asked_again = book(&fx);
+    assert_eq!(total_of(&asked_again), 255_000);
+    assert_eq!(
+        asked_again.doubles.len(),
+        1,
+        "doubles: {:?}",
+        asked_again.doubles
+    );
+    assert_made_open(&asked_again, joined_id, first_id);
+}
+
+#[test]
+fn undoing_a_save_leaves_the_original_counted_once() {
+    let _serial = serial();
+    let fx = fixture("pdf-money-undo-count");
+    let source = bill(&fx);
+    let job = "money-undo-count";
+    let names = fx
+        .state
+        .save_pdfs(
+            &[file(
+                "electricity-bill_copy",
+                "Bills/2026",
+                (0..5).map(|index| page(&source, index)).collect(),
+            )],
+            job,
+        )
+        .expect("save");
+    assert_eq!(names, vec!["electricity-bill_copy.pdf"]);
+    settle(&fx);
+    let copied = "Bills/2026/electricity-bill_copy.pdf";
+    let before = book(&fx);
+    assert_eq!(total_of(&before), 125_000);
+    let ids = vec![
+        shelf_row(&fx, "Bills/2026/electricity-bill.pdf").id,
+        shelf_row(&fx, copied).id,
+    ];
+    assert_eq!(before.doubles.len(), 1, "doubles: {:?}", before.doubles);
+    assert_same_double(&before, &ids, "Made from the same paper.");
+
+    let undone = fx.state.undo_pdf_save(job).expect("undo save");
+    assert_eq!(undone, vec!["electricity-bill_copy.pdf"]);
+    settle(&fx);
+    let after = book(&fx);
+    assert_eq!(after.papers.len(), 1);
+    assert_eq!(total_of(&after), 125_000);
+    assert!(after.doubles.is_empty(), "doubles: {:?}", after.doubles);
+    assert_eq!(
+        after.papers[0].id,
+        shelf_row(&fx, "Bills/2026/electricity-bill.pdf").id
+    );
+}
+
+#[test]
+fn rebuilding_the_index_gives_the_same_money_totals() {
+    let _serial = serial();
+    let fx = fixture("pdf-money-rebuild");
+    let source = bill(&fx);
+    let names = save(
+        &fx,
+        "rebuild-copy",
+        vec![file(
+            "electricity-bill_copy",
+            "Bills/2026",
+            (0..5).map(|index| page(&source, index)).collect(),
+        )],
+    );
+    assert_eq!(names, vec!["electricity-bill_copy.pdf"]);
+    let copied = "Bills/2026/electricity-bill_copy.pdf";
+    give_dates(&fx, &[copied]);
+    let before = book(&fx);
+    assert_eq!(before.papers.len(), 2);
+    assert_eq!(total_of(&before), 125_000);
+    let original_id = shelf_row(&fx, "Bills/2026/electricity-bill.pdf").id;
+    let copy_id = shelf_row(&fx, copied).id;
+    let ids = vec![original_id, copy_id];
+    assert_eq!(
+        assert_same_double(&before, &ids, "Made from the same paper."),
+        original_id
+    );
+
+    let Fixture {
+        _temp,
+        root,
+        app_data,
+        state,
+    } = fx;
+    drop(state);
+    for name in ["index.sqlite3", "index.sqlite3-wal", "index.sqlite3-shm"] {
+        let path = app_data.join(name);
+        match fs::remove_file(&path) {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => panic!("delete {name}: {error}"),
+        }
+    }
+    let trash = FakeTrash::new(_temp.path().join("TestTrash"));
+    let state = Arc::new(AppState::new_with_trash(
+        &app_data,
+        Arc::new(NoEngine),
+        trash,
+    ));
+    state.vault_use_existing(&root).expect("vault opens");
+    state.rebuild_index().expect("rebuild");
+    settle_state(&state);
+    let fx = Fixture {
+        _temp,
+        root,
+        app_data,
+        state,
+    };
+    let after = book(&fx);
+    assert_eq!(after.papers.len(), 2);
+    assert_eq!(total_of(&after), 125_000);
+    let original_after = shelf_row(&fx, "Bills/2026/electricity-bill.pdf").id;
+    let copy_after = shelf_row(&fx, copied).id;
+    let ids_after = vec![original_after, copy_after];
+    assert_eq!(
+        assert_same_double(&after, &ids_after, "Made from the same paper."),
+        original_after
+    );
+}
+
+#[test]
+fn a_damaged_or_newer_source_record_is_reported_and_skipped() {
+    let _serial = serial();
+    let fx = fixture("pdf-money-source-damaged-newer");
+    let source = bill(&fx);
+    let names = save(
+        &fx,
+        "damaged-newer",
+        vec![
+            file(
+                "damaged_copy",
+                "Bills/2026",
+                (0..5).map(|index| page(&source, index)).collect(),
+            ),
+            file(
+                "newer_copy",
+                "Bills/2026",
+                vec![
+                    page(&source, 1),
+                    page(&source, 0),
+                    page(&source, 2),
+                    page(&source, 3),
+                    page(&source, 4),
+                ],
+            ),
+        ],
+    );
+    assert_eq!(names, vec!["damaged_copy.pdf", "newer_copy.pdf"]);
+    let damaged_rel = "Bills/2026/damaged_copy.pdf";
+    let newer_rel = "Bills/2026/newer_copy.pdf";
+    let damaged_id = shelf_row(&fx, damaged_rel).id;
+    let newer_id = shelf_row(&fx, newer_rel).id;
+    let damaged_sha = shelf_row(&fx, damaged_rel).sha256;
+    let newer_sha = shelf_row(&fx, newer_rel).sha256;
+    let source_sha = shelf_row(&fx, "Bills/2026/electricity-bill.pdf").sha256;
+    fs::write(
+        money_sources::record_path(&fx.root, &damaged_sha),
+        b"{not a source record",
+    )
+    .expect("damage record");
+    let newer = serde_json::json!({
+        "version": 2,
+        "sha256": newer_sha,
+        "sources": [source_sha],
+    });
+    fs::write(
+        money_sources::record_path(&fx.root, &newer_sha),
+        serde_json::to_vec(&newer).expect("newer JSON"),
+    )
+    .expect("write newer record");
+
+    let book = fx.state.money_book().expect("money book");
+    assert_eq!(
+        book.papers.len(),
+        1,
+        "only the readable source paper counts: {:?}",
+        book.papers
+    );
+    assert_eq!(
+        total_of(&book),
+        125_000,
+        "a paper whose source record is unreadable is not guessed at"
+    );
+    assert!(book.doubles.is_empty(), "doubles: {:?}", book.doubles);
+    let problems: HashMap<Option<i64>, String> = book
+        .problems
+        .iter()
+        .map(|problem| (problem.id, format!("{}:{}", problem.name, problem.reason)))
+        .collect();
+    assert_eq!(
+        problems.get(&Some(damaged_id)).map(String::as_str),
+        Some("damaged_copy.pdf:damaged")
+    );
+    assert_eq!(
+        problems.get(&Some(newer_id)).map(String::as_str),
+        Some("newer_copy.pdf:newer")
+    );
+    assert_eq!(book.problems.len(), 2, "problems: {:?}", book.problems);
+}
+
+#[test]
+fn a_file_without_a_source_record_still_asks_today_s_question() {
+    let _serial = serial();
+    let fx = fixture("pdf-money-no-source-record");
+    let source = bill(&fx);
+    let names = save(
+        &fx,
+        "old-version-copy",
+        vec![file(
+            "electricity-bill_copy",
+            "Bills/2026",
+            (0..5).map(|index| page(&source, index)).collect(),
+        )],
+    );
+    assert_eq!(names, vec!["electricity-bill_copy.pdf"]);
+    let copied = "Bills/2026/electricity-bill_copy.pdf";
+    give_dates(&fx, &[copied]);
+    let original_id = shelf_row(&fx, "Bills/2026/electricity-bill.pdf").id;
+    let copy_id = shelf_row(&fx, copied).id;
+    let ids = vec![original_id, copy_id];
+    let folded = book(&fx);
+    assert_eq!(folded.papers.len(), 2);
+    assert_eq!(
+        total_of(&folded),
+        125_000,
+        "with its source record it counts once"
+    );
+    assert_eq!(folded.doubles.len(), 1, "doubles: {:?}", folded.doubles);
+    assert_eq!(
+        assert_same_double(&folded, &ids, "Made from the same paper."),
+        original_id
+    );
+
+    let copy_sha = shelf_row(&fx, copied).sha256;
+    assert!(money_sources::remove(&fx.root, &copy_sha).expect("remove source record"));
+    assert!(!source_record_path(&fx, copied).exists());
+    let asked = book(&fx);
+    assert_eq!(
+        asked.papers.len(),
+        2,
+        "without a source record both papers count"
+    );
+    assert_eq!(
+        total_of(&asked),
+        250_000,
+        "a paper saved by 0.3.0 keeps today's open question"
+    );
+    assert_eq!(asked.doubles.len(), 1, "doubles: {:?}", asked.doubles);
+    assert_one_open_double(&asked, ids);
 }
