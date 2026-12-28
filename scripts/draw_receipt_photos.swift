@@ -7,15 +7,18 @@ import UniformTypeIdentifiers
 // Draws the invented Philippine receipt photos used by tests/receipt_photos.rs.
 // Usage: swift scripts/draw_receipt_photos.swift <output-folder>
 // All shops, dates, names, amounts and references are invented. The photos are
-// rendered upright at 3000x4000, then stored as a 4000x3000 raster with EXIF
-// Orientation 6 so every viewer presents them upright. EXIF capture dates are
-// deliberately in December so the tests prove the printed November dates were
-// read by Vision instead of borrowed from the file.
+// drawn in a 3000x4000 coordinate space and rendered natively at 1800x2400
+// pixels, then stored as a 2400x1800 raster with EXIF Orientation 6 so every
+// viewer presents them upright. EXIF capture dates are deliberately in
+// December so the tests prove the printed November dates were read by Vision
+// instead of borrowed from the file.
 
 let W = 3000
 let H = 4000
-let storedW = 4000
-let storedH = 3000
+let displayW = 1800
+let displayH = 2400
+let storedW = 2400
+let storedH = 1800
 
 struct Seeded {
     var state: UInt64
@@ -336,14 +339,14 @@ func drawHardwareInvoice(left: CGFloat, top: CGFloat) {
         ]
         for (index, item) in items.enumerated() {
             let y = top + 765 + CGFloat(index) * 150
-            drawText(item.0, x: x, top: y, font: font("Menlo", 48))
-            drawText(item.1, x: x + 180, top: y, font: font("Menlo", 48))
-            drawText(item.2, x: x, top: y, font: font("Menlo", 48), width: cw, align: "right")
+            drawText(item.0, x: x, top: y, font: font("Helvetica Neue", 48))
+            drawText(item.1, x: x + 180, top: y, font: font("Helvetica Neue", 48))
+            drawText(item.2, x: x, top: y, font: font("Helvetica Neue", 48), width: cw, align: "right")
         }
         rule(top + 1400, x: left + 160, width: width - 320, color: teal, thickness: 3)
-        drawRow("TOTAL", "PHP 571.20", x: x, top: top + 1480, width: cw, font: font("Menlo", 58, bold: true), color: teal)
-        drawRow("CASH", "PHP 600.00", x: x, top: top + 1600, width: cw, font: font("Menlo", 48))
-        drawRow("CHANGE", "PHP 28.80", x: x, top: top + 1695, width: cw, font: font("Menlo", 48))
+        drawRow("TOTAL", "PHP 571.20", x: x, top: top + 1480, width: cw, font: font("Helvetica Neue", 58, bold: true), color: teal)
+        drawRow("CASH", "PHP 600.00", x: x, top: top + 1600, width: cw, font: font("Helvetica Neue", 48))
+        drawRow("CHANGE", "PHP 28.80", x: x, top: top + 1695, width: cw, font: font("Helvetica Neue", 48))
         rule(top + 1810, x: left + 160, width: width - 320, color: teal, thickness: 2)
 
         let fieldFont = font("Helvetica Neue", 46)
@@ -363,12 +366,12 @@ func drawSupermarketThermal(left: CGFloat, top: CGFloat) {
     drawPaper(left: left, top: top, width: width, height: height, color: paper, tilt: 0.85, creaseFraction: 0.86) {
         let x = left + 130
         let cw = width - 260
-        drawCentered("CASA BUENO SUPERMARKET", top: top + 170, font: font("Menlo", 62, bold: true), left: left, width: width)
+        drawCentered("CASA BUENO SUPERMARKET", top: top + 170, font: font("Helvetica Neue", 62, bold: true), left: left, width: width)
         drawCentered("Brgy. Masaya, Sample City", top: top + 275, font: font("Helvetica Neue", 40), color: mutedInk, left: left, width: width)
-        drawCentered("VAT REG TIN 000-123-456-000", top: top + 340, font: font("Menlo", 38), color: mutedInk, left: left, width: width)
-        drawCentered("SALES INVOICE", top: top + 430, font: font("Menlo", 50, bold: true), left: left, width: width)
-        drawCentered("Date: 04 Nov 2026  10:42 AM", top: top + 515, font: font("Menlo", 42), left: left, width: width)
-        drawCentered("OR No. 11042", top: top + 585, font: font("Menlo", 42), left: left, width: width)
+        drawCentered("VAT REG TIN 000-123-456-000", top: top + 340, font: font("Helvetica Neue", 38), color: mutedInk, left: left, width: width)
+        drawCentered("SALES INVOICE", top: top + 430, font: font("Helvetica Neue", 50, bold: true), left: left, width: width)
+        drawCentered("Date: 04 Nov 2026  10:42 AM", top: top + 515, font: font("Helvetica Neue", 42), left: left, width: width)
+        drawCentered("OR No. 11042", top: top + 585, font: font("Helvetica Neue", 42), left: left, width: width)
         rule(top + 665, x: x, width: cw, color: rgb(0.35, 0.35, 0.35), thickness: 3)
         let items: [(String, String)] = [
             ("Rice 5kg", "275.00"),
@@ -377,19 +380,19 @@ func drawSupermarketThermal(left: CGFloat, top: CGFloat) {
             ("Laundry Soap", "60.00"),
         ]
         for (index, item) in items.enumerated() {
-            drawRow(item.0, item.1, x: x, top: top + 735 + CGFloat(index) * 135, width: cw, font: font("Menlo", 48))
+            drawRow(item.0, item.1, x: x, top: top + 735 + CGFloat(index) * 135, width: cw, font: font("Helvetica Neue", 48))
         }
         rule(top + 1320, x: x, width: cw, color: rgb(0.35, 0.35, 0.35), thickness: 3)
-        drawRow("VATable Sales", "491.07", x: x, top: top + 1390, width: cw, font: font("Menlo", 44))
-        drawRow("VAT (12%)", "58.93", x: x, top: top + 1475, width: cw, font: font("Menlo", 44))
+        drawRow("VATable Sales", "491.07", x: x, top: top + 1390, width: cw, font: font("Helvetica Neue", 44))
+        drawRow("VAT (12%)", "58.93", x: x, top: top + 1475, width: cw, font: font("Helvetica Neue", 44))
         rule(top + 1560, x: x, width: cw, color: rgb(0.20, 0.20, 0.20), thickness: 4)
-        drawRow("TOTAL", "PHP 550.00", x: x, top: top + 1630, width: cw, font: font("Menlo", 68, bold: true))
-        drawRow("CASH", "PHP 600.00", x: x, top: top + 1745, width: cw, font: font("Menlo", 48))
-        drawRow("CHANGE", "PHP 50.00", x: x, top: top + 1840, width: cw, font: font("Menlo", 48))
+        drawRow("TOTAL", "PHP 550.00", x: x, top: top + 1630, width: cw, font: font("Helvetica Neue", 68, bold: true))
+        drawRow("CASH", "PHP 600.00", x: x, top: top + 1745, width: cw, font: font("Helvetica Neue", 48))
+        drawRow("CHANGE", "PHP 50.00", x: x, top: top + 1840, width: cw, font: font("Helvetica Neue", 48))
         rule(top + 1930, x: x, width: cw, color: rgb(0.35, 0.35, 0.35), thickness: 3)
-        drawCentered("THANK YOU FOR SHOPPING", top: top + 2010, font: font("Menlo", 44, bold: true), left: left, width: width)
-        drawCentered("This serves as your invoice.", top: top + 2090, font: font("Menlo", 38), left: left, width: width)
-        drawCentered("Keep your receipt.", top: top + 2160, font: font("Menlo", 38), left: left, width: width)
+        drawCentered("THANK YOU FOR SHOPPING", top: top + 2010, font: font("Helvetica Neue", 44, bold: true), left: left, width: width)
+        drawCentered("This serves as your invoice.", top: top + 2090, font: font("Helvetica Neue", 38), left: left, width: width)
+        drawCentered("Keep your receipt.", top: top + 2160, font: font("Helvetica Neue", 38), left: left, width: width)
         drawBarcode(left: left + 420, top: top + 2410, width: 960, height: 190, seed: 20261104)
     }
 }
@@ -531,7 +534,7 @@ func drawOfficialHandwritten(left: CGFloat, top: CGFloat) {
         drawText("TOTAL AMOUNT", x: boxLeft, top: top + 850, font: font("Helvetica Neue", 44, bold: true), color: navy)
         roundedTop(boxLeft, boxTop, boxWidth, boxHeight, radius: 10, fill: rgb(0.992, 0.982, 0.935), stroke: navy, lineWidth: 5)
         withTransform(centerTop: CGPoint(x: boxLeft + boxWidth / 2, y: boxTop + boxHeight / 2), tiltDeg: -3.0) {
-            let handwriting = font("Noteworthy", 148, bold: true)
+            let handwriting = font("Bradley Hand", 148, bold: true)
             drawCentered("₱2,350.00", top: boxTop + 96, font: handwriting, color: rgb(0.05, 0.12, 0.38), left: boxLeft + 30, width: boxWidth - 60)
         }
         drawText("Amount in words: Two thousand three hundred fifty pesos only", x: l, top: top + 1390, font: font("Helvetica Neue", 40, italic: true), color: rgb(0.20, 0.20, 0.24))
@@ -804,8 +807,8 @@ struct PhotoSpec {
 func makePhoto(_ spec: PhotoSpec) -> NSBitmapImageRep {
     let rep = NSBitmapImageRep(
         bitmapDataPlanes: nil,
-        pixelsWide: W,
-        pixelsHigh: H,
+        pixelsWide: displayW,
+        pixelsHigh: displayH,
         bitsPerSample: 8,
         samplesPerPixel: 4,
         hasAlpha: true,
@@ -814,6 +817,8 @@ func makePhoto(_ spec: PhotoSpec) -> NSBitmapImageRep {
         bytesPerRow: 0,
         bitsPerPixel: 0
     )!
+    // Draw with the 3000x4000 coordinates above into an 1800x2400 bitmap so
+    // glyphs are rasterized at the final resolution rather than downscaled.
     rep.size = NSSize(width: W, height: H)
     let context = NSGraphicsContext(bitmapImageRep: rep)!
     NSGraphicsContext.saveGraphicsState()
@@ -847,11 +852,12 @@ func storedLandscape(from upright: NSBitmapImageRep) -> CGImage {
         space: space,
         bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
     )!
-    ctx.interpolationQuality = .high
-    // The upright picture is 3000x4000. Rotate it 90 degrees counter-clockwise
-    // into a 4000x3000 sensor-style raster; EXIF Orientation 6 turns it upright.
+    ctx.interpolationQuality = .none
+    // The upright picture is drawn natively at 1800x2400. Rotate it 90
+    // degrees counter-clockwise into a 2400x1800 raster; EXIF Orientation 6
+    // turns it upright.
     ctx.concatenate(CGAffineTransform(a: 0, b: 1, c: -1, d: 0, tx: CGFloat(storedW), ty: 0))
-    ctx.draw(source, in: CGRect(x: 0, y: 0, width: W, height: H))
+    ctx.draw(source, in: CGRect(x: 0, y: 0, width: displayW, height: displayH))
     return ctx.makeImage()!
 }
 
@@ -873,7 +879,7 @@ func writeJPEG(_ image: CGImage, to url: URL, spec: PhotoSpec) throws {
         kCGImagePropertyTIFFModel: "Sample Phone",
     ]
     let properties: [CFString: Any] = [
-        kCGImageDestinationLossyCompressionQuality: 0.42,
+        kCGImageDestinationLossyCompressionQuality: 0.28,
         kCGImagePropertyOrientation: 6,
         kCGImagePropertyExifDictionary: exif,
         kCGImagePropertyTIFFDictionary: tiff,
@@ -963,6 +969,6 @@ for spec in specs {
     try writeJPEG(stored, to: url, spec: spec)
     let bytes = (try fm.attributesOfItem(atPath: url.path)[.size] as? NSNumber)?.intValue ?? 0
     totalBytes += bytes
-    print("\(spec.file) \(W)x\(H) displayed / \(storedW)x\(storedH) stored / orientation 6 / \(bytes) bytes")
+    print("\(spec.file) \(displayW)x\(displayH) displayed / \(storedW)x\(storedH) stored / orientation 6 / \(bytes) bytes")
 }
 print("total JPEG bytes=\(totalBytes) files=\(specs.count)")

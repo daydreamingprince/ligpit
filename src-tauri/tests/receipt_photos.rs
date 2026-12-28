@@ -2,8 +2,8 @@
 //! saved words -> suggestion -> filing -> Money page.
 //!
 //! All photos are drawn by `scripts/draw_receipt_photos.swift`. They are
-//! 4000x3000 stored rasters with EXIF Orientation 6 so every viewer turns them
-//! upright to 3000x4000. Their EXIF capture dates are in December 2026; every
+//! 2400x1800 stored rasters with EXIF Orientation 6 so every viewer turns them
+//! upright to 1800x2400. Their EXIF capture dates are in December 2026; every
 //! expected date below is printed on the receipt in November 2026.
 
 mod common;
@@ -274,6 +274,18 @@ fn receipt_photos_through_real_vision_and_money_page() {
         on_disk, expected_files,
         "fixture photos should match the table"
     );
+    let fixture_bytes: u64 = expected_files
+        .iter()
+        .map(|file| {
+            std::fs::metadata(fixture_dir().join(file))
+                .expect("fixture size")
+                .len()
+        })
+        .sum();
+    assert!(
+        fixture_bytes <= 1_500_000,
+        "twelve receipt fixtures should be at most 1.5 MB together, got {fixture_bytes} bytes"
+    );
 
     let sources: Vec<String> = PHOTOS
         .iter()
@@ -311,7 +323,7 @@ fn receipt_photos_through_real_vision_and_money_page() {
         let image = decode::decode_image(&root.join(&rel)).expect("decode");
         assert_eq!(
             (image.width(), image.height()),
-            (3000, 4000),
+            (1800, 2400),
             "{} should be turned upright by EXIF orientation",
             photo.file
         );

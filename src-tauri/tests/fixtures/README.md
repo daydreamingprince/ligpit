@@ -44,8 +44,8 @@ personal data.
   a handwritten-like boxed amount, electric and water bills with previous
   balance and due date, an e-wallet payment-sent screenshot with reference, a
   cafe slip with a printed Wi-Fi password, a P-instead-of-₱ slip, and a slip
-  with no currency. Each file is stored as an upright 4000x3000 JPEG with EXIF
-  Orientation 6 (viewers show 3000x4000) and slight phone-photo tilt, uneven
+  with no currency. Each file is stored as an upright 2400x1800 JPEG with EXIF
+  Orientation 6 (viewers show 1800x2400) and slight phone-photo tilt, uneven
   light, a crease and noise; EXIF capture dates are in December 2026 while the
   printed receipt dates are in November 2026. Some carry finder-only QR-like
   marks so the code check answers `CouldNotCheck` without reading a code. They
