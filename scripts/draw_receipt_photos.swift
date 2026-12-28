@@ -394,6 +394,7 @@ func drawSupermarketThermal(left: CGFloat, top: CGFloat) {
         drawCentered("This serves as your invoice.", top: top + 2090, font: font("Helvetica Neue", 38), left: left, width: width)
         drawCentered("Keep your receipt.", top: top + 2160, font: font("Helvetica Neue", 38), left: left, width: width)
         drawBarcode(left: left + 420, top: top + 2410, width: 960, height: 190, seed: 20261104)
+        drawCentered("20261104", top: top + 2630, font: font("Helvetica Neue", 40, bold: true), color: rgb(0.10, 0.10, 0.11), left: left, width: width)
     }
 }
 
@@ -432,7 +433,7 @@ func drawRestaurant(left: CGFloat, top: CGFloat) {
             drawRow(line.0, line.1, x: x, top: top + 1385 + CGFloat(index) * 86, width: cw, font: font("Helvetica Neue", 44))
         }
         rule(top + 1740, x: x, width: cw, color: maroon, thickness: 3)
-        drawRow("TOTAL", "PHP 1,029.60", x: x, top: top + 1805, width: cw, font: font("Helvetica Neue", 64, bold: true), color: maroon)
+        drawRow("TOTAL DUE", "PHP 1,029.60", x: x, top: top + 1805, width: cw, font: font("Helvetica Neue", 64, bold: true), color: maroon)
         drawRow("CASH", "PHP 1,100.00", x: x, top: top + 1920, width: cw, font: font("Helvetica Neue", 50))
         drawRow("CHANGE", "PHP 70.40", x: x, top: top + 2005, width: cw, font: font("Helvetica Neue", 50))
         rule(top + 2090, x: x, width: cw, color: maroon, thickness: 2)
@@ -542,6 +543,7 @@ func drawOfficialHandwritten(left: CGFloat, top: CGFloat) {
         rule(top + 1580, x: l, width: cw, color: navy, thickness: 2)
         drawCentered("Thank you for your business!", top: top + 1680, font: font("Georgia", 48, italic: true), color: navy, left: left, width: width)
         drawCentered("Please keep this receipt.", top: top + 1775, font: font("Helvetica Neue", 38), color: mutedInk, left: left, width: width)
+        drawCentered("004512", top: top + 1905, font: font("Helvetica Neue", 44, bold: true), color: navy, left: left, width: width)
     }
 }
 

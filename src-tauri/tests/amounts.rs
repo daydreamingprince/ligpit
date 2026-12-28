@@ -2891,6 +2891,43 @@ fn deposit_explains_total_and_amount_due_difference() {
 }
 
 #[test]
+fn service_charge_above_total_due_with_matching_base_is_certain() {
+    let got = read_total(
+        "SAMPAGUITA KITCHEN AND GRILL\nOFFICIAL RECEIPT\nOR No. 2047 Date: 07 Nov 2026\n\
+         Sinigang na Hipon 420.00\nLechon Kawali 380.00\nGarlic Rice x3 120.00\nHalo-Halo x2 250.00\n\
+         GROSS SALES 1,170.00\nSENIOR CITIZEN DISCOUNT (20%) -234.00\nNET SALES 936.00\n\
+         SERVICE CHARGE (10%) 93.60\nTOTAL DUE PHP 1,029.60\nCASH PHP 1,100.00\nCHANGE PHP 70.40",
+        DocumentKind::Receipt,
+        &php_ctx(),
+    );
+    assert_eq!(got.total_minor, Some(102960));
+    assert_eq!(got.currency.as_deref(), Some("PHP"));
+    assert!(!got.amount_needs_check);
+}
+
+#[test]
+fn service_charge_above_total_due_without_matching_base_is_marked() {
+    let got = read_total(
+        "SHOP\nService fee 10.00\nNET SALES 80.00\nTOTAL DUE 100.00",
+        DocumentKind::Receipt,
+        &php_ctx(),
+    );
+    assert_eq!(got.total_minor, Some(10000));
+    assert!(got.amount_needs_check);
+}
+
+#[test]
+fn service_charge_before_amount_due_without_matching_base_is_marked() {
+    let got = read_total(
+        "SHOP\nService fee 10.00\nAmount due 100.00",
+        DocumentKind::Receipt,
+        &php_ctx(),
+    );
+    assert_eq!(got.total_minor, Some(10000));
+    assert!(got.amount_needs_check);
+}
+
+#[test]
 fn amount_due_with_fee_and_no_total_is_marked() {
     let got = read_total(
         "SHOP\nAmount due 100.00\nService fee 10.00",

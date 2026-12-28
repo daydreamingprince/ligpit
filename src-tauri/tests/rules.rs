@@ -3100,6 +3100,20 @@ fn hard_table_headers_are_not_item_names() {
 }
 
 #[test]
+fn price_per_liter_header_is_not_an_item() {
+    let fuel = checked_suggest(input(
+        "scan.jpg",
+        "ALON POLARIS FUEL STATION\nBrgy. Masaya, Sample City\nSALES RECEIPT\n\
+         Pump 03  Date: 11 Nov 2026\nDiesel 25.00 L\nPrice/Liter PHP 29.00/L\n\
+         TOTAL PHP 725.00\nCASH PHP 1,000.00\nCHANGE PHP 275.00\n\
+         Thank you for fueling with us!\n",
+    ));
+    assert_eq!(fuel.shelf, Some(ShelfKind::Receipts));
+    assert_ne!(fuel.item.as_deref(), Some("Price/Liter"));
+    assert_eq!(fuel.item, None);
+}
+
+#[test]
 fn hard_bill_titles_survive_valid_id_boilerplate() {
     for (name, text, want_item) in [
         (

@@ -6596,6 +6596,7 @@ fn is_table_header_value(value: &str) -> bool {
         "description",
         "rate",
         "unit",
+        "liter",
         "liters",
         "l",
         "item",

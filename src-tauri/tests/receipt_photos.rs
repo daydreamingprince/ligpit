@@ -34,6 +34,8 @@ struct ExpectedPhoto {
     kind: MoneyDocKind,
     /// Real finder-only marks on the paper make the code check answer CouldNotCheck.
     marked_qr: bool,
+    /// A trailing bare figure leaves the suggested amount for the person to check.
+    needs_check: bool,
     /// Words that must survive code-check cleaning and reach the saved record.
     keep_words: &'static [&'static str],
 }
@@ -49,6 +51,7 @@ const PHOTOS: &[ExpectedPhoto] = &[
         direction: MoneyDirection::Out,
         kind: MoneyDocKind::Receipt,
         marked_qr: false,
+        needs_check: false,
         keep_words: &[
             "TOTAL PHP 571.20",
             "CASH PHP 600.00",
@@ -69,12 +72,14 @@ const PHOTOS: &[ExpectedPhoto] = &[
         direction: MoneyDirection::Out,
         kind: MoneyDocKind::Receipt,
         marked_qr: false,
+        needs_check: true,
         keep_words: &[
             "VATable Sales 491.07",
             "VAT (12%) 58.93",
             "TOTAL PHP 550.00",
             "CASH PHP 600.00",
             "CHANGE PHP 50.00",
+            "20261104",
         ],
     },
     ExpectedPhoto {
@@ -87,10 +92,11 @@ const PHOTOS: &[ExpectedPhoto] = &[
         direction: MoneyDirection::Out,
         kind: MoneyDocKind::Receipt,
         marked_qr: false,
+        needs_check: false,
         keep_words: &[
             "SENIOR CITIZEN DISCOUNT (20%) -234.00",
             "SERVICE CHARGE (10%) 93.60",
-            "TOTAL PHP 1,029.60",
+            "TOTAL DUE PHP 1,029.60",
             "CASH PHP 1,100.00",
             "CHANGE PHP 70.40",
         ],
@@ -105,6 +111,7 @@ const PHOTOS: &[ExpectedPhoto] = &[
         direction: MoneyDirection::Out,
         kind: MoneyDocKind::Receipt,
         marked_qr: true,
+        needs_check: false,
         keep_words: &["TOTAL P319.20", "CASH P500.00", "CHANGE"],
     },
     ExpectedPhoto {
@@ -117,6 +124,7 @@ const PHOTOS: &[ExpectedPhoto] = &[
         direction: MoneyDirection::Out,
         kind: MoneyDocKind::Receipt,
         marked_qr: true,
+        needs_check: false,
         keep_words: &["TOTAL PHP 725.00", "CASH PHP 1,000.00", "CHANGE PHP 275.00"],
     },
     ExpectedPhoto {
@@ -129,11 +137,13 @@ const PHOTOS: &[ExpectedPhoto] = &[
         direction: MoneyDirection::Out,
         kind: MoneyDocKind::Receipt,
         marked_qr: false,
+        needs_check: false,
         keep_words: &[
             "TOTAL AMOUNT",
             "P2,350.00",
             "Amount in words: Two thousand three hundred fifty pesos only",
             "Payment method: Cash",
+            "004512",
         ],
     },
     ExpectedPhoto {
@@ -146,6 +156,7 @@ const PHOTOS: &[ExpectedPhoto] = &[
         direction: MoneyDirection::Out,
         kind: MoneyDocKind::Bill,
         marked_qr: true,
+        needs_check: false,
         keep_words: &[
             "Previous Balance PHP 500.00",
             "Current Charges",
@@ -162,6 +173,7 @@ const PHOTOS: &[ExpectedPhoto] = &[
         direction: MoneyDirection::Out,
         kind: MoneyDocKind::Bill,
         marked_qr: true,
+        needs_check: false,
         keep_words: &[
             "Previous Balance PHP 120.00",
             "Current Charges PHP 565.50",
@@ -178,6 +190,7 @@ const PHOTOS: &[ExpectedPhoto] = &[
         direction: MoneyDirection::Out,
         kind: MoneyDocKind::Receipt,
         marked_qr: false,
+        needs_check: false,
         keep_words: &[
             "PAYMENT RECEIPT",
             "Payment Sent",
@@ -196,6 +209,7 @@ const PHOTOS: &[ExpectedPhoto] = &[
         direction: MoneyDirection::Out,
         kind: MoneyDocKind::Receipt,
         marked_qr: false,
+        needs_check: false,
         keep_words: &[
             "TOTAL P240.00",
             "Free Wi-Fi",
@@ -213,6 +227,7 @@ const PHOTOS: &[ExpectedPhoto] = &[
         direction: MoneyDirection::Out,
         kind: MoneyDocKind::Receipt,
         marked_qr: false,
+        needs_check: false,
         keep_words: &["TOTAL P 200.00", "CASH P 200.00"],
     },
     ExpectedPhoto {
@@ -225,6 +240,7 @@ const PHOTOS: &[ExpectedPhoto] = &[
         direction: MoneyDirection::Out,
         kind: MoneyDocKind::Receipt,
         marked_qr: false,
+        needs_check: false,
         keep_words: &["TOTAL 195.00", "CASH 200.00", "CHANGE 5.00"],
     },
 ];
@@ -396,6 +412,13 @@ fn receipt_photos_through_real_vision_and_money_page() {
             "{} doc kind",
             photo.file
         );
+        if photo.file == "05-fuel-qr-marks.jpg" {
+            assert_eq!(
+                view.item, None,
+                "{} column header is not an item",
+                photo.file
+            );
+        }
         assert!(!view.has_qr_code, "{} suggested as a code", photo.file);
         assert!(
             view.doubtful_fields.is_empty(),
@@ -416,8 +439,8 @@ fn receipt_photos_through_real_vision_and_money_page() {
             "{} suggested direction",
             photo.file
         );
-        assert!(
-            !money.amount_needs_check,
+        assert_eq!(
+            money.amount_needs_check, photo.needs_check,
             "{} suggested needs check",
             photo.file
         );
@@ -492,8 +515,8 @@ fn receipt_photos_through_real_vision_and_money_page() {
             "{} money direction",
             photo.file
         );
-        assert!(
-            !record.amount_needs_check,
+        assert_eq!(
+            record.amount_needs_check, photo.needs_check,
             "{} money needs check",
             photo.file
         );
@@ -581,27 +604,51 @@ fn receipt_photos_through_real_vision_and_money_page() {
             "{} book direction",
             photo.file
         );
-        assert!(!paper.amount_needs_check, "{} book needs check", photo.file);
+        assert_eq!(
+            paper.amount_needs_check, photo.needs_check,
+            "{} book needs check",
+            photo.file
+        );
         assert_eq!(
             paper.drawer.as_deref(),
             Some(photo.shelf),
             "{} book drawer",
             photo.file
         );
+        if photo.file == "05-fuel-qr-marks.jpg" {
+            assert_eq!(
+                paper.item, None,
+                "{} column header is not an item",
+                photo.file
+            );
+        }
     }
+
+    let checking: Vec<_> = book
+        .papers
+        .iter()
+        .filter(|paper| paper.amount_needs_check)
+        .collect();
+    assert_eq!(checking.len(), 1, "one paper needs its amount checked");
+    assert_eq!(
+        checking[0].store.as_deref(),
+        Some("Casa Bueno Supermarket"),
+        "the supermarket receipt with the trailing barcode number needs check"
+    );
 
     let counted: Vec<_> = book
         .papers
         .iter()
         .filter(|paper| {
             paper.currency.is_some()
+                && !paper.amount_needs_check
                 && paper
                     .date
                     .as_deref()
                     .is_some_and(|date| date.starts_with("2026-11"))
         })
         .collect();
-    assert_eq!(counted.len(), 11, "one month counted papers");
+    assert_eq!(counted.len(), 10, "ten month counted papers");
     let php_minor: i64 = counted
         .iter()
         .map(|paper| {
@@ -616,7 +663,7 @@ fn receipt_photos_through_real_vision_and_money_page() {
                 .unwrap()
         })
         .sum();
-    assert_eq!(php_minor, 1_076_550, "November PHP total is 10,765.50");
+    assert_eq!(php_minor, 1_021_550, "November PHP total is 10,215.50");
     let waiting: Vec<_> = book
         .papers
         .iter()
@@ -636,7 +683,7 @@ fn receipt_photos_through_real_vision_and_money_page() {
         "photo tests should finish under 3 minutes, took {elapsed:?}"
     );
     println!(
-        "November PHP total=1076550 minor (10,765.50) counted=11 waiting=1 (195.00, noCurrency) elapsed={elapsed:?}"
+        "November PHP total=1021550 minor (10,215.50) counted=10 checking=1 waiting=1 (195.00, noCurrency) elapsed={elapsed:?}"
     );
 }
 

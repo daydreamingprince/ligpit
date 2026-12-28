@@ -6469,6 +6469,65 @@ fn add_on_amount(
     found
 }
 
+fn service_charge_above_total_due_matches_base(
+    infos: &[LineInfo],
+    chosen_line_index: usize,
+    total_minor: i64,
+    code: &str,
+    exponent: u8,
+    style: SepStyle,
+) -> bool {
+    let Some(chosen_info) = infos.get(chosen_line_index) else {
+        return false;
+    };
+    let chosen_words = line_words(chosen_info);
+    if !has_any_phrase(
+        &chosen_words,
+        &[&["total", "due"], &["total", "amount", "due"]],
+    ) {
+        return false;
+    }
+    let Some((fee, fee_line_index)) = add_on_amount(infos, true, code, exponent, style) else {
+        return false;
+    };
+    if fee <= 0 || fee_line_index >= chosen_line_index {
+        return false;
+    }
+    let Some(base) = total_minor.checked_sub(fee) else {
+        return false;
+    };
+    if base <= 0 {
+        return false;
+    }
+    infos.iter().enumerate().any(|(line_index, info)| {
+        if line_index >= chosen_line_index
+            || line_index == fee_line_index
+            || info.amounts.len() != 1
+            || info.amounts[0].raw.negative
+        {
+            return false;
+        }
+        let words = line_words(info);
+        if line_has_payment_word(&words)
+            || line_has_change_word(&words)
+            || line_has_deposit_word(&words)
+            || line_has_discount_word(&words)
+        {
+            return false;
+        }
+        if info.spans.iter().any(|span| {
+            matches!(
+                span.kind,
+                LabelKind::Total | LabelKind::AmountDue | LabelKind::Excluded
+            )
+        }) || words.iter().any(|word| is_total_word(word))
+        {
+            return false;
+        }
+        parsed_line_value(info, code, exponent, style) == Some(base)
+    })
+}
+
 fn corroborated_grand_total_index(
     infos: &[LineInfo],
     best: &[&LabeledCandidate],
@@ -8490,7 +8549,18 @@ fn read_total_inner(text: &str, kind: DocumentKind, context: &ReadContext<'_>) -
                         }
                     }
                 }
-                if chosen_kind == LabelKind::AmountDue {
+                if chosen_kind == LabelKind::AmountDue
+                    && !service_charge_above_total_due_matches_base(
+                        &infos,
+                        best.first()
+                            .map(|candidate| candidate.line_index)
+                            .unwrap_or(0),
+                        parsed_amount.minor_units,
+                        parse_code,
+                        exponent,
+                        style,
+                    )
+                {
                     amount_due_with_fee = true;
                 }
             }
