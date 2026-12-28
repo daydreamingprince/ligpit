@@ -6,6 +6,33 @@ Version numbers follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html
 
 ## [Unreleased]
 
+## [0.3.1] - 2026-12-28
+
+A repair for receipts with a PWD line, common in the Philippines. Your folder and your papers stay where they are. If you turned on checking for new versions, Ligpit offers this one to you. Otherwise, [download it](https://github.com/daydreamingprince/ligpit/blob/main/docs/install.md) and install it over the old one.
+
+### Repairs
+
+- On a receipt, PWD means person with disability, but Ligpit could take it for a password and leave that line out of the words it saves. The line after it, sometimes the total, could go missing too. Ligpit now keeps them.
+- Wi-Fi passwords printed on a receipt are still left out when Ligpit cannot rule out a QR code.
+
+### Known problems
+
+- Ligpit can guess wrong. Read the sentence before you press Enter, above all the date and the amount.
+- The Mac version needs an Apple Silicon Mac with macOS 13 or later.
+- I have not tried the Windows version by hand yet. Automated checks build and test it.
+- Ligpit is unsigned, so your computer warns you the first time you open it, and may warn you again after an update.
+- Updating inside the app was tried by hand on a Mac, not yet on Windows.
+- Notices come only while Ligpit is running.
+- On a Mac, the first photo can take a few minutes, and reading sometimes pauses. You can file by hand while you wait.
+- Locked PDFs are not read. You can still name them and file them, or save a copy without the password in PDF pages.
+- There is no button to change your folder yet. The Help page says how.
+- Some PDFs are built in a way that Ligpit cannot take pages out of safely. It says so and saves nothing.
+- PDF pages opens files up to 128 MB and 5,000 pages.
+- Shrinking, cleaning up, signing and blacking out PDFs are not in this version, and neither is the Money page.
+- A receipt that an earlier version already read may still miss a line. Open the paper and press Read it again.
+
+Ligpit is free, and it will stay free. Salamat for trying it.
+
 ## [0.3.0] - 2026-12-28
 
 Two big things are new: send a photo from your phone, and work with the pages of a PDF. Your folder and your papers stay where they are. If you turned on checking for new versions, Ligpit offers this one to you. Otherwise, [download it](https://github.com/daydreamingprince/ligpit/blob/main/docs/install.md) and install it over the old one.
@@ -204,6 +231,8 @@ Kumusta! This is the first version of Ligpit. It is an early preview, so please 
 Ligpit is free, and it will stay free. Salamat for trying it.
 
 [Unreleased]: https://github.com/daydreamingprince/ligpit/commits/main
+[0.3.1]: https://github.com/daydreamingprince/ligpit/releases/tag/v0.3.1
+[0.3.0]: https://github.com/daydreamingprince/ligpit/releases/tag/v0.3.0
 [0.2.1]: https://github.com/daydreamingprince/ligpit/releases/tag/v0.2.1
 [0.2.0]: https://github.com/daydreamingprince/ligpit/releases/tag/v0.2.0
 [0.1.0]: https://github.com/daydreamingprince/ligpit/releases/tag/v0.1.0

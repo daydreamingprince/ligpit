@@ -30,10 +30,45 @@
 <p>Every change you would notice, newest first, in plain words. Each version you can download gets its own entry here, with its date.</p>
 <p>Version numbers follow <a href="https://semver.org/spec/v2.0.0.html">Semantic Versioning</a>, and the layout follows <a href="https://keepachangelog.com/en/1.1.0/">Keep a Changelog</a>.</p>
 </div>
+<article class="entry" id="v0-3-1">
+<div class="margin" aria-hidden="true"><p class="stamp released">28 Dec 2026<small>version 0.3.1</small></p></div>
+<div class="body">
+<h2>Version 0.3.1<span class="sr">, 28 December 2026</span></h2>
+<p>A repair for receipts with a PWD line, common in the Philippines. Your folder and your papers stay where they are. If you turned on checking for new versions, Ligpit offers this one to you. Otherwise, <a href="https://github.com/daydreamingprince/ligpit/blob/main/docs/install.md">download it</a> and install it over the old one.</p>
+<p class="jumps"><a href="#v0-3-1-repairs">Repairs <span>2</span></a> <a class="known" href="#v0-3-1-known-problems">Known problems <span>13</span></a></p>
+<section class="section">
+<h3 id="v0-3-1-repairs">Repairs</h3>
+<ul>
+<li>On a receipt, PWD means person with disability, but Ligpit could take it for a password and leave that line out of the words it saves. The line after it, sometimes the total, could go missing too. Ligpit now keeps them.</li>
+<li>Wi-Fi passwords printed on a receipt are still left out when Ligpit cannot rule out a QR code.</li>
+</ul>
+</section>
+<section class="section known">
+<h3 id="v0-3-1-known-problems">Known problems</h3>
+<ul>
+<li>Ligpit can guess wrong. Read the sentence before you press Enter, above all the date and the amount.</li>
+<li>The Mac version needs an Apple Silicon Mac with macOS 13 or later.</li>
+<li>I have not tried the Windows version by hand yet. Automated checks build and test it.</li>
+<li>Ligpit is unsigned, so your computer warns you the first time you open it, and may warn you again after an update.</li>
+<li>Updating inside the app was tried by hand on a Mac, not yet on Windows.</li>
+<li>Notices come only while Ligpit is running.</li>
+<li>On a Mac, the first photo can take a few minutes, and reading sometimes pauses. You can file by hand while you wait.</li>
+<li>Locked PDFs are not read. You can still name them and file them, or save a copy without the password in PDF pages.</li>
+<li>There is no button to change your folder yet. The Help page says how.</li>
+<li>Some PDFs are built in a way that Ligpit cannot take pages out of safely. It says so and saves nothing.</li>
+<li>PDF pages opens files up to 128 MB and 5,000 pages.</li>
+<li>Shrinking, cleaning up, signing and blacking out PDFs are not in this version, and neither is the Money page.</li>
+<li>A receipt that an earlier version already read may still miss a line. Open the paper and press Read it again.</li>
+</ul>
+</section>
+<p>Ligpit is free, and it will stay free. Salamat for trying it.</p>
+</div>
+</article>
 <article class="entry" id="v0-3-0">
 <div class="margin" aria-hidden="true"><p class="stamp released">28 Dec 2026<small>version 0.3.0</small></p></div>
 <div class="body">
-<h2>Version 0.3.0<span class="sr">, 28 December 2026</span></h2>
+<details>
+<summary><h2>Version 0.3.0<span class="sr">, 28 December 2026</span></h2></summary>
 <p>Two big things are new: send a photo from your phone, and work with the pages of a PDF. Your folder and your papers stay where they are. If you turned on checking for new versions, Ligpit offers this one to you. Otherwise, <a href="https://github.com/daydreamingprince/ligpit/blob/main/docs/install.md">download it</a> and install it over the old one.</p>
 <p class="jumps"><a href="#v0-3-0-what-you-can-do">What you can do <span>10</span></a> <a href="#v0-3-0-repairs">Repairs <span>9</span></a> <a class="known" href="#v0-3-0-known-problems">Known problems <span>12</span></a></p>
 <section class="section">
@@ -88,6 +123,7 @@
 </ul>
 </section>
 <p>Ligpit is free, and it will stay free. Salamat for trying it.</p>
+</details>
 </div>
 </article>
 <article class="entry" id="v0-2-1">

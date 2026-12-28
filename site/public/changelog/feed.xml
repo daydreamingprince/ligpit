@@ -8,6 +8,39 @@
 <updated>2026-12-28T00:00:00Z</updated>
 <author><name>Ligpit</name></author>
 <entry>
+<title>Version 0.3.1</title>
+<id>https://ligpit.princegrivialde.dev/changelog/#v0-3-1</id>
+<link href="https://ligpit.princegrivialde.dev/changelog/#v0-3-1"/>
+<updated>2026-12-28T00:00:00Z</updated>
+<content type="html">&lt;p&gt;A repair for receipts with a PWD line, common in the Philippines. Your folder and your papers stay where they are. If you turned on checking for new versions, Ligpit offers this one to you. Otherwise, &lt;a href=&quot;https://github.com/daydreamingprince/ligpit/blob/main/docs/install.md&quot;&gt;download it&lt;/a&gt; and install it over the old one.&lt;/p&gt;
+&lt;section class=&quot;section&quot;&gt;
+&lt;h3&gt;Repairs&lt;/h3&gt;
+&lt;ul&gt;
+&lt;li&gt;On a receipt, PWD means person with disability, but Ligpit could take it for a password and leave that line out of the words it saves. The line after it, sometimes the total, could go missing too. Ligpit now keeps them.&lt;/li&gt;
+&lt;li&gt;Wi-Fi passwords printed on a receipt are still left out when Ligpit cannot rule out a QR code.&lt;/li&gt;
+&lt;/ul&gt;
+&lt;/section&gt;
+&lt;section class=&quot;section known&quot;&gt;
+&lt;h3&gt;Known problems&lt;/h3&gt;
+&lt;ul&gt;
+&lt;li&gt;Ligpit can guess wrong. Read the sentence before you press Enter, above all the date and the amount.&lt;/li&gt;
+&lt;li&gt;The Mac version needs an Apple Silicon Mac with macOS 13 or later.&lt;/li&gt;
+&lt;li&gt;I have not tried the Windows version by hand yet. Automated checks build and test it.&lt;/li&gt;
+&lt;li&gt;Ligpit is unsigned, so your computer warns you the first time you open it, and may warn you again after an update.&lt;/li&gt;
+&lt;li&gt;Updating inside the app was tried by hand on a Mac, not yet on Windows.&lt;/li&gt;
+&lt;li&gt;Notices come only while Ligpit is running.&lt;/li&gt;
+&lt;li&gt;On a Mac, the first photo can take a few minutes, and reading sometimes pauses. You can file by hand while you wait.&lt;/li&gt;
+&lt;li&gt;Locked PDFs are not read. You can still name them and file them, or save a copy without the password in PDF pages.&lt;/li&gt;
+&lt;li&gt;There is no button to change your folder yet. The Help page says how.&lt;/li&gt;
+&lt;li&gt;Some PDFs are built in a way that Ligpit cannot take pages out of safely. It says so and saves nothing.&lt;/li&gt;
+&lt;li&gt;PDF pages opens files up to 128 MB and 5,000 pages.&lt;/li&gt;
+&lt;li&gt;Shrinking, cleaning up, signing and blacking out PDFs are not in this version, and neither is the Money page.&lt;/li&gt;
+&lt;li&gt;A receipt that an earlier version already read may still miss a line. Open the paper and press Read it again.&lt;/li&gt;
+&lt;/ul&gt;
+&lt;/section&gt;
+&lt;p&gt;Ligpit is free, and it will stay free. Salamat for trying it.&lt;/p&gt;</content>
+</entry>
+<entry>
 <title>Version 0.3.0</title>
 <id>https://ligpit.princegrivialde.dev/changelog/#v0-3-0</id>
 <link href="https://ligpit.princegrivialde.dev/changelog/#v0-3-0"/>

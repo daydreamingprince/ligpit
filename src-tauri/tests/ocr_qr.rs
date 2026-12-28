@@ -798,6 +798,27 @@ impl Drop for FaultGuard {
     }
 }
 
+fn import_text_image(
+    label: &str,
+    text: &str,
+    image: &RgbImage,
+) -> (tempfile::TempDir, AppState, i64) {
+    let temp = temp_dir(&format!("ligpit-qr-pwd-{label}"));
+    let app_data = temp.path().join("app-data");
+    let vault_root = temp.path().join("Vault");
+    let engine = TextEngine::new(text);
+    let state = AppState::new(&app_data, engine);
+    state.vault_choose(&vault_root).expect("choose vault");
+    let source = temp.path().join("sample.png");
+    write_file(&source, &png_bytes(image));
+    let imported = state
+        .import_paths(vec![source.to_string_lossy().into_owned()])
+        .expect("import");
+    let id = imported[0].id.expect("id");
+    assert!(state.wait_until_ocr_idle(WAIT_TIMEOUT));
+    (temp, state, id)
+}
+
 // ---------------------------------------------------------------------------
 // Reading tests
 // ---------------------------------------------------------------------------
@@ -4490,6 +4511,655 @@ fn mixed_pdf_with_unsure_page_and_wifi_code_keeps_words_and_drops_password() {
     assert!(!raw.contains("MixedPageOne42"), "{raw}");
     assert!(!raw.contains("MixedPageTwo84"), "{raw}");
     assert!(!raw.contains(wifi_secret), "{raw}");
+}
+
+#[test]
+fn unsure_scan_keeps_pwd_discount_id_and_person_lines_and_lines_after_them() {
+    let _serial = serial();
+    let _fault_guard = FaultGuard;
+    let text = [
+        "SAMPLE RECEIPT",
+        "SC/PWD Discount",
+        "After SC PWD Discount",
+        "PWD Discount:",
+        "After PWD Discount",
+        "PWD ID No:",
+        "After PWD ID",
+        "Less: PWD 20%",
+        "After Less PWD",
+        "Senior/PWD Disc",
+        "After Senior PWD",
+        "SC/PWD/NAAC/SP",
+        "After SC PWD NAAC SP",
+        "Less SC-PWD",
+        "After Less SC PWD",
+        "SC / PWD ID No.",
+        "After SC spaced PWD ID",
+        "TIN / PWD ID",
+        "After TIN PWD ID",
+        "PWD Name:",
+        "After PWD Name",
+        "Scpwd Disc",
+        "After Scpwd Disc",
+        "PWD:",
+        "After bare PWD",
+        "pwd:",
+        "After lower pwd",
+        "PW:",
+        "After bare PW",
+        "Thank you",
+    ]
+    .join("\n");
+    let image = RgbImage::from_pixel(137, 89, Rgb([240, 240, 240]));
+    ligpit_lib::qr_detect::testing::clear();
+    ligpit_lib::qr_detect::testing::fail_size(137, 89, ligpit_lib::qr_detect::DetectError::TooSlow);
+    ligpit_lib::qr_detect::testing::fail_size(69, 45, ligpit_lib::qr_detect::DetectError::TooSlow);
+    let (_temp, state, id) = import_text_image("pwd-kept-receipt", &text, &image);
+    let preview = state.get_preview_text(id).expect("preview");
+    assert_eq!(preview.state, OcrState::Done);
+    assert_eq!(preview.text, text);
+    assert_eq!(state.search("After PWD Name").expect("search").len(), 1);
+    assert_eq!(state.search("After bare PWD").expect("search").len(), 1);
+}
+
+#[test]
+fn unsure_scan_keeps_pwd_lines_with_discount_or_person_signs_near_network_words() {
+    let _serial = serial();
+    let _fault_guard = FaultGuard;
+    let text = [
+        "Sample counter",
+        "WiFi PWD SC",
+        "After sc",
+        "Wi-Fi PW senior",
+        "After senior",
+        "WLAN PWD osca",
+        "After osca",
+        "Network PW naac",
+        "After naac",
+        "SSID PWD solo parent",
+        "After solo parent",
+        "Internet PW discount",
+        "After discount",
+        "Router PWD disc",
+        "After disc",
+        "Hotspot PW less",
+        "After less",
+        "WiFi PWD id",
+        "After id",
+        "WiFi PW name",
+        "After name",
+        "WiFi PWD signature",
+        "After signature",
+        "WiFi PW vat",
+        "After vat",
+        "WiFi PWD exempt",
+        "After exempt",
+        "WiFi PW 20%",
+        "After percent",
+        "Network",
+        "PWD senior citizen",
+        "After senior context",
+        "End",
+    ]
+    .join("\n");
+    let image = RgbImage::from_pixel(137, 89, Rgb([240, 240, 240]));
+    ligpit_lib::qr_detect::testing::clear();
+    ligpit_lib::qr_detect::testing::fail_size(137, 89, ligpit_lib::qr_detect::DetectError::TooSlow);
+    ligpit_lib::qr_detect::testing::fail_size(69, 45, ligpit_lib::qr_detect::DetectError::TooSlow);
+    let (_temp, state, id) = import_text_image("pwd-discount-signs", &text, &image);
+    let preview = state.get_preview_text(id).expect("preview");
+    assert_eq!(preview.state, OcrState::Done);
+    assert_eq!(preview.text, text);
+}
+
+#[test]
+fn unsure_scan_keeps_bare_pwd_and_pw_without_network_context_and_keeps_next_line() {
+    let _serial = serial();
+    let _fault_guard = FaultGuard;
+    let text = [
+        "Receipt note",
+        "PWD: public note one",
+        "PW: public note two",
+        "pw: public note three",
+        "pw = public note four",
+        "PWD:",
+        "next safe line",
+        "Pw: mixed case note",
+        "After mixed",
+        "Thank you",
+    ]
+    .join("\n");
+    let image = RgbImage::from_pixel(137, 89, Rgb([240, 240, 240]));
+    ligpit_lib::qr_detect::testing::clear();
+    ligpit_lib::qr_detect::testing::fail_size(137, 89, ligpit_lib::qr_detect::DetectError::TooSlow);
+    ligpit_lib::qr_detect::testing::fail_size(69, 45, ligpit_lib::qr_detect::DetectError::TooSlow);
+    let (_temp, state, id) = import_text_image("pwd-kept-bare", &text, &image);
+    let preview = state.get_preview_text(id).expect("preview");
+    assert_eq!(preview.state, OcrState::Done);
+    assert_eq!(preview.text, text);
+}
+
+#[test]
+fn unsure_scan_hides_bare_pwd_and_pw_near_every_network_sign() {
+    let _serial = serial();
+    let _fault_guard = FaultGuard;
+    let text = [
+        "Safe start",
+        "wifi PWD: HiddenNetOne",
+        "Keep one",
+        "wi-fi pwd: HiddenNetTwo",
+        "Keep two",
+        "wi fi PW: HiddenNetThree",
+        "Keep three",
+        "wlan pw = HiddenNetFour",
+        "Keep four",
+        "network pw: HiddenNetFive",
+        "Keep five",
+        "ssid PWD: HiddenNetSix",
+        "Keep six",
+        "internet PWD: HiddenNetSeven",
+        "Keep seven",
+        "router pw = HiddenNetEight",
+        "Keep eight",
+        "hotspot PWD: HiddenNetNine",
+        "Keep nine",
+        "Safe end",
+        "Bare PWD: PublicNote",
+        "After bare note",
+    ]
+    .join("\n");
+    let expected = [
+        "Safe start",
+        "Keep one",
+        "Keep two",
+        "Keep three",
+        "Keep four",
+        "Keep five",
+        "Keep six",
+        "Keep seven",
+        "Keep eight",
+        "Keep nine",
+        "Safe end",
+        "Bare PWD: PublicNote",
+        "After bare note",
+    ]
+    .join("\n");
+    let image = RgbImage::from_pixel(137, 89, Rgb([240, 240, 240]));
+    ligpit_lib::qr_detect::testing::clear();
+    ligpit_lib::qr_detect::testing::fail_size(137, 89, ligpit_lib::qr_detect::DetectError::TooSlow);
+    ligpit_lib::qr_detect::testing::fail_size(69, 45, ligpit_lib::qr_detect::DetectError::TooSlow);
+    let (_temp, state, id) = import_text_image("pwd-network-signs", &text, &image);
+    let preview = state.get_preview_text(id).expect("preview");
+    assert_eq!(preview.state, OcrState::Done);
+    assert_eq!(preview.text, expected);
+}
+
+#[test]
+fn unsure_scan_uses_two_previous_and_next_non_empty_lines_for_network_context() {
+    let _serial = serial();
+    let _fault_guard = FaultGuard;
+    let text = [
+        "Safe start",
+        "SSID: Sample Cafe",
+        "PWD: HiddenPrevOne",
+        "Keep prev one",
+        "Flush one",
+        "Flush two",
+        "Flush three",
+        "Router setup",
+        "Note between",
+        "PW: HiddenPrevTwo",
+        "Keep prev two",
+        "Flush four",
+        "Flush five",
+        "Flush six",
+        "Internet",
+        "",
+        "PWD: HiddenPrevBlank",
+        "Keep blank prev",
+        "Flush seven",
+        "Flush eight",
+        "Flush nine",
+        "SSID: Cafe",
+        "PWD:",
+        "HiddenContinuation",
+        "Keep continuation",
+        "Flush ten",
+        "Flush eleven",
+        "Flush twelve",
+        "Before next",
+        "PWD: HiddenNext",
+        "WLAN",
+        "Keep next",
+        "Flush thirteen",
+        "Flush fourteen",
+        "Flush fifteen",
+        "Before next blank",
+        "pw: HiddenNextBlank",
+        "",
+        "Wi-Fi",
+        "Keep next blank",
+        "Flush sixteen",
+        "Flush seventeen",
+        "Flush eighteen",
+        "Before equals",
+        "pw = HiddenNextEquals",
+        "Hotspot",
+        "Keep equals",
+        "Flush nineteen",
+        "Flush twenty",
+        "Flush twentyone",
+        "WiFi",
+        "Neutral one",
+        "Neutral two",
+        "PWD: SafeTooFar",
+        "Keep too far",
+        "Flush twentytwo",
+        "Flush twentythree",
+        "Flush twentyfour",
+        "PWD: SafeNextTooFar",
+        "Neutral next",
+        "WiFi",
+        "Keep next too far",
+        "Safe end",
+    ]
+    .join("\n");
+    let expected = [
+        "Safe start",
+        "SSID: Sample Cafe",
+        "Keep prev one",
+        "Flush one",
+        "Flush two",
+        "Flush three",
+        "Router setup",
+        "Note between",
+        "Keep prev two",
+        "Flush four",
+        "Flush five",
+        "Flush six",
+        "Internet",
+        "",
+        "Keep blank prev",
+        "Flush seven",
+        "Flush eight",
+        "Flush nine",
+        "SSID: Cafe",
+        "Keep continuation",
+        "Flush ten",
+        "Flush eleven",
+        "Flush twelve",
+        "Before next",
+        "WLAN",
+        "Keep next",
+        "Flush thirteen",
+        "Flush fourteen",
+        "Flush fifteen",
+        "Before next blank",
+        "",
+        "Wi-Fi",
+        "Keep next blank",
+        "Flush sixteen",
+        "Flush seventeen",
+        "Flush eighteen",
+        "Before equals",
+        "Hotspot",
+        "Keep equals",
+        "Flush nineteen",
+        "Flush twenty",
+        "Flush twentyone",
+        "WiFi",
+        "Neutral one",
+        "Neutral two",
+        "PWD: SafeTooFar",
+        "Keep too far",
+        "Flush twentytwo",
+        "Flush twentythree",
+        "Flush twentyfour",
+        "PWD: SafeNextTooFar",
+        "Neutral next",
+        "WiFi",
+        "Keep next too far",
+        "Safe end",
+    ]
+    .join("\n");
+    let image = RgbImage::from_pixel(137, 89, Rgb([240, 240, 240]));
+    ligpit_lib::qr_detect::testing::clear();
+    ligpit_lib::qr_detect::testing::fail_size(137, 89, ligpit_lib::qr_detect::DetectError::TooSlow);
+    ligpit_lib::qr_detect::testing::fail_size(69, 45, ligpit_lib::qr_detect::DetectError::TooSlow);
+    let (_temp, state, id) = import_text_image("pwd-network-context", &text, &image);
+    let preview = state.get_preview_text(id).expect("preview");
+    assert_eq!(preview.state, OcrState::Done);
+    assert_eq!(preview.text, expected);
+}
+
+#[test]
+fn unsure_scan_hides_strong_password_names_in_any_form_without_network_context() {
+    let _serial = serial();
+    let _fault_guard = FaultGuard;
+    let text = [
+        "Before strong",
+        "Password: StrongHiddenOne",
+        "Keep one",
+        "Pass Phrase: StrongHiddenTwo",
+        "Keep two",
+        "Pass Word = StrongHiddenThree",
+        "Keep three",
+        "Passcode StrongHiddenFour",
+        "Keep four",
+        "Pass Code: StrongHiddenFive",
+        "Keep five",
+        "pass: StrongHiddenSix",
+        "Keep six",
+        "pass = StrongHiddenSeven",
+        "Keep seven",
+        "pass is StrongHiddenEight",
+        "Keep eight",
+        "Network password:",
+        "StrongNextLine",
+        "Keep nine",
+        "Safe end",
+    ]
+    .join("\n");
+    let expected = [
+        "Before strong",
+        "Keep one",
+        "Keep two",
+        "Keep three",
+        "Keep four",
+        "Keep five",
+        "Keep six",
+        "Keep seven",
+        "Keep eight",
+        "Keep nine",
+        "Safe end",
+    ]
+    .join("\n");
+    let image = RgbImage::from_pixel(137, 89, Rgb([240, 240, 240]));
+    ligpit_lib::qr_detect::testing::clear();
+    ligpit_lib::qr_detect::testing::fail_size(137, 89, ligpit_lib::qr_detect::DetectError::TooSlow);
+    ligpit_lib::qr_detect::testing::fail_size(69, 45, ligpit_lib::qr_detect::DetectError::TooSlow);
+    let (_temp, state, id) = import_text_image("pwd-strong-names", &text, &image);
+    let preview = state.get_preview_text(id).expect("preview");
+    assert_eq!(preview.state, OcrState::Done);
+    assert_eq!(preview.text, expected);
+}
+
+#[test]
+fn unsure_scan_pwd_discount_and_id_before_total_keep_lines_and_read_amount() {
+    let _serial = serial();
+    let _fault_guard = FaultGuard;
+    let image = RgbImage::from_pixel(137, 89, Rgb([240, 240, 240]));
+    for (label, text) in [
+        (
+            "pwd-discount",
+            "SAMPLE RECEIPT\nPWD Discount:\n\nTOTAL 237.00\nCASH 250.00\nCHANGE 13.00",
+        ),
+        (
+            "sc-pwd-id",
+            "SAMPLE RECEIPT\nSC/PWD ID No:\nTOTAL 237.00\nCASH 250.00\nCHANGE 13.00",
+        ),
+    ] {
+        ligpit_lib::qr_detect::testing::clear();
+        ligpit_lib::qr_detect::testing::fail_size(
+            137,
+            89,
+            ligpit_lib::qr_detect::DetectError::TooSlow,
+        );
+        ligpit_lib::qr_detect::testing::fail_size(
+            69,
+            45,
+            ligpit_lib::qr_detect::DetectError::TooSlow,
+        );
+        let (temp, state, id) = import_text_image(label, text, &image);
+        let preview = state.get_preview_text(id).expect("preview");
+        assert_eq!(preview.state, OcrState::Done, "{label}");
+        assert_eq!(preview.text, text, "{label}");
+        assert!(preview.text.contains("TOTAL 237.00"), "{label}");
+        state
+            .file_file(
+                id,
+                FileEdits {
+                    shelf: Some("Receipts".to_string()),
+                    ..FileEdits::default()
+                },
+            )
+            .expect("file receipt");
+        assert!(state.wait_until_money_idle(WAIT_TIMEOUT), "{label}");
+        let file = state.get_file(id).expect("file");
+        let record = money::read(&temp.path().join("Vault"), &file.sha256)
+            .expect("money read")
+            .expect("money record");
+        assert_eq!(record.total_minor.as_deref(), Some("23700"), "{label}");
+        ligpit_lib::qr_detect::testing::clear();
+    }
+}
+
+#[test]
+fn unsure_scan_keeps_ocr_spaced_pwd_discount_lines_and_hides_spaced_network_passwords() {
+    let _serial = serial();
+    let _fault_guard = FaultGuard;
+    let text = [
+        "   SAMPLE RECEIPT",
+        "   Wi  Fi",
+        "\tpwd : HiddenSpaceOne",
+        "  Keep one",
+        "     SSID:   Cafe",
+        "",
+        "\tPWD:\tHiddenSpaceTwo",
+        "  Keep two",
+        "\tSSID:\tCafe",
+        "  PWD : HiddenSpaceThree",
+        "  Keep three",
+        "  Wi-Fi\tpwd: HiddenSpaceFour",
+        "  Keep four",
+        "  Pass Phrase: HiddenSpaceFive",
+        "  Keep five",
+        "  Pass  Code : HiddenSpaceSix",
+        "  Keep six",
+        "  \tSC / PWD \t Discount :\t",
+        "  Keep seven",
+        "  \tPWD   ID   No:\t",
+        "  Keep eight",
+        "  \tPWD  Name :\t",
+        "  Keep nine",
+        "Safe end",
+    ]
+    .join("\n");
+    let expected = [
+        "   SAMPLE RECEIPT",
+        "   Wi  Fi",
+        "  Keep one",
+        "     SSID:   Cafe",
+        "",
+        "  Keep two",
+        "\tSSID:\tCafe",
+        "  Keep three",
+        "  Keep four",
+        "  Keep five",
+        "  Keep six",
+        "  \tSC / PWD \t Discount :\t",
+        "  Keep seven",
+        "  \tPWD   ID   No:\t",
+        "  Keep eight",
+        "  \tPWD  Name :\t",
+        "  Keep nine",
+        "Safe end",
+    ]
+    .join("\n");
+    let image = RgbImage::from_pixel(137, 89, Rgb([240, 240, 240]));
+    ligpit_lib::qr_detect::testing::clear();
+    ligpit_lib::qr_detect::testing::fail_size(137, 89, ligpit_lib::qr_detect::DetectError::TooSlow);
+    ligpit_lib::qr_detect::testing::fail_size(69, 45, ligpit_lib::qr_detect::DetectError::TooSlow);
+    let (_temp, state, id) = import_text_image("pwd-ocr-spacing", &text, &image);
+    let preview = state.get_preview_text(id).expect("preview");
+    assert_eq!(preview.state, OcrState::Done);
+    assert_eq!(preview.text, expected);
+}
+
+#[test]
+fn wifi_code_with_pwd_keeps_discount_id_person_lines_and_hides_bare_pwd_and_pw() {
+    let _serial = serial();
+    let wifi_secret = "WIFIPWDEXAMPLE7741";
+    let payload = format!("WIFI:T:WPA;S:SampleCafe;P:{wifi_secret};;");
+    let picture = square_qr_page(&payload, 6);
+    let hidden_inline = "HiddenInlinePwd8841";
+    let hidden_bare = "HiddenBarePwd8842";
+    let hidden_bare_pw = "HiddenBarePw8843";
+    let hidden_leading = "HiddenLeadingPw8844";
+    let text = [
+        "Sample Cafe Home".to_string(),
+        format!("Wi-Fi pwd: {hidden_inline}"),
+        "SSID: Sample Cafe".to_string(),
+        format!("PWD: {hidden_bare}"),
+        format!("PW: {hidden_bare_pw}"),
+        format!("pw = {hidden_leading}"),
+        "SC/PWD Discount".to_string(),
+        "PWD Discount:".to_string(),
+        "PWD ID No:".to_string(),
+        "Less: PWD 20%".to_string(),
+        "Senior/PWD Disc".to_string(),
+        "SC/PWD/NAAC/SP".to_string(),
+        "PWD Name:".to_string(),
+        "Scpwd Disc".to_string(),
+        "Solo Parent PWD".to_string(),
+        "TIN / PWD ID".to_string(),
+        "PWD:".to_string(),
+        "After bare label".to_string(),
+        "Keep this line".to_string(),
+    ]
+    .join("\n");
+    let expected = [
+        "Sample Cafe Home",
+        "SSID: Sample Cafe",
+        "SC/PWD Discount",
+        "PWD Discount:",
+        "PWD ID No:",
+        "Less: PWD 20%",
+        "Senior/PWD Disc",
+        "SC/PWD/NAAC/SP",
+        "PWD Name:",
+        "Scpwd Disc",
+        "Solo Parent PWD",
+        "TIN / PWD ID",
+        "After bare label",
+        "Keep this line",
+    ]
+    .join("\n");
+    let (_temp, state, id) = import_text_image("wifi-pwd-mix", &text, &picture);
+    let preview = state.get_preview_text(id).expect("preview");
+    assert_eq!(preview.state, OcrState::Done);
+    assert_eq!(preview.text, expected);
+    for hidden in [hidden_inline, hidden_bare, hidden_bare_pw, hidden_leading] {
+        assert!(!preview.text.contains(hidden), "{hidden}: {}", preview.text);
+        assert!(state.search(hidden).expect("search hidden").is_empty());
+    }
+    assert_eq!(
+        state.search("Keep this line").expect("search kept").len(),
+        1
+    );
+}
+
+#[test]
+fn mixed_pdf_with_unsure_page_and_wifi_code_keeps_pwd_discount_lines_and_hides_bare_pwd() {
+    let _serial = serial();
+    let _fault_guard = FaultGuard;
+    let temp = temp_dir("ligpit-qr-pwd-mixed-pdf-unsure");
+    let app_data = temp.path().join("app-data");
+    let vault_root = temp.path().join("Vault");
+    let wifi_secret = "MIXEDPDFPWDPROOF9921";
+    let hidden_pwd = "UnsureHiddenWifiOne";
+    let hidden_pw = "UnsureHiddenWifiTwo";
+    let payload = format!("WIFI:T:WPA;S:MixedPwdNet;P:{wifi_secret};;");
+    let wifi_picture = square_qr_page(&payload, 6);
+    let blank_picture = RgbImage::from_pixel(120, 80, Rgb([210, 220, 230]));
+    let page_one_line = "Sample Shop receipt number 5521 dated May 09 lists one desk lamp, two notebooks and a box of pencils with a total paid of 64.20 thanks for visiting today.";
+    let page_two_line = "Sample Library notice number 6632 dated June 11 says the reading room opens late on Monday for shelf repairs and all borrowed items may be returned at the front desk.";
+    let page_one_lines = [
+        page_one_line,
+        "PWD Discount:",
+        "TIN / PWD ID",
+        "Closing page one",
+    ];
+    let hidden_pwd_line = format!("PWD: {hidden_pwd}");
+    let hidden_pw_line = format!("PW: {hidden_pw}");
+    let page_two_lines = [
+        page_two_line,
+        hidden_pwd_line.as_str(),
+        hidden_pw_line.as_str(),
+        "SC/PWD ID No:",
+        "Senior/PWD Disc",
+        "Closing page two",
+    ];
+    let pdf = text_picture_pdf_pages(&[
+        (&page_one_lines, &blank_picture, [60, 300, 180, 120]),
+        (&page_two_lines, &wifi_picture, [60, 300, 220, 220]),
+    ]);
+    let rects =
+        ligpit_lib::pdf::in_process::page_picture_rects(&pdf, 0).expect("page one picture rects");
+    assert_eq!(rects.len(), 1, "one picture on page one");
+    let rendered = ligpit_lib::pdf::in_process::render_picture_rect(
+        &pdf,
+        0,
+        rects[0],
+        ligpit_lib::ocr::PDF_RENDER_DPI,
+    )
+    .expect("render page one picture");
+    let (width, height) = (rendered.width(), rendered.height());
+    ligpit_lib::qr_detect::testing::clear();
+    ligpit_lib::qr_detect::testing::fail_size(
+        width,
+        height,
+        ligpit_lib::qr_detect::DetectError::TooSlow,
+    );
+    ligpit_lib::qr_detect::testing::fail_size(
+        width.div_ceil(2),
+        height.div_ceil(2),
+        ligpit_lib::qr_detect::DetectError::TooSlow,
+    );
+    let engine = TextEngine::new("ENGINE SHOULD NOT RUN 7723");
+    let state = AppState::new(&app_data, engine.clone());
+    state.vault_choose(&vault_root).expect("choose vault");
+    ligpit_lib::ocr::testing::reset_activity();
+    let source = temp.path().join("mixed-pwd.pdf");
+    write_file(&source, &pdf);
+    let imported = state
+        .import_paths(vec![source.to_string_lossy().into_owned()])
+        .expect("import");
+    let id = imported[0].id.expect("id");
+    assert!(state.wait_until_ocr_idle(WAIT_TIMEOUT));
+    assert_eq!(engine.calls.load(Ordering::SeqCst), 0);
+    assert_eq!(ligpit_lib::ocr::testing::page_drawings(), 2);
+    assert_eq!(ligpit_lib::ocr::testing::finder_runs(), 2);
+    let preview = state.get_preview_text(id).expect("preview");
+    assert_eq!(preview.state, OcrState::Done);
+    for kept in [
+        "PWD Discount:",
+        "TIN / PWD ID",
+        "SC/PWD ID No:",
+        "Senior/PWD Disc",
+        "Closing page one",
+        "Closing page two",
+    ] {
+        assert!(preview.text.contains(kept), "{kept}: {}", preview.text);
+    }
+    assert!(!preview.text.contains(hidden_pwd), "{}", preview.text);
+    assert!(!preview.text.contains(hidden_pw), "{}", preview.text);
+    assert!(!preview.text.contains(wifi_secret), "{}", preview.text);
+    assert!(state
+        .search(hidden_pwd)
+        .expect("search hidden pwd")
+        .is_empty());
+    assert!(state
+        .search(hidden_pw)
+        .expect("search hidden pw")
+        .is_empty());
+    assert_eq!(
+        state
+            .search("Closing page two")
+            .expect("search closing")
+            .len(),
+        1
+    );
 }
 
 #[test]
