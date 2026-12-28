@@ -126,7 +126,11 @@ test('the Help page has short sections for each 0.2 feature in its existing form
   );
   const cannot = article('cannot');
   assert.doesNotMatch(cannot, /Remind you when something is due|Find QR codes/i);
-  assert.match(cannot, /Money page/i);
+  assert.doesNotMatch(cannot, /Money page/i);
+  assert.match(article('money'), /T<\/kbd> key/);
+  assert.match(article('money'), /not a full record of what you spend/);
+  assert.match(article('money'), /Each currency has its own total/);
+  assert.match(help, /<li><a href="#money">[^<]+<\/a><\/li>/);
   const keys = article('keys');
   assert.match(keys, /<dt><kbd>Q<\/kbd><\/dt>/);
   assert.match(keys, /<dt><kbd>U<\/kbd><\/dt>/);

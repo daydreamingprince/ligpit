@@ -21,7 +21,7 @@
 
 Ligpit is a free desktop app for macOS and Windows that files your receipts, bills, warranties, IDs and PDFs into ordinary folders you own, with no account. Your papers are never sent anywhere. Ligpit goes online only to look for a new version, and only if you allow it.
 
-**Download version 0.3.1:** [Mac](https://github.com/daydreamingprince/ligpit/releases/download/v0.3.1/Ligpit_0.3.1_aarch64.dmg) · [Windows](https://github.com/daydreamingprince/ligpit/releases/download/v0.3.1/Ligpit_0.3.1_x64-setup.exe) · [SHA256SUMS.txt](https://github.com/daydreamingprince/ligpit/releases/download/v0.3.1/SHA256SUMS.txt)
+**Download version 0.4.0:** [Mac](https://github.com/daydreamingprince/ligpit/releases/download/v0.4.0/Ligpit_0.4.0_aarch64.dmg) · [Windows](https://github.com/daydreamingprince/ligpit/releases/download/v0.4.0/Ligpit_0.4.0_x64-setup.exe) · [SHA256SUMS.txt](https://github.com/daydreamingprince/ligpit/releases/download/v0.4.0/SHA256SUMS.txt)
 
 If you have the first version, download this one by hand once, because the first version cannot update itself. Read [how to install it](docs/install.md) first. It is an early preview, and the builds are unsigned, so your computer warns you the first time you open it. The Mac version needs an Apple Silicon Mac with macOS 13 or later. I have not tried the Windows version by hand yet.
 
@@ -49,7 +49,7 @@ If you have the first version, download this one by hand once, because the first
 | Design | Approved. You can [try the preview](#see-the-design). |
 | App | Importing, reading, amounts, reminders, QR codes, phone photos, PDF pages, filing, undo, search and in-app updates work. [See what's new](CHANGELOG.md). |
 | macOS and Windows | Automated checks build and test the app on both. It has not been tried by hand on Windows. |
-| Release | 0.3.1, an early preview. |
+| Release | 0.4.0, an early preview. |
 
 ## What works
 
@@ -62,6 +62,7 @@ If you have the first version, download this one by hand once, because the first
 - Search by file name, by the words on the page or by a date. A misspelled word finds the closest word in your papers.
 - Send a photo from your phone over your own Wi-Fi. Scan the code Ligpit shows; there is nothing to install on the phone.
 - Split, join, turn, reorder and leave out PDF pages. Ligpit saves a new file and never changes the original.
+- See your spending by month, year, drawer or shop on the Money page, print it, or save it as a CSV file.
 - Undo a filing, a move or a rename.
 
 Your papers are never sent anywhere. Reading, filing, search, QR codes and reminders never use the internet. Snap with phone uses your own Wi-Fi, not the internet, and only while its window is open. Checking for new versions is off until you turn it on. Then Ligpit asks GitHub about once a day, and downloads a new version only when you say so. It sends nothing about your papers; GitHub sees your internet address, as with any website.
@@ -73,7 +74,6 @@ For search, Ligpit keeps the text it reads, with your notes and dates, amounts, 
 These are not built yet.
 
 - Shrink, clean up, visually sign and black out PDFs.
-- See spending by month, shop and drawer on a Money page.
 
 The details are in the [UI spec](docs/design/v1-ui-spec.md), the [architecture](docs/plans/v1-architecture.md) and the [task list](docs/plans/v1-tasks.md).
 

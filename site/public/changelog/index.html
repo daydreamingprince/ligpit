@@ -30,10 +30,63 @@
 <p>Every change you would notice, newest first, in plain words. Each version you can download gets its own entry here, with its date.</p>
 <p>Version numbers follow <a href="https://semver.org/spec/v2.0.0.html">Semantic Versioning</a>, and the layout follows <a href="https://keepachangelog.com/en/1.1.0/">Keep a Changelog</a>.</p>
 </div>
+<article class="entry" id="v0-4-0">
+<div class="margin" aria-hidden="true"><p class="stamp released">28 Dec 2026<small>version 0.4.0</small></p></div>
+<div class="body">
+<h2>Version 0.4.0<span class="sr">, 28 December 2026</span></h2>
+<p>The Money page is here: it adds up the receipts and bills you filed. Your folder and your papers stay where they are. If you turned on checking for new versions, Ligpit offers this one to you. Otherwise, <a href="https://github.com/daydreamingprince/ligpit/blob/main/docs/install.md">download it</a> and install it over the old one.</p>
+<p class="jumps"><a href="#v0-4-0-what-you-can-do">What you can do <span>8</span></a> <a href="#v0-4-0-repairs">Repairs <span>5</span></a> <a class="known" href="#v0-4-0-known-problems">Known problems <span>14</span></a></p>
+<section class="section">
+<h3 id="v0-4-0-what-you-can-do">What you can do</h3>
+<h4 id="v0-4-0-what-you-can-do-see-your-money-month-by-month">See your money, month by month</h4>
+<ul>
+<li>Press Money, or the T key, to see a month or a year printed as one long receipt. Every line is a paper you filed. Press a line to see the paper behind it.</li>
+<li>Switch between Spending and Money in, and list a month by paper, by drawer or by shop.</li>
+<li>Currencies are never added together. Each has its own total.</li>
+<li>A paper is left out of the total when Ligpit is unsure of its amount, or when the currency or the direction is missing. Ligpit lists these papers and lets you settle them one by one.</li>
+<li>When two papers look like one payment, such as a bill and its receipt, Ligpit asks. Both are counted until you answer.</li>
+<li>A copy you made in PDF pages is counted once, together with the paper it came from. If you say they are different payments, your answer stays.</li>
+<li>Press H to cover the amounts when someone is near your screen.</li>
+<li>Print the receipt, or save it as a CSV file for a spreadsheet.</li>
+</ul>
+</section>
+<section class="section">
+<h3 id="v0-4-0-repairs">Repairs</h3>
+<ul>
+<li>An amount on a receipt filed before its words were read now shows up once they are read.</li>
+<li>On a receipt with a senior discount and a service charge above &quot;Total due&quot;, Ligpit is now sure of the total when the numbers add up.</li>
+<li>Undo works right after you save an amount, and takes back only that change.</li>
+<li>An amount you are typing is no longer lost when an earlier one is still being saved.</li>
+<li>In PDF pages, Escape works as soon as the pages appear.</li>
+</ul>
+</section>
+<section class="section known">
+<h3 id="v0-4-0-known-problems">Known problems</h3>
+<ul>
+<li>The Money page knows only the papers you filed. It is not a full record of what you spend.</li>
+<li>Ligpit can guess wrong. Read the sentence before you press Enter, above all the date and the amount.</li>
+<li>The Mac version needs an Apple Silicon Mac with macOS 13 or later.</li>
+<li>I have not tried the Windows version by hand yet. Automated checks build and test it.</li>
+<li>Ligpit is unsigned, so your computer warns you the first time you open it, and may warn you again after an update.</li>
+<li>Updating inside the app was tried by hand on a Mac, not yet on Windows.</li>
+<li>Notices come only while Ligpit is running.</li>
+<li>On a Mac, the first photo can take a few minutes, and reading sometimes pauses. You can file by hand while you wait.</li>
+<li>Locked PDFs are not read. You can still name them and file them, or save a copy without the password in PDF pages.</li>
+<li>There is no button to change your folder yet. The Help page says how.</li>
+<li>Some PDFs are built in a way that Ligpit cannot take pages out of safely. It says so and saves nothing.</li>
+<li>PDF pages opens files up to 128 MB and 5,000 pages.</li>
+<li>Shrinking, cleaning up, signing and blacking out PDFs are not in this version.</li>
+<li>A receipt that an earlier version already read may still miss a line. Open the paper and press Read it again.</li>
+</ul>
+</section>
+<p>Ligpit is free, and it will stay free. Salamat for trying it.</p>
+</div>
+</article>
 <article class="entry" id="v0-3-1">
 <div class="margin" aria-hidden="true"><p class="stamp released">28 Dec 2026<small>version 0.3.1</small></p></div>
 <div class="body">
-<h2>Version 0.3.1<span class="sr">, 28 December 2026</span></h2>
+<details>
+<summary><h2>Version 0.3.1<span class="sr">, 28 December 2026</span></h2></summary>
 <p>A repair for receipts with a PWD line, common in the Philippines. Your folder and your papers stay where they are. If you turned on checking for new versions, Ligpit offers this one to you. Otherwise, <a href="https://github.com/daydreamingprince/ligpit/blob/main/docs/install.md">download it</a> and install it over the old one.</p>
 <p class="jumps"><a href="#v0-3-1-repairs">Repairs <span>2</span></a> <a class="known" href="#v0-3-1-known-problems">Known problems <span>13</span></a></p>
 <section class="section">
@@ -62,6 +115,7 @@
 </ul>
 </section>
 <p>Ligpit is free, and it will stay free. Salamat for trying it.</p>
+</details>
 </div>
 </article>
 <article class="entry" id="v0-3-0">

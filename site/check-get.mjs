@@ -76,7 +76,7 @@ test('keeps every caution from the install guide', async () => {
     /do not turn off SmartScreen, Smart App Control, Microsoft Defender/i, /no way to let one app through/i,
     /Move to Trash/, /Open Anyway/, /Run anyway/, /User Account Control/, /click No/i, /company.{0,60}block/i,
     /has not been tried by hand/i, /Intel Macs/, /WebView2/, /macOS 13 or later/,
-    /shasum -a 256 Ligpit_0\.3\.1_aarch64\.dmg/, /Get-FileHash \.\\Ligpit_0\.3\.1_x64-setup\.exe -Algorithm SHA256/,
+    /shasum -a 256 Ligpit_0\.4\.0_aarch64\.dmg/, /Get-FileHash \.\\Ligpit_0\.4\.0_x64-setup\.exe -Algorithm SHA256/,
     /do not open the file/i, /do not attach any real papers/i, /\.ligpit/,
     /Application Support\/app\.ligpit\.desktop/, /%APPDATA%\\app\.ligpit\.desktop/,
   ]) assert.match(text, needed);
@@ -113,8 +113,8 @@ test('not out: no download link. Out: both downloads from the official page', as
   await soon.context.close();
   const out = await open({ javaScriptEnabled: false, release: 'out' });
   const links = await downloads(out.page);
-  for (const name of ['Ligpit_0.3.1_aarch64.dmg', 'Ligpit_0.3.1_x64-setup.exe', 'SHA256SUMS.txt'])
-    assert.ok(links.includes(`${releases}/download/v0.3.1/${name}`), name);
+  for (const name of ['Ligpit_0.4.0_aarch64.dmg', 'Ligpit_0.4.0_x64-setup.exe', 'SHA256SUMS.txt'])
+    assert.ok(links.includes(`${releases}/download/v0.4.0/${name}`), name);
   assert.doesNotMatch(await visibleText(out.page), /nothing to download yet/i);
   await out.context.close();
 });

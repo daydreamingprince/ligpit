@@ -6,6 +6,50 @@ Version numbers follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-28
+
+The Money page is here: it adds up the receipts and bills you filed. Your folder and your papers stay where they are. If you turned on checking for new versions, Ligpit offers this one to you. Otherwise, [download it](https://github.com/daydreamingprince/ligpit/blob/main/docs/install.md) and install it over the old one.
+
+### What you can do
+
+**See your money, month by month**
+
+- Press Money, or the T key, to see a month or a year printed as one long receipt. Every line is a paper you filed. Press a line to see the paper behind it.
+- Switch between Spending and Money in, and list a month by paper, by drawer or by shop.
+- Currencies are never added together. Each has its own total.
+- A paper is left out of the total when Ligpit is unsure of its amount, or when the currency or the direction is missing. Ligpit lists these papers and lets you settle them one by one.
+- When two papers look like one payment, such as a bill and its receipt, Ligpit asks. Both are counted until you answer.
+- A copy you made in PDF pages is counted once, together with the paper it came from. If you say they are different payments, your answer stays.
+- Press H to cover the amounts when someone is near your screen.
+- Print the receipt, or save it as a CSV file for a spreadsheet.
+
+### Repairs
+
+- An amount on a receipt filed before its words were read now shows up once they are read.
+- On a receipt with a senior discount and a service charge above "Total due", Ligpit is now sure of the total when the numbers add up.
+- Undo works right after you save an amount, and takes back only that change.
+- An amount you are typing is no longer lost when an earlier one is still being saved.
+- In PDF pages, Escape works as soon as the pages appear.
+
+### Known problems
+
+- The Money page knows only the papers you filed. It is not a full record of what you spend.
+- Ligpit can guess wrong. Read the sentence before you press Enter, above all the date and the amount.
+- The Mac version needs an Apple Silicon Mac with macOS 13 or later.
+- I have not tried the Windows version by hand yet. Automated checks build and test it.
+- Ligpit is unsigned, so your computer warns you the first time you open it, and may warn you again after an update.
+- Updating inside the app was tried by hand on a Mac, not yet on Windows.
+- Notices come only while Ligpit is running.
+- On a Mac, the first photo can take a few minutes, and reading sometimes pauses. You can file by hand while you wait.
+- Locked PDFs are not read. You can still name them and file them, or save a copy without the password in PDF pages.
+- There is no button to change your folder yet. The Help page says how.
+- Some PDFs are built in a way that Ligpit cannot take pages out of safely. It says so and saves nothing.
+- PDF pages opens files up to 128 MB and 5,000 pages.
+- Shrinking, cleaning up, signing and blacking out PDFs are not in this version.
+- A receipt that an earlier version already read may still miss a line. Open the paper and press Read it again.
+
+Ligpit is free, and it will stay free. Salamat for trying it.
+
 ## [0.3.1] - 2026-12-28
 
 A repair for receipts with a PWD line, common in the Philippines. Your folder and your papers stay where they are. If you turned on checking for new versions, Ligpit offers this one to you. Otherwise, [download it](https://github.com/daydreamingprince/ligpit/blob/main/docs/install.md) and install it over the old one.
@@ -231,6 +275,7 @@ Kumusta! This is the first version of Ligpit. It is an early preview, so please 
 Ligpit is free, and it will stay free. Salamat for trying it.
 
 [Unreleased]: https://github.com/daydreamingprince/ligpit/commits/main
+[0.4.0]: https://github.com/daydreamingprince/ligpit/releases/tag/v0.4.0
 [0.3.1]: https://github.com/daydreamingprince/ligpit/releases/tag/v0.3.1
 [0.3.0]: https://github.com/daydreamingprince/ligpit/releases/tag/v0.3.0
 [0.2.1]: https://github.com/daydreamingprince/ligpit/releases/tag/v0.2.1
