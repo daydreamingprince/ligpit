@@ -432,8 +432,7 @@ fn saved_rotation(vault: &Path, sha256: &str) -> i32 {
         .unwrap_or(0)
 }
 
-/// A saved reading is only reused when it was made in the page's current
-/// direction.
+/// Only an old record without words needs its `has-code` line.
 fn cached_has_code(
     vault: &Path,
     sha256: &str,
@@ -447,6 +446,8 @@ fn cached_has_code(
     }
 }
 
+/// A saved reading is only reused when it was made in the page's current
+/// direction.
 fn cached_reading_current(vault: &Path, sha256: &str) -> Option<Reading> {
     let (record, stored_rotation, code_check) = metadata::read_ocr_record_full(vault, sha256)
         .ok()

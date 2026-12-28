@@ -35,7 +35,7 @@
 <div class="body">
 <h2>Version 0.3.0<span class="sr">, 28 December 2026</span></h2>
 <p>Two big things are new: send a photo from your phone, and work with the pages of a PDF. Your folder and your papers stay where they are. If you turned on checking for new versions, Ligpit offers this one to you. Otherwise, <a href="https://github.com/daydreamingprince/ligpit/blob/main/docs/install.md">download it</a> and install it over the old one.</p>
-<p class="jumps"><a href="#v0-3-0-what-you-can-do">What you can do <span>10</span></a> <a href="#v0-3-0-repairs">Repairs <span>6</span></a> <a class="known" href="#v0-3-0-known-problems">Known problems <span>12</span></a></p>
+<p class="jumps"><a href="#v0-3-0-what-you-can-do">What you can do <span>10</span></a> <a href="#v0-3-0-repairs">Repairs <span>9</span></a> <a class="known" href="#v0-3-0-known-problems">Known problems <span>12</span></a></p>
 <section class="section">
 <h3 id="v0-3-0-what-you-can-do">What you can do</h3>
 <p class="jumps"><a href="#v0-3-0-what-you-can-do-photos-from-your-phone">Photos from your phone <span>4</span></a> <a href="#v0-3-0-what-you-can-do-pdf-pages">PDF pages <span>6</span></a></p>
@@ -60,6 +60,9 @@
 <h3 id="v0-3-0-repairs">Repairs</h3>
 <ul>
 <li>Receipts with an empty &quot;ID No&quot; line, common in the Philippines, are now recognised as receipts.</li>
+<li>Clear receipt photos could come out with no words, because Ligpit thought it saw a QR code and hid everything. It now keeps the words. This was also wrong in 0.2.</li>
+<li>Papers that came out empty this way are read again once, by themselves.</li>
+<li>If Ligpit cannot rule out a QR code, it leaves out lines that name a password, and hides all the words only when they mention a sign-in secret, such as a setup key.</li>
 <li>On a Mac, if a photo seems to have no words, Ligpit reads it again before it says so.</li>
 <li>Filing no longer waits while Ligpit builds its list of papers again.</li>
 <li>Papers added while that list is being built are no longer missed.</li>

@@ -31,6 +31,9 @@ Two big things are new: send a photo from your phone, and work with the pages of
 ### Repairs
 
 - Receipts with an empty "ID No" line, common in the Philippines, are now recognised as receipts.
+- Clear receipt photos could come out with no words, because Ligpit thought it saw a QR code and hid everything. It now keeps the words. This was also wrong in 0.2.
+- Papers that came out empty this way are read again once, by themselves.
+- If Ligpit cannot rule out a QR code, it leaves out lines that name a password, and hides all the words only when they mention a sign-in secret, such as a setup key.
 - On a Mac, if a photo seems to have no words, Ligpit reads it again before it says so.
 - Filing no longer waits while Ligpit builds its list of papers again.
 - Papers added while that list is being built are no longer missed.
