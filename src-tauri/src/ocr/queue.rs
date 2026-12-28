@@ -1561,9 +1561,7 @@ fn is_sc_pwd_receipt_field(lower: &str) -> bool {
         .map(str::trim_start)
         .and_then(|rest| rest.strip_prefix('/'))
         .and_then(|rest| rest.trim_start().strip_prefix("pwd"))
-        .is_some_and(|rest| {
-            rest.is_empty() || rest.starts_with(|ch: char| !ch.is_alphanumeric())
-        });
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with(|ch: char| !ch.is_alphanumeric()));
     if !label {
         return false;
     }

@@ -117,11 +117,7 @@ const PHOTOS: &[ExpectedPhoto] = &[
         direction: MoneyDirection::Out,
         kind: MoneyDocKind::Receipt,
         marked_qr: true,
-        keep_words: &[
-            "TOTAL PHP 725.00",
-            "CASH PHP 1,000.00",
-            "CHANGE PHP 275.00",
-        ],
+        keep_words: &["TOTAL PHP 725.00", "CASH PHP 1,000.00", "CHANGE PHP 275.00"],
     },
     ExpectedPhoto {
         file: "06-official-receipt-handwritten.jpg",
@@ -274,11 +270,19 @@ fn receipt_photos_through_real_vision_and_money_page() {
         .collect();
     on_disk.sort();
     let expected_files: Vec<String> = PHOTOS.iter().map(|photo| photo.file.to_string()).collect();
-    assert_eq!(on_disk, expected_files, "fixture photos should match the table");
+    assert_eq!(
+        on_disk, expected_files,
+        "fixture photos should match the table"
+    );
 
     let sources: Vec<String> = PHOTOS
         .iter()
-        .map(|photo| fixture_dir().join(photo.file).to_string_lossy().into_owned())
+        .map(|photo| {
+            fixture_dir()
+                .join(photo.file)
+                .to_string_lossy()
+                .into_owned()
+        })
         .collect();
     let imported = state.import_paths(sources).expect("import photos");
     assert_eq!(imported.len(), PHOTOS.len());
@@ -340,8 +344,16 @@ fn receipt_photos_through_real_vision_and_money_page() {
             "{}",
             photo.file
         );
-        assert!(!saved.text.trim().is_empty(), "{} lost all words", photo.file);
-        assert!(!saved.text.to_lowercase().contains("otpauth"), "{}", photo.file);
+        assert!(
+            !saved.text.trim().is_empty(),
+            "{} lost all words",
+            photo.file
+        );
+        assert!(
+            !saved.text.to_lowercase().contains("otpauth"),
+            "{}",
+            photo.file
+        );
         for word in photo.keep_words {
             assert!(
                 saved.text.contains(word),
@@ -354,8 +366,18 @@ fn receipt_photos_through_real_vision_and_money_page() {
         let view = state.suggest_file(id).expect("suggest");
         assert_eq!(view.date, photo.date, "{} date", photo.file);
         assert!(!view.date_needs_check, "{} date check", photo.file);
-        assert_eq!(view.store.as_deref(), Some(photo.store), "{} store", photo.file);
-        assert_eq!(view.shelf.as_deref(), Some(photo.shelf), "{} shelf", photo.file);
+        assert_eq!(
+            view.store.as_deref(),
+            Some(photo.store),
+            "{} store",
+            photo.file
+        );
+        assert_eq!(
+            view.shelf.as_deref(),
+            Some(photo.shelf),
+            "{} shelf",
+            photo.file
+        );
         assert_eq!(
             view.doc_kind,
             page_doc_kind(photo.kind),
@@ -382,7 +404,11 @@ fn receipt_photos_through_real_vision_and_money_page() {
             "{} suggested direction",
             photo.file
         );
-        assert!(!money.amount_needs_check, "{} suggested needs check", photo.file);
+        assert!(
+            !money.amount_needs_check,
+            "{} suggested needs check",
+            photo.file
+        );
         assert_eq!(
             money.currency_is_guess,
             photo.currency.is_none(),
@@ -454,8 +480,17 @@ fn receipt_photos_through_real_vision_and_money_page() {
             "{} money direction",
             photo.file
         );
-        assert!(!record.amount_needs_check, "{} money needs check", photo.file);
-        assert_eq!(record.source, MoneySource::Read, "{} money source", photo.file);
+        assert!(
+            !record.amount_needs_check,
+            "{} money needs check",
+            photo.file
+        );
+        assert_eq!(
+            record.source,
+            MoneySource::Read,
+            "{} money source",
+            photo.file
+        );
         assert_eq!(
             record.last_known_rel_path, filed.file.path,
             "{} record path",
@@ -481,15 +516,28 @@ fn receipt_photos_through_real_vision_and_money_page() {
 
     let book = state.money_book().expect("money book");
     assert_eq!(book.papers.len(), PHOTOS.len(), "book papers");
-    assert!(book.doubles.is_empty(), "unexpected doubles: {:?}", book.doubles);
-    assert!(book.problems.is_empty(), "book problems: {:?}", book.problems);
+    assert!(
+        book.doubles.is_empty(),
+        "unexpected doubles: {:?}",
+        book.doubles
+    );
+    assert!(
+        book.problems.is_empty(),
+        "book problems: {:?}",
+        book.problems
+    );
     for (photo, id) in PHOTOS.iter().zip(&ids) {
         let paper = book
             .papers
             .iter()
             .find(|paper| paper.id == *id)
             .unwrap_or_else(|| panic!("{} missing from book", photo.file));
-        assert_eq!(paper.date.as_deref(), Some(photo.date), "{} book date", photo.file);
+        assert_eq!(
+            paper.date.as_deref(),
+            Some(photo.date),
+            "{} book date",
+            photo.file
+        );
         assert_eq!(
             paper.store.as_deref(),
             Some(photo.store),
@@ -533,7 +581,13 @@ fn receipt_photos_through_real_vision_and_money_page() {
     let counted: Vec<_> = book
         .papers
         .iter()
-        .filter(|paper| paper.currency.is_some() && paper.date.as_deref().is_some_and(|date| date.starts_with("2026-11")))
+        .filter(|paper| {
+            paper.currency.is_some()
+                && paper
+                    .date
+                    .as_deref()
+                    .is_some_and(|date| date.starts_with("2026-11"))
+        })
         .collect();
     assert_eq!(counted.len(), 11, "one month counted papers");
     let php_minor: i64 = counted
@@ -542,11 +596,20 @@ fn receipt_photos_through_real_vision_and_money_page() {
             assert_eq!(paper.currency.as_deref(), Some("PHP"));
             assert_eq!(paper.money_direction, Some(MoneyDirection::Out));
             assert!(!paper.amount_needs_check);
-            paper.total_minor.as_deref().unwrap().parse::<i64>().unwrap()
+            paper
+                .total_minor
+                .as_deref()
+                .unwrap()
+                .parse::<i64>()
+                .unwrap()
         })
         .sum();
     assert_eq!(php_minor, 1_076_550, "November PHP total is 10,765.50");
-    let waiting: Vec<_> = book.papers.iter().filter(|paper| paper.currency.is_none()).collect();
+    let waiting: Vec<_> = book
+        .papers
+        .iter()
+        .filter(|paper| paper.currency.is_none())
+        .collect();
     assert_eq!(waiting.len(), 1, "one paper waits for a currency");
     let waiting = waiting[0];
     assert_eq!(waiting.store.as_deref(), Some("Aling Nena's Laundry Shop"));

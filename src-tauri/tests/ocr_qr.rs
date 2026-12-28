@@ -4296,7 +4296,10 @@ fn unsure_scan_keeps_sc_pwd_receipt_fields_and_drops_wifi_password() {
         assert!(!preview.text.contains(next_line_secret), "{label}");
         assert!(!preview.text.contains(receipt_secret), "{label}");
         assert_eq!(
-            state.search("SC/PWD Discount").expect("search discount").len(),
+            state
+                .search("SC/PWD Discount")
+                .expect("search discount")
+                .len(),
             1,
             "{label}"
         );
