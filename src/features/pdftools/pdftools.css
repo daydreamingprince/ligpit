@@ -23,11 +23,11 @@
    and the room at the end lets the last row come fully clear. */
 .pdf-table { --tile: 128px; flex: 1; min-height: 0; overflow: auto; padding: var(--space-4) var(--space-5) 40px; scroll-padding-block: 40px; mask-image: linear-gradient(#000 calc(100% - 28px), transparent); }
 .pdf-table.many { --tile: 92px; }
-.pdf-table.single { container-type: size; }
-/* One page is shown whole, however short the desk is. */
-.pdf-table.single ol { --tile: clamp(128px, (100cqh - 6rem) * 0.68, 300px); grid-template-columns: var(--tile); }
+.pdf-table.few { container-type: size; }
 .pdf-table ol { list-style: none; display: grid; grid-template-columns: repeat(auto-fill, var(--tile)); gap: var(--space-3); margin-top: var(--space-3); }
-.pdf-table.single ol, .pdf-table.single h2 { justify-content: center; text-align: center; }
+/* A few pages take the room there is: as tall as the desk shows and as wide as they fit side by side. */
+.pdf-table.few ol { --tile: clamp(128px, min((100cqh / var(--files) - 6rem) * 0.68, (100cqw - var(--most) * var(--space-4)) / var(--most)), 300px); grid-template-columns: repeat(auto-fit, var(--tile)); }
+.pdf-table.few ol, .pdf-table.few h2 { justify-content: center; text-align: center; }
 .pdf-table li { position: relative; content-visibility: auto; contain-intrinsic-size: var(--tile) calc(var(--tile) * 1.55); }
 /* content-visibility clips to the box, so the marks and rings stay inside it. */
 .pdf-table li.drop-before::before, .pdf-table li.drop-after::after { content: ''; position: absolute; z-index: 1; top: 0; bottom: 0; width: 4px; border-radius: 2px; background: var(--color-accent); left: 0; }
