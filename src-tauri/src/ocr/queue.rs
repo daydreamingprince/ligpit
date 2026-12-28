@@ -1132,6 +1132,9 @@ fn finish_reading(
         state: reading.state_name.to_string(),
         text: reading.text.clone(),
     };
+    let reading_changed = old_saved.as_ref().is_none_or(|(old, _, _)| {
+        old.text != record.text || old.state != record.state || old.engine != record.engine
+    });
     let save = if job.keep_state
         && only_adds_check_mark(old_saved.as_ref(), &record, reading.rotation, &check)
     {
@@ -1230,6 +1233,9 @@ fn finish_reading(
         }
     }
     if job.keep_state {
+        if reading_changed && result.as_ref().is_ok_and(|&count| count > 0) {
+            crate::money_backfill::notify_reading_finished(&inner.vault, sha256);
+        }
         return false;
     }
     match result {

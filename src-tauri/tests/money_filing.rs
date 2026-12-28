@@ -6461,3 +6461,138 @@ fn a_saved_total_is_shown_in_the_places_of_its_currency() {
         assert_eq!(kept, saved, "showing it changes nothing saved");
     }
 }
+
+#[test]
+fn old_empty_code_check_one_receipt_gets_words_and_amount_on_next_start() {
+    let _serial = test_lock();
+    let temp = temp_dir("ligpit-money-old-empty-code-check");
+    let root = temp.path().join("Vault");
+    let app_data = temp.path().join("app-data");
+    ligpit_lib::vault::create_vault(&root).expect("vault");
+
+    let empty_rel = "Receipts/2026/empty-receipt.png";
+    write_file(&vault_path(&root, empty_rel), &synthetic_png(71));
+    let empty_sha = fsops::sha256_file(&vault_path(&root, empty_rel)).expect("hash");
+    filed_metadata(&root, &empty_sha, empty_rel, "Acme Hardware");
+    let empty = MoneyRecord::new(
+        &empty_sha,
+        empty_rel,
+        MoneyDocKind::Receipt,
+        MoneySource::Read,
+    );
+    money::write(&root, &empty).expect("empty money record");
+    metadata::write_ocr_record_checked_with_qr(
+        &root,
+        &empty_sha,
+        &metadata::OcrRecord {
+            engine: Some("mock".to_string()),
+            state: "no_text".to_string(),
+            text: String::new(),
+        },
+        None,
+        Some(1),
+        Some(false),
+    )
+    .expect("old empty record");
+
+    let typed_rel = "Receipts/2026/typed-receipt.png";
+    write_file(&vault_path(&root, typed_rel), &synthetic_png(72));
+    let typed_sha = fsops::sha256_file(&vault_path(&root, typed_rel)).expect("hash");
+    filed_metadata(&root, &typed_sha, typed_rel, "Acme Hardware");
+    let mut typed = MoneyRecord::new(
+        &typed_sha,
+        typed_rel,
+        MoneyDocKind::Receipt,
+        MoneySource::Typed,
+    );
+    typed.total_minor = Some("777".to_string());
+    typed.places = 2;
+    typed.currency = Some("PHP".to_string());
+    typed.money_direction = Some(MoneyDirection::Out);
+    money::write(&root, &typed).expect("typed money record");
+    metadata::write_ocr_record_checked_with_qr(
+        &root,
+        &typed_sha,
+        &metadata::OcrRecord {
+            engine: Some("mock".to_string()),
+            state: "no_text".to_string(),
+            text: String::new(),
+        },
+        None,
+        Some(1),
+        Some(false),
+    )
+    .expect("old empty record beside typed amount");
+
+    let state = open_existing(&app_data, &root, TestEngine::fixed(RECEIPT_TEXT));
+    assert!(state.wait_until_ocr_idle(WAIT_TIMEOUT), "OCR finishes");
+    assert!(state.wait_until_money_idle(WAIT_TIMEOUT), "money finishes");
+
+    assert!(
+        wait_until(Duration::from_secs(10), || {
+            metadata::read_ocr_record(&root, &empty_sha)
+                .ok()
+                .flatten()
+                .is_some_and(|record| record.state == "done" && record.text == RECEIPT_TEXT)
+        }),
+        "the old empty receipt gets its words: {:?}",
+        metadata::read_ocr_record(&root, &empty_sha)
+    );
+    for sha in [&empty_sha, &typed_sha] {
+        let (record, _, code_check) = metadata::read_ocr_record_full(&root, sha)
+            .expect("record read")
+            .expect("record");
+        assert_eq!(record.state, "done");
+        assert_eq!(record.text, RECEIPT_TEXT);
+        assert_eq!(code_check, Some(metadata::OCR_CODE_CHECK_VERSION));
+    }
+    assert_eq!(
+        state.search("ACME HARDWARE").expect("search").len(),
+        2,
+        "both receipts are searchable by their words"
+    );
+
+    assert!(
+        wait_until(Duration::from_secs(10), || {
+            money::read(&root, &empty_sha)
+                .ok()
+                .flatten()
+                .is_some_and(|record| {
+                    record.total_minor.as_deref() == Some("125000")
+                        && record.currency.as_deref() == Some("PHP")
+                })
+        }),
+        "the old empty receipt gets its amount in Money: {:?}",
+        money::read(&root, &empty_sha)
+    );
+    let filled = money::read(&root, &empty_sha)
+        .expect("read")
+        .expect("filled record");
+    assert_eq!(filled.total_minor.as_deref(), Some("125000"));
+    assert_eq!(filled.currency.as_deref(), Some("PHP"));
+    assert_eq!(filled.source, MoneySource::Read);
+
+    let kept = money::read(&root, &typed_sha)
+        .expect("read")
+        .expect("typed record");
+    assert_eq!(kept.total_minor.as_deref(), Some("777"), "typed amount stays");
+    assert_eq!(kept.currency.as_deref(), Some("PHP"));
+    assert_eq!(kept.source, MoneySource::Typed);
+
+    let book = state.money_book().expect("money book");
+    assert!(book.problems.is_empty(), "problems: {:?}", book.problems);
+    let mut totals: Vec<(Option<String>, Option<String>)> = book
+        .papers
+        .iter()
+        .map(|paper| (paper.total_minor.clone(), paper.currency.clone()))
+        .collect();
+    totals.sort();
+    assert_eq!(
+        totals,
+        vec![
+            (Some("125000".to_string()), Some("PHP".to_string())),
+            (Some("777".to_string()), Some("PHP".to_string())),
+        ]
+    );
+    drop(state);
+}
