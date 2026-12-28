@@ -222,6 +222,13 @@ fn pdf_unreadable() -> CommandError {
     CommandError::new("pdfUnreadable", "This PDF couldn't be read.")
 }
 
+fn pdf_not_opened() -> CommandError {
+    CommandError::new(
+        "pdfNotOpened",
+        "Ligpit could not open this PDF just now. Try again. The file has not changed.",
+    )
+}
+
 fn pdf_too_large() -> CommandError {
     CommandError::new(
         "pdfTooLarge",
@@ -583,13 +590,11 @@ fn map_open_error(error: PdfError) -> CommandError {
         PdfError::NeedsPassword => wrong_password(),
         PdfError::DocumentTooLarge => pdf_too_many_pages(),
         PdfError::PageOutOfRange { .. } => page_out_of_range(),
-        PdfError::Invalid
-        | PdfError::InvalidDpi
-        | PdfError::RenderFailed
-        | PdfError::TimedOut
+        PdfError::Invalid | PdfError::InvalidDpi | PdfError::RenderFailed => pdf_unreadable(),
+        PdfError::TimedOut
         | PdfError::HelperLost
         | PdfError::LibraryNotFound(_)
-        | PdfError::LibraryUnavailable(_) => pdf_unreadable(),
+        | PdfError::LibraryUnavailable(_) => pdf_not_opened(),
     }
 }
 
@@ -598,13 +603,11 @@ fn map_render_error(error: PdfError) -> CommandError {
         PdfError::NeedsPassword => wrong_password(),
         PdfError::DocumentTooLarge => pdf_too_many_pages(),
         PdfError::PageOutOfRange { .. } => page_out_of_range(),
-        PdfError::Invalid
-        | PdfError::InvalidDpi
-        | PdfError::RenderFailed
-        | PdfError::TimedOut
+        PdfError::Invalid | PdfError::InvalidDpi | PdfError::RenderFailed => pdf_unreadable(),
+        PdfError::TimedOut
         | PdfError::HelperLost
         | PdfError::LibraryNotFound(_)
-        | PdfError::LibraryUnavailable(_) => pdf_unreadable(),
+        | PdfError::LibraryUnavailable(_) => pdf_not_opened(),
     }
 }
 

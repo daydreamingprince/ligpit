@@ -1025,7 +1025,6 @@ pub(crate) fn read_open_cached_in_folder(
     let folder_key = Some(folder.to_path_buf());
     let preview = lock_preview();
     let mut discarded: Vec<CachedDocument> = Vec::new();
-    let mut stray = None;
     let outcome = (|| {
         let cached = {
             let mut cache = lock_cache();
@@ -1041,53 +1040,82 @@ pub(crate) fn read_open_cached_in_folder(
                 None
             }
         };
-        let mut entry = match cached {
-            Some(entry) => entry,
-            None => {
-                let mut session = match PdfSession::start_for_picture(Some(folder)) {
-                    Ok(session) => session,
-                    Err(error) => return Err(error),
-                };
-                let info = match session.read_open(bytes, secret) {
-                    Ok(info) => info,
-                    Err(error) => {
-                        stray = Some(session);
-                        return Err(error);
-                    }
-                };
-                let entry = CachedDocument {
-                    key: DocumentKey::Hash(key.to_string()),
-                    pages: info.pages,
-                    session,
-                    folder: folder_key.clone(),
-                    last_used: current_clock().now(),
-                };
-                store_cached_document(entry, epoch.as_ref(), request_epoch, &mut discarded);
-                return Ok(info);
+        let first = if let Some(mut entry) = cached {
+            entry.last_used = current_clock().now();
+            match entry.session.read_open_cached(secret) {
+                Ok(info) => {
+                    entry.pages = info.pages;
+                    store_cached_document(entry, epoch.as_ref(), request_epoch, &mut discarded);
+                    return Ok(info);
+                }
+                Err(PdfError::NeedsPassword) => {
+                    store_cached_document(entry, epoch.as_ref(), request_epoch, &mut discarded);
+                    return Err(PdfError::NeedsPassword);
+                }
+                Err(error) => {
+                    discarded.push(entry);
+                    Err(error)
+                }
             }
+        } else {
+            read_open_in_new_session(
+                key,
+                bytes,
+                secret,
+                folder,
+                epoch.as_ref(),
+                request_epoch,
+                &mut discarded,
+            )
         };
-        entry.last_used = current_clock().now();
-        match entry.session.read_open_cached(secret) {
-            Ok(info) => {
-                entry.pages = info.pages;
-                store_cached_document(entry, epoch.as_ref(), request_epoch, &mut discarded);
-                Ok(info)
+        match first {
+            Err(PdfError::HelperLost) if epoch.load(Ordering::SeqCst) == request_epoch => {
+                read_open_in_new_session(
+                    key,
+                    bytes,
+                    secret,
+                    folder,
+                    epoch.as_ref(),
+                    request_epoch,
+                    &mut discarded,
+                )
             }
-            Err(PdfError::NeedsPassword) => {
-                store_cached_document(entry, epoch.as_ref(), request_epoch, &mut discarded);
-                Err(PdfError::NeedsPassword)
-            }
-            Err(error) => {
-                discarded.push(entry);
-                Err(error)
-            }
+            Err(PdfError::HelperLost) => Err(PdfError::TimedOut),
+            result => result,
         }
     })();
     drop(discarded);
-    drop(stray);
     drop(preview);
     signal_cache_watcher();
     outcome
+}
+
+fn read_open_in_new_session(
+    key: &str,
+    bytes: &[u8],
+    secret: &[u8],
+    folder: &Path,
+    epoch: &AtomicU64,
+    request_epoch: u64,
+    discarded: &mut Vec<CachedDocument>,
+) -> Result<PdfReadInfo, PdfError> {
+    let mut session = PdfSession::start_for_picture(Some(folder))?;
+    let info = match session.read_open(bytes, secret) {
+        Ok(info) => info,
+        Err(error) => {
+            drop(session);
+            return Err(error);
+        }
+    };
+    let entry = CachedDocument {
+        key: DocumentKey::Hash(key.to_string()),
+        pages: info.pages,
+        session,
+        folder: Some(folder.to_path_buf()),
+        last_used: current_clock().now(),
+    };
+    store_cached_document(entry, epoch, request_epoch, discarded);
+    Ok(info)
 }
 
 fn store_cached_document(

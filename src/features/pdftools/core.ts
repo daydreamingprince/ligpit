@@ -87,6 +87,7 @@ export interface SaveJob {
 export const REFUSALS = {
   // open_pdf
   wrongPassword: 'That password did not open it.',
+  pdfNotOpened: 'Ligpit could not open this PDF just now. Try again. The file has not changed.',
   pdfUnreadable: 'This PDF is damaged and cannot be opened. The file has not changed.',
   pdfTooLarge: 'This PDF is bigger than 128 MB, so it cannot be opened here. The file has not changed.',
   pdfTooManyPages: 'This PDF has more than 5,000 pages, so it cannot be opened here. The file has not changed.',
