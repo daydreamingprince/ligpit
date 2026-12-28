@@ -3,12 +3,14 @@
   color-scheme: light dark;
   --desk: #EDE7DA; --paper: #FDFBF7; --ink: #1F1C18; --soft: #6E665B; --accent: #B24C32; --on-accent: #FDFBF7;
   --sheet: #FFFDF8; --sheet-ink: #231F1A; --kraft: #E4D7BD; --stamp: #3B6B54;
+  --edge: #FFF;
   --wood: #C6842F; --grain: rgb(92 40 2 / 0.45); --shine: rgb(255 214 140 / 0.42); --brass: #9A6C1E; --brass-light: #F4D88E;
   --lift: 0 1px 2px rgb(60 45 20 / 0.14), 0 8px 18px rgb(60 45 20 / 0.14);
 }
 @media (prefers-color-scheme: dark) {
   :root {
     --desk: #121110; --paper: #201E1B; --ink: #EFECE6; --soft: #958C7F; --accent: #D46A4E; --on-accent: #171614;
+    --edge: #D46A4E;
     --kraft: #2B2721; --wood: #5A3617; --grain: rgb(20 7 0 / 0.5); --shine: rgb(255 196 120 / 0.14); --brass: #8C6520; --brass-light: #D9B86C;
     --lift: 0 2px 3px rgb(0 0 0 / 0.5), 0 10px 24px rgb(0 0 0 / 0.45);
   }
@@ -77,11 +79,12 @@ progress::-moz-progress-bar { background: var(--accent); }
 .grain .light { stroke: var(--shine); }
 .pull { align-self: center; width: 64px; height: 9px; border-radius: 5px; background: var(--brass); box-shadow: inset 0 2px 0 var(--brass-light), 0 2px 2px rgb(0 0 0 / 0.3); }
 .btn { min-height: 56px; width: 100%; padding: 10px 14px; border: 1px solid var(--soft); border-radius: 10px; background: var(--paper); color: var(--ink); font: inherit; font-weight: 600; box-shadow: var(--lift); cursor: pointer; touch-action: manipulation; }
-.btn.primary { background: var(--accent); border-color: var(--accent); color: var(--on-accent); font-size: 1.1875rem; }
+.btn.primary { background: var(--accent); border: 3px solid var(--edge); color: var(--on-accent); font-size: 1.1875rem; }
 .btn.quiet { font-size: 0.9375rem; font-weight: 500; box-shadow: none; }
 .btn:active { transform: scale(0.98); }
 .btn:focus-visible { outline: 3px solid var(--paper); outline-offset: 2px; box-shadow: 0 0 0 7px var(--ink); }
-.note { font-size: 0.875rem; color: var(--soft); text-align: center; text-wrap: balance; }
+.note { padding: 12px 14px 12px 18px; background: var(--paper); border-radius: 4px; box-shadow: inset 5px 0 0 var(--accent), var(--lift); font-size: 1rem; font-weight: 600; line-height: 1.35; }
+.whole { white-space: nowrap; }
 @media (max-height: 700px) {
   main { gap: 10px; }
   .sheet { gap: 12px; padding: 14px 16px; }
@@ -91,5 +94,5 @@ progress::-moz-progress-bar { background: var(--accent); }
   * { animation: none !important; transition: none !important; }
 }
 @media (forced-colors: active) {
-  .sheet, .drawer { border: 1px solid CanvasText; }
+  .sheet, .note, .drawer { border: 1px solid CanvasText; }
 }

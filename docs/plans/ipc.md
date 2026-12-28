@@ -88,6 +88,7 @@ Command error codes:
 | `pageOutOfRange` | The page is outside the file. |
 | `tooLarge` | The file is too large to show. |
 | `pdfUnavailable` | The bundled PDF library is unavailable. |
+| `pdfNotOpened` | The PDF reader could not open the file just now: the helper stopped, timed out, or the bundled PDF library was unavailable. The file has not changed. |
 | `heicUnavailable` | Install HEIF Image Extensions and HEVC Video Extensions from the Microsoft Store to open this HEIC photo. |
 | `unreadable` | The file or page could not be opened. |
 | `readingFailed` | Text reading could not start. |
@@ -1838,7 +1839,7 @@ this run only.
 
 ## Phone Snap
 
-Called only when `PHONE_SNAP` in `src/features/snap/switch.ts` is on. The wire
+Called only while `PHONE_SNAP` in `src/features/snap/switch.ts` is on. The wire
 protocol between phone and computer is in `phone-snap-protocol.md`.
 
 ### `snap_start()`

@@ -5,6 +5,7 @@ use crate::pdf::clean::is_web_uri;
 use lopdf::content::Operation;
 use lopdf::{Dictionary, Document, Object, ObjectId};
 use std::collections::BTreeSet;
+use std::sync::atomic::AtomicBool;
 
 #[derive(Clone, Copy)]
 enum FontStreamKind {
@@ -58,21 +59,28 @@ pub(super) struct BSourcePage {
 
 struct SrcScan<'a> {
     doc: &'a Document,
+    cancel: Option<&'a AtomicBool>,
     usage: BUsage,
     active: BTreeSet<ObjectId>,
 }
 
 impl<'a> SrcScan<'a> {
-    fn new(doc: &'a Document) -> Self {
+    fn new(doc: &'a Document, cancel: Option<&'a AtomicBool>) -> Self {
         Self {
             doc,
+            cancel,
             usage: BUsage::default(),
             active: BTreeSet::new(),
         }
     }
 
+    fn check_cancel(&self) -> Res<()> {
+        super::super::check_cancel(self.cancel)
+    }
+
     // Follow every support object so strings and streams used by removed pages are known.
     fn support(&mut self, object: &'a Object, depth: usize) -> Res<()> {
+        self.check_cancel()?;
         need!(
             TooDeepOrCyclic,
             depth <= MAX_DEPTH,
@@ -91,6 +99,7 @@ impl<'a> SrcScan<'a> {
     }
 
     fn support_body(&mut self, object: &'a Object, depth: usize) -> Res<()> {
+        self.check_cancel()?;
         match object {
             Object::Dictionary(dict) => {
                 for (_, value) in dict.iter() {
@@ -122,6 +131,7 @@ impl<'a> SrcScan<'a> {
         caller: Option<&'a Dictionary>,
         depth: usize,
     ) -> Res<()> {
+        self.check_cancel()?;
         need!(
             TooDeepOrCyclic,
             depth <= MAX_DEPTH,
@@ -277,6 +287,7 @@ impl<'a> SrcScan<'a> {
         caller: Option<&'a Dictionary>,
         depth: usize,
     ) -> Res<()> {
+        self.check_cancel()?;
         need!(
             TooDeepOrCyclic,
             depth <= MAX_DEPTH,
@@ -412,6 +423,7 @@ impl<'a> SrcScan<'a> {
     }
 
     fn function(&mut self, object: &'a Object, depth: usize) -> Res<()> {
+        self.check_cancel()?;
         need!(
             TooDeepOrCyclic,
             depth <= MAX_DEPTH,
@@ -453,6 +465,7 @@ impl<'a> SrcScan<'a> {
     }
 
     fn function_dict(&mut self, dict: &'a Dictionary, function_type: i64, depth: usize) -> Res<()> {
+        self.check_cancel()?;
         let domain = b_req(
             dict,
             b"Domain",
@@ -593,6 +606,7 @@ impl<'a> SrcScan<'a> {
     }
 
     fn calibrated(&self, family: &[u8], params: &Dictionary) -> Res<()> {
+        self.check_cancel()?;
         let white = b_req(
             params,
             b"WhitePoint",
@@ -645,6 +659,7 @@ impl<'a> SrcScan<'a> {
     }
 
     fn device_n_attrs(&mut self, object: &'a Object, depth: usize) -> Res<()> {
+        self.check_cancel()?;
         need!(
             TooDeepOrCyclic,
             depth <= MAX_DEPTH,
@@ -720,6 +735,7 @@ impl<'a> SrcScan<'a> {
     }
 
     fn colorspace(&mut self, object: &'a Object, depth: usize) -> Res<()> {
+        self.check_cancel()?;
         need!(
             TooDeepOrCyclic,
             depth <= MAX_DEPTH,
@@ -895,6 +911,7 @@ impl<'a> SrcScan<'a> {
     }
 
     fn shading(&mut self, object: &'a Object, depth: usize) -> Res<()> {
+        self.check_cancel()?;
         need!(
             TooDeepOrCyclic,
             depth <= MAX_DEPTH,
@@ -999,6 +1016,7 @@ impl<'a> SrcScan<'a> {
         caller: Option<&'a Dictionary>,
         depth: usize,
     ) -> Res<()> {
+        self.check_cancel()?;
         need!(
             TooDeepOrCyclic,
             depth <= MAX_DEPTH,
@@ -1086,6 +1104,7 @@ impl<'a> SrcScan<'a> {
     }
 
     fn image_filter(&mut self, object: &'a Object) -> Res<()> {
+        self.check_cancel()?;
         let doc = self.doc;
         match b_obj(doc, object)? {
             Object::Name(_) => Ok(()),
@@ -1112,6 +1131,7 @@ impl<'a> SrcScan<'a> {
     }
 
     fn image_decode_parms_dict(&self, dict: &'a Dictionary) -> Res<()> {
+        self.check_cancel()?;
         let doc = self.doc;
         for (key, value) in dict.iter() {
             if !decode_parm_key_allowed(key) {
@@ -1127,6 +1147,7 @@ impl<'a> SrcScan<'a> {
     }
 
     fn image_decode_parms(&mut self, object: &'a Object, depth: usize) -> Res<()> {
+        self.check_cancel()?;
         need!(
             TooDeepOrCyclic,
             depth <= MAX_DEPTH,
@@ -1159,6 +1180,7 @@ impl<'a> SrcScan<'a> {
     }
 
     fn image(&mut self, object: &'a Object, depth: usize) -> Res<()> {
+        self.check_cancel()?;
         need!(
             TooDeepOrCyclic,
             depth <= MAX_DEPTH,
@@ -1320,6 +1342,7 @@ impl<'a> SrcScan<'a> {
     }
 
     fn font_base(&self, dict: &'a Dictionary) -> Res<(Vec<u8>, bool)> {
+        self.check_cancel()?;
         let doc = self.doc;
         let value = b_req(
             dict,
@@ -1334,6 +1357,7 @@ impl<'a> SrcScan<'a> {
     }
 
     fn font_filter(&self, object: &'a Object) -> Res<()> {
+        self.check_cancel()?;
         let doc = self.doc;
         match b_obj(doc, object)? {
             Object::Name(name) => {
@@ -1378,6 +1402,7 @@ impl<'a> SrcScan<'a> {
         kind: FontStreamKind,
         depth: usize,
     ) -> Res<Vec<u8>> {
+        self.check_cancel()?;
         need!(
             TooDeepOrCyclic,
             depth <= MAX_DEPTH,
@@ -1438,6 +1463,7 @@ impl<'a> SrcScan<'a> {
         prints: &mut Vec<Vec<u8>>,
         depth: usize,
     ) -> Res<()> {
+        self.check_cancel()?;
         need!(
             TooDeepOrCyclic,
             depth <= MAX_DEPTH,
@@ -1539,6 +1565,7 @@ impl<'a> SrcScan<'a> {
     }
 
     fn font_widths(&self, dict: &'a Dictionary, required: bool) -> Res<()> {
+        self.check_cancel()?;
         let doc = self.doc;
         let present = [b"FirstChar".as_slice(), b"LastChar", b"Widths"]
             .into_iter()
@@ -1588,6 +1615,7 @@ impl<'a> SrcScan<'a> {
     }
 
     fn simple_encoding(&self, value: &'a Object, depth: usize) -> Res<()> {
+        self.check_cancel()?;
         need!(
             TooDeepOrCyclic,
             depth <= MAX_DEPTH,
@@ -1638,6 +1666,7 @@ impl<'a> SrcScan<'a> {
     }
 
     fn cid_system_info(&mut self, value: &'a Object, depth: usize) -> Res<()> {
+        self.check_cancel()?;
         need!(
             TooDeepOrCyclic,
             depth <= MAX_DEPTH,
@@ -1667,6 +1696,7 @@ impl<'a> SrcScan<'a> {
         prints: &mut Vec<Vec<u8>>,
         depth: usize,
     ) -> Res<()> {
+        self.check_cancel()?;
         self.font_widths(dict, false)?;
         if let Ok(descriptor) = dict.get(b"FontDescriptor") {
             self.font_descriptor(descriptor, prints, depth + 1)?;
@@ -1686,6 +1716,7 @@ impl<'a> SrcScan<'a> {
         prints: &mut Vec<Vec<u8>>,
         depth: usize,
     ) -> Res<()> {
+        self.check_cancel()?;
         let doc = self.doc;
         let encoding = b_req(
             dict,
@@ -1763,6 +1794,7 @@ impl<'a> SrcScan<'a> {
         prints: &mut Vec<Vec<u8>>,
         depth: usize,
     ) -> Res<()> {
+        self.check_cancel()?;
         let doc = self.doc;
         let info = b_req(
             dict,
@@ -1847,6 +1879,7 @@ impl<'a> SrcScan<'a> {
         prints: &mut Vec<Vec<u8>>,
         depth: usize,
     ) -> Res<()> {
+        self.check_cancel()?;
         let doc = self.doc;
         if let Ok(name_obj) = dict.get(b"Name") {
             need!(
@@ -1922,6 +1955,7 @@ impl<'a> SrcScan<'a> {
     }
 
     fn font(&mut self, object: &'a Object, depth: usize) -> Res<Vec<Vec<u8>>> {
+        self.check_cancel()?;
         need!(
             TooDeepOrCyclic,
             depth <= MAX_DEPTH,
@@ -2010,6 +2044,7 @@ impl<'a> SrcScan<'a> {
     }
 
     fn property(&mut self, object: &'a Object, depth: usize) -> Res<()> {
+        self.check_cancel()?;
         need!(
             TooDeepOrCyclic,
             depth <= MAX_DEPTH,
@@ -2042,6 +2077,7 @@ impl<'a> SrcScan<'a> {
     }
 
     fn inline_property(&mut self, dict: &Dictionary, depth: usize) -> Res<()> {
+        self.check_cancel()?;
         need!(
             TooDeepOrCyclic,
             depth <= MAX_DEPTH,
@@ -2072,6 +2108,7 @@ impl<'a> SrcScan<'a> {
     }
 
     fn content(&mut self, ops: &[Operation], res: Option<&'a Dictionary>, depth: usize) -> Res<()> {
+        self.check_cancel()?;
         need!(
             TooDeepOrCyclic,
             depth <= MAX_DEPTH,
@@ -2155,6 +2192,7 @@ impl<'a> SrcScan<'a> {
         depth: usize,
         seen: &mut BTreeSet<ObjectId>,
     ) -> Res<()> {
+        self.check_cancel()?;
         need!(
             TooDeepOrCyclic,
             depth <= MAX_DEPTH,
@@ -2193,6 +2231,7 @@ impl<'a> SrcScan<'a> {
         depth: usize,
         seen: &mut BTreeSet<ObjectId>,
     ) -> Res<()> {
+        self.check_cancel()?;
         need!(
             TooDeepOrCyclic,
             depth <= MAX_DEPTH,
@@ -2257,7 +2296,12 @@ impl<'a> SrcScan<'a> {
     }
 }
 
-pub(super) fn b_expected_annots(doc: &Document, page: &Dictionary) -> Res<Vec<BExpectedAnnot>> {
+pub(super) fn b_expected_annots(
+    doc: &Document,
+    page: &Dictionary,
+    cancel: Option<&AtomicBool>,
+) -> Res<Vec<BExpectedAnnot>> {
+    super::super::check_cancel(cancel)?;
     let annots = match page.get(b"Annots") {
         Ok(value) => match b_obj(doc, value)? {
             Object::Array(items) => items,
@@ -2268,6 +2312,7 @@ pub(super) fn b_expected_annots(doc: &Document, page: &Dictionary) -> Res<Vec<BE
     };
     let mut out = Vec::new();
     for item in annots {
+        super::super::check_cancel(cancel)?;
         let annot = b_dict(b_obj(doc, item)?)?;
         let Some(subtype) = b_nm(annot, b"Subtype").map(|name| name.to_vec()) else {
             return fail(C::UnsupportedStructure, "annotation lacks Subtype");
@@ -2378,7 +2423,12 @@ fn b_web_link(doc: &Document, annot: &Dictionary) -> Res<Option<(Object, Vec<u8>
     Ok(Some((rect, bytes.clone())))
 }
 
-pub(super) fn b_scan_source_page(doc: &Document, page_id: ObjectId) -> Res<BSourcePage> {
+pub(super) fn b_scan_source_page(
+    doc: &Document,
+    page_id: ObjectId,
+    cancel: Option<&AtomicBool>,
+) -> Res<BSourcePage> {
+    super::super::check_cancel(cancel)?;
     let page = doc
         .get_dictionary(page_id)
         .map_err(|_| refusal(C::MissingResource, "missing source page object"))?;
@@ -2425,16 +2475,18 @@ pub(super) fn b_scan_source_page(doc: &Document, page_id: ObjectId) -> Res<BSour
         Some(value) => Some(b_dict(b_obj(doc, value)?)?),
         None => None,
     };
-    let mut scan = SrcScan::new(doc);
+    let mut scan = SrcScan::new(doc, cancel);
     let mut parts = Vec::new();
     if let Ok(contents) = page.get(b"Contents") {
         match b_obj(doc, contents)? {
             Object::Stream(stream) => {
+                super::super::check_cancel(cancel)?;
                 scan.usage.streams.insert(b_fingerprint(stream));
                 parts.push(b_decode(stream)?);
             }
             Object::Array(items) => {
                 for item in items {
+                    super::super::check_cancel(cancel)?;
                     let stream = b_stream(b_obj(doc, item)?)?;
                     scan.usage.streams.insert(b_fingerprint(stream));
                     parts.push(b_decode(stream)?);
@@ -2444,6 +2496,7 @@ pub(super) fn b_scan_source_page(doc: &Document, page_id: ObjectId) -> Res<BSour
             _ => return fail(C::UnsupportedStructure, "Contents is not a stream or array"),
         }
     }
+    super::super::check_cancel(cancel)?;
     let joined = b_join(&parts);
     let ops = b_parse(&joined)?;
     scan.content(&ops, res, 0)?;
@@ -2451,11 +2504,12 @@ pub(super) fn b_scan_source_page(doc: &Document, page_id: ObjectId) -> Res<BSour
         if let Object::Array(items) = b_obj(doc, annots)? {
             let mut seen = BTreeSet::new();
             for item in items {
+                super::super::check_cancel(cancel)?;
                 scan.annot(item, res, 0, &mut seen)?;
             }
         }
     }
-    let expected_annots = b_expected_annots(doc, page)?;
+    let expected_annots = b_expected_annots(doc, page, cancel)?;
     Ok(BSourcePage {
         media,
         crop,

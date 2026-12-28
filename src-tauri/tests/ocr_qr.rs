@@ -8,7 +8,8 @@ use common::{read_file, temp_dir, write_file, WAIT_TIMEOUT};
 use image::{DynamicImage, Rgb, RgbImage};
 use ligpit_lib::commands::{AppState, FileEdits, OcrProgressPayload, OcrState};
 use ligpit_lib::fsops::testing as fsops_testing;
-use ligpit_lib::metadata::{self, OcrRecord};
+use ligpit_lib::metadata::{self, Metadata, OcrRecord};
+use ligpit_lib::money::{self, DocKind, MoneyDirection, MoneyRecord, MoneySource};
 use ligpit_lib::ocr::{OcrEngine, OcrOutput};
 use ligpit_lib::qr::{self, Marks, QrKind, QrRecord, QR_RECORD_VERSION};
 use ligpit_lib::vault;
@@ -454,6 +455,96 @@ fn picture_strips_pdf(lines: &[&str], pictures: &[(&RgbImage, [i64; 4])]) -> Vec
     bytes
 }
 
+fn text_picture_pdf_pages(pages: &[(&[&str], &RgbImage, [i64; 4])]) -> Vec<u8> {
+    let mut doc = Document::with_version("1.7");
+    let font_id = doc.add_object(dictionary! {
+        "Type" => "Font",
+        "Subtype" => "Type1",
+        "BaseFont" => "Helvetica",
+        "Encoding" => "WinAnsiEncoding",
+    });
+    let pages_id = doc.new_object_id();
+    let catalog_id = doc.add_object(dictionary! {
+        "Type" => "Catalog",
+        "Pages" => pages_id,
+    });
+    doc.trailer.set("Root", catalog_id);
+    doc.objects.insert(
+        pages_id,
+        Object::Dictionary(dictionary! {
+            "Type" => "Pages",
+            "Kids" => Vec::<Object>::new(),
+            "Count" => 0,
+        }),
+    );
+    for (page_index, (lines, image, rect)) in pages.iter().enumerate() {
+        let width = image.width();
+        let height = image.height();
+        let mut pixels = Vec::with_capacity((width * height * 3) as usize);
+        for pixel in image.pixels() {
+            pixels.extend_from_slice(&pixel.0);
+        }
+        let image_name = format!("Im{page_index}");
+        let image_id = doc.add_object(Stream::new(
+            dictionary! {
+                "Type" => "XObject",
+                "Subtype" => "Image",
+                "Width" => width as i64,
+                "Height" => height as i64,
+                "ColorSpace" => "DeviceRGB",
+                "BitsPerComponent" => 8,
+            },
+            pixels,
+        ));
+        let mut xobjects = dictionary! {};
+        xobjects.set(image_name.as_str(), image_id);
+        let resources = dictionary! {
+            "Font" => dictionary! { "F1" => font_id },
+            "XObject" => xobjects,
+        };
+        let mut content = format!(
+            "q {} 0 0 {} {} {} cm /{image_name} Do Q\n",
+            rect[2], rect[3], rect[0], rect[1]
+        );
+        for (index, line) in lines.iter().enumerate() {
+            let y = 740 - index as i64 * 16;
+            content.push_str(&format!(
+                "BT /F1 12 Tf 40 {y} Td ({}) Tj ET\n",
+                escape_pdf_text(line)
+            ));
+        }
+        let content_id = doc.add_object(Stream::new(dictionary! {}, content.into_bytes()));
+        let page_id = doc.add_object(dictionary! {
+            "Type" => "Page",
+            "Parent" => pages_id,
+            "MediaBox" => vec![
+                Object::Integer(0),
+                Object::Integer(0),
+                Object::Integer(612),
+                Object::Integer(792),
+            ],
+            "Resources" => resources,
+            "Contents" => content_id,
+        });
+        let kids = doc
+            .get_object_mut(pages_id)
+            .and_then(|object| object.as_dict_mut())
+            .expect("pages dict")
+            .get_mut(b"Kids")
+            .and_then(|object| object.as_array_mut())
+            .expect("kids");
+        kids.push(page_id.into());
+    }
+    let count = pages.len() as i64;
+    doc.get_object_mut(pages_id)
+        .and_then(|object| object.as_dict_mut())
+        .expect("pages dict")
+        .set("Count", count);
+    let mut bytes = Vec::new();
+    doc.save_to(&mut bytes).expect("PDF saves");
+    bytes
+}
+
 fn picture_form_pdf(lines: &[&str], picture: &RgbImage, rect: [i64; 4]) -> Vec<u8> {
     let mut doc = Document::with_version("1.7");
     let font_id = doc.add_object(dictionary! {
@@ -712,7 +803,7 @@ impl Drop for FaultGuard {
 // ---------------------------------------------------------------------------
 
 #[test]
-fn sign_in_code_saves_done_with_empty_text_and_never_prints_its_secret() {
+fn sign_in_code_saves_no_text_without_words_and_never_prints_its_secret() {
     let _serial = serial();
     let temp = temp_dir("ligpit-qr-signin");
     let app_data = temp.path().join("app-data");
@@ -744,10 +835,10 @@ fn sign_in_code_saves_done_with_empty_text_and_never_prints_its_secret() {
     let id = imported[0].id.expect("id");
     assert!(state.wait_until_ocr_idle(WAIT_TIMEOUT));
     let preview = state.get_preview_text(id).expect("preview");
-    assert_eq!(preview.state, OcrState::Done);
+    assert_eq!(preview.state, OcrState::NoText);
     assert_eq!(preview.text, "");
     let file = state.get_file(id).expect("file");
-    assert_eq!(file.ocr_state, OcrState::Done);
+    assert_eq!(file.ocr_state, OcrState::NoText);
     let search = state.search(secret).expect("search secret");
     assert!(search.is_empty(), "secret search hits: {search:?}");
     let search = state.search("Account setup").expect("search text");
@@ -756,7 +847,7 @@ fn sign_in_code_saves_done_with_empty_text_and_never_prints_its_secret() {
     let record = metadata::read_ocr_record(&vault_root, &hash)
         .expect("record read")
         .expect("record");
-    assert_eq!(record.state, "done");
+    assert_eq!(record.state, "no_text");
     assert_eq!(record.text, "");
     let mut scanned = 0usize;
     assert_bytes_do_not_contain(
@@ -766,8 +857,8 @@ fn sign_in_code_saves_done_with_empty_text_and_never_prints_its_secret() {
     );
     let bytes = read_file(&vault_root.join(".ligpit/ocr").join(format!("{hash}.txt")));
     assert!(
-        String::from_utf8_lossy(&bytes).contains("state: done"),
-        "record state should be saved as done: {}",
+        String::from_utf8_lossy(&bytes).contains("state: no_text"),
+        "record state should be saved as no_text: {}",
         String::from_utf8_lossy(&bytes)
     );
     let reply_lines = replies.lock().expect("replies lock").clone();
@@ -887,6 +978,107 @@ fn otpauth_lines_are_dropped_even_when_no_code_is_detected() {
 }
 
 #[test]
+fn old_done_record_without_words_shows_no_text_without_rewriting() {
+    let _serial = serial();
+    let temp = temp_dir("ligpit-qr-old-wordless");
+    let app_data = temp.path().join("app-data");
+    let vault_root = temp.path().join("Vault");
+    vault::create_vault(&vault_root).expect("vault");
+    let rel = "Inbox/old-wordless.png";
+    let bytes = png_bytes(&square_qr_page(
+        "https://example.invalid/invented-old-wordless-8842",
+        6,
+    ));
+    write_file(&vault_root.join(rel), &bytes);
+    let db = Arc::new(ligpit_lib::db::Db::open(&app_data).expect("db"));
+    vault::rebuild_index(&vault_root, &db).expect("initial index");
+    let hash = db
+        .files()
+        .expect("files")
+        .into_iter()
+        .find(|row| row.vault_rel_path == rel)
+        .expect("row")
+        .sha256;
+    metadata::write_ocr_record_checked_with_qr(
+        &vault_root,
+        &hash,
+        &OcrRecord {
+            engine: Some("mock".to_string()),
+            state: "done".to_string(),
+            text: String::new(),
+        },
+        None,
+        Some(metadata::OCR_CODE_CHECK_VERSION),
+        Some(false),
+    )
+    .expect("old wordless done record");
+    vault::rebuild_index(&vault_root, &db).expect("cache old record");
+    db.complete_ocr_hash(&hash, "done", Some("mock"), "")
+        .expect("old done row");
+    let record_path = vault_root.join(".ligpit/ocr").join(format!("{hash}.txt"));
+    let before = fs::read(&record_path).expect("old record bytes");
+    drop(db);
+
+    let engine = TextEngine::new("SHOULD NOT RUN 8842");
+    let state = AppState::new(&app_data, engine.clone());
+    state
+        .vault_use_existing(&vault_root)
+        .expect("open old vault");
+    assert!(state.wait_until_ocr_idle(WAIT_TIMEOUT));
+    let inbox = state.list_inbox().expect("inbox");
+    let file = inbox
+        .into_iter()
+        .find(|file| file.path == rel)
+        .expect("file row");
+    assert_eq!(file.ocr_state, OcrState::NoText);
+    let preview = state.get_preview_text(file.id).expect("preview");
+    assert_eq!(preview.state, OcrState::NoText);
+    assert_eq!(preview.text, "");
+    assert_eq!(
+        engine.calls.load(Ordering::SeqCst),
+        0,
+        "an old wordless reading must not be read again on open"
+    );
+    assert_eq!(
+        fs::read(&record_path).expect("record after open"),
+        before,
+        "showing an old wordless reading as noText must not rewrite its file"
+    );
+    let db = ligpit_lib::db::Db::open(&app_data).expect("db after open");
+    let row = db
+        .files()
+        .expect("files")
+        .into_iter()
+        .find(|row| row.vault_rel_path == rel)
+        .expect("row after open");
+    assert_eq!(row.ocr_state, "no_text");
+    drop(db);
+    drop(state);
+
+    let restarted = AppState::new(&app_data, engine.clone());
+    restarted
+        .vault_use_existing(&vault_root)
+        .expect("restart old vault");
+    assert!(restarted.wait_until_ocr_idle(WAIT_TIMEOUT));
+    assert_eq!(
+        engine.calls.load(Ordering::SeqCst),
+        0,
+        "an old wordless reading must not be read again on restart"
+    );
+    let inbox = restarted.list_inbox().expect("inbox after restart");
+    let file = inbox
+        .into_iter()
+        .find(|file| file.path == rel)
+        .expect("file after restart");
+    assert_eq!(file.ocr_state, OcrState::NoText);
+    assert_eq!(
+        fs::read(&record_path).expect("record after restart"),
+        before,
+        "restart must leave the old record file untouched"
+    );
+}
+
+#[test]
 fn old_saved_reading_is_cleaned_when_reused_by_resume_queued() {
     let _serial = serial();
     let temp = temp_dir("ligpit-qr-old-reading");
@@ -948,7 +1140,7 @@ fn old_saved_reading_is_cleaned_when_reused_by_resume_queued() {
 }
 
 #[test]
-fn pdf_page_with_sign_in_code_saves_done_with_empty_text() {
+fn pdf_page_with_sign_in_code_saves_no_text_with_empty_text() {
     let _serial = serial();
     let temp = temp_dir("ligpit-qr-pdf");
     let app_data = temp.path().join("app-data");
@@ -968,10 +1160,10 @@ fn pdf_page_with_sign_in_code_saves_done_with_empty_text() {
     let id = imported[0].id.expect("id");
     assert!(state.wait_until_ocr_idle(WAIT_TIMEOUT));
     let preview = state.get_preview_text(id).expect("preview");
-    assert_eq!(preview.state, OcrState::Done);
+    assert_eq!(preview.state, OcrState::NoText);
     assert_eq!(preview.text, "");
     let file = state.get_file(id).expect("file");
-    assert_eq!(file.ocr_state, OcrState::Done);
+    assert_eq!(file.ocr_state, OcrState::NoText);
     assert!(state.search(secret).expect("search secret").is_empty());
     assert!(state.search("Safe words").expect("search words").is_empty());
 }
@@ -1050,7 +1242,7 @@ fn broken_code_keeps_printed_text_and_that_limitation_is_visible() {
 }
 
 #[test]
-fn turned_paper_with_code_saves_done_empty_again_after_rotation() {
+fn turned_paper_with_code_saves_no_text_empty_again_after_rotation() {
     let _serial = serial();
     let temp = temp_dir("ligpit-qr-turn");
     let app_data = temp.path().join("app-data");
@@ -1077,7 +1269,7 @@ fn turned_paper_with_code_saves_done_empty_again_after_rotation() {
         "turning a paper should read it again"
     );
     let preview = state.get_preview_text(id).expect("preview after turn");
-    assert_eq!(preview.state, OcrState::Done);
+    assert_eq!(preview.state, OcrState::NoText);
     assert_eq!(preview.text, "");
     assert!(state.search(secret).expect("search secret").is_empty());
     let file = state.get_file(id).expect("file");
@@ -2093,10 +2285,12 @@ fn failed_picture_check_keeps_mark_for_read_again() {
     let raw = String::from_utf8(raw).expect("record utf8");
     assert_eq!(
         raw,
-        "engine: mock\nstate: done\ncode-check: 1\nhas-code: no\n\n"
+        "engine: mock\nstate: done\ncode-check: 2\nhas-code: no\n\nOld words that cannot be trusted"
     );
-    assert_eq!(state.get_preview_text(id).expect("preview").text, "");
-    assert!(state.search("Old words").expect("search").is_empty());
+    let preview = state.get_preview_text(id).expect("preview");
+    assert_eq!(preview.state, OcrState::Done);
+    assert_eq!(preview.text, "Old words that cannot be trusted");
+    assert_eq!(state.search("Old words").expect("search").len(), 1);
     ligpit_lib::qr_detect::testing::clear();
     engine.set_text("New safe words 5512 after reading again");
     state.read_again(id).expect("read again");
@@ -2110,7 +2304,7 @@ fn failed_picture_check_keeps_mark_for_read_again() {
         preview.text
     );
     let raw = String::from_utf8(read_file(&record_path)).expect("record utf8");
-    assert!(raw.contains("code-check: 1\n"), "{raw}");
+    assert!(raw.contains("code-check: 2\n"), "{raw}");
     assert!(raw.contains("New safe words 5512"), "{raw}");
     assert_eq!(state.search("New safe words").expect("search new").len(), 1);
 }
@@ -2147,7 +2341,7 @@ fn an_older_failed_reading_mark_is_read_again_by_a_later_check_version() {
         .into_iter()
         .find(|row| row.vault_rel_path == rel)
         .expect("row");
-    assert_eq!(row.ocr_state, "done");
+    assert_eq!(row.ocr_state, "no_text");
     let engine = TextEngine::new("Later version read these words 6612");
     let queue =
         ligpit_lib::ocr::OcrQueue::with_engine(&vault_root, Arc::clone(&db), engine.clone())
@@ -2247,10 +2441,10 @@ fn proof_no_secret_reaches_vault_metadata_index_names_or_replies() {
         could_not_check_secret,
     ];
     let setup_preview = state.get_preview_text(setup_id).expect("setup preview");
-    assert_eq!(setup_preview.state, OcrState::Done);
+    assert_eq!(setup_preview.state, OcrState::NoText);
     assert_eq!(setup_preview.text, "");
     let could_preview = state.get_preview_text(could_id).expect("could preview");
-    assert_eq!(could_preview.state, OcrState::Done);
+    assert_eq!(could_preview.state, OcrState::NoText);
     assert_eq!(could_preview.text, "");
 
     let mut replies: Vec<String> = Vec::new();
@@ -2293,7 +2487,7 @@ fn proof_no_secret_reaches_vault_metadata_index_names_or_replies() {
     }
 
     let sign_in_preview = state.get_preview_text(sign_in_id).expect("sign-in preview");
-    assert_eq!(sign_in_preview.state, OcrState::Done);
+    assert_eq!(sign_in_preview.state, OcrState::NoText);
     assert_eq!(sign_in_preview.text, "");
     let wifi_preview = state.get_preview_text(wifi_id).expect("wifi preview");
     assert_eq!(wifi_preview.state, OcrState::Done);
@@ -2736,7 +2930,7 @@ fn setup_pdf_with_key_as_text_and_vector_code_hides_key() {
     assert_eq!(ligpit_lib::ocr::testing::finder_runs(), 1);
     assert_eq!(engine.calls.load(Ordering::SeqCst), 0);
     let preview = state.get_preview_text(id).expect("preview");
-    assert_eq!(preview.state, OcrState::Done);
+    assert_eq!(preview.state, OcrState::NoText);
     assert_eq!(preview.text, "");
     assert!(state.search(secret).expect("search secret").is_empty());
     assert!(state.search("Account").expect("search account").is_empty());
@@ -2745,7 +2939,7 @@ fn setup_pdf_with_key_as_text_and_vector_code_hides_key() {
         .join(".ligpit/ocr")
         .join(format!("{}.txt", file.sha256));
     let raw = String::from_utf8(read_file(&record_path)).expect("record utf8");
-    assert!(raw.contains("code-check: 1\n"), "{raw}");
+    assert!(raw.contains("code-check: 2\n"), "{raw}");
     assert!(!raw.contains(secret), "{raw}");
 }
 
@@ -2874,7 +3068,7 @@ fn ordinary_bill_with_logo_pdf_is_looked_at_once_without_engine() {
             .join(format!("{}.txt", file.sha256)),
     ))
     .expect("record utf8");
-    assert!(raw.contains("code-check: 1\n"), "{raw}");
+    assert!(raw.contains("code-check: 2\n"), "{raw}");
 }
 
 #[test]
@@ -2932,7 +3126,7 @@ fn could_not_check_after_two_tries_keeps_no_text_and_marks_the_record() {
         assert!(state.wait_until_ocr_idle(WAIT_TIMEOUT));
         assert_eq!(engine.calls.load(Ordering::SeqCst), 1, "{label}");
         let preview = state.get_preview_text(id).expect("preview");
-        assert_eq!(preview.state, OcrState::Done, "{label}");
+        assert_eq!(preview.state, OcrState::NoText, "{label}");
         assert_eq!(
             preview.text, "",
             "{label}: no text is kept after a failed check"
@@ -2952,7 +3146,7 @@ fn could_not_check_after_two_tries_keeps_no_text_and_marks_the_record() {
                 .join(format!("{}.txt", file.sha256)),
         ))
         .expect("record utf8");
-        assert!(raw.contains("code-check: 1\n"), "{label}: {raw}");
+        assert!(raw.contains("code-check: 2\n"), "{label}: {raw}");
         assert!(!raw.contains("Keep this line"), "{label}: {raw}");
         assert!(!raw.contains(sign_secret), "{label}: {raw}");
         ligpit_lib::qr_detect::testing::clear();
@@ -2960,8 +3154,8 @@ fn could_not_check_after_two_tries_keeps_no_text_and_marks_the_record() {
 
     assert_eq!(ligpit_lib::ocr::queue::testing::could_not_check_count(), 3);
 
-    // A reading without a secret sign also keeps no text after a failed check,
-    // and still carries the current mark so a later version can read it again.
+    // A reading without a secret sign keeps its words after a failed check,
+    // and still carries the current mark.
     let temp = temp_dir("ligpit-qr-could-not-check-no-sign");
     let app_data = temp.path().join("app-data");
     let vault_root = temp.path().join("Vault");
@@ -2980,8 +3174,8 @@ fn could_not_check_after_two_tries_keeps_no_text_and_marks_the_record() {
     assert!(state.wait_until_ocr_idle(WAIT_TIMEOUT));
     let preview = state.get_preview_text(id).expect("preview");
     assert_eq!(preview.state, OcrState::Done);
-    assert_eq!(preview.text, "");
-    assert!(state.search("Receipt total").expect("search").is_empty());
+    assert_eq!(preview.text, no_sign_text);
+    assert_eq!(state.search("Receipt total").expect("search").len(), 1);
     let file = state.get_file(id).expect("file");
     let raw = String::from_utf8(read_file(
         &vault_root
@@ -2989,8 +3183,9 @@ fn could_not_check_after_two_tries_keeps_no_text_and_marks_the_record() {
             .join(format!("{}.txt", file.sha256)),
     ))
     .expect("record utf8");
-    assert!(raw.contains("code-check: 1\n"), "{raw}");
-    assert!(!raw.contains("Receipt total"), "{raw}");
+    assert!(raw.contains("code-check: 2\n"), "{raw}");
+    assert!(raw.contains("has-code: no\n"), "{raw}");
+    assert!(raw.contains(no_sign_text), "{raw}");
     ligpit_lib::qr_detect::testing::clear();
     assert_eq!(ligpit_lib::ocr::queue::testing::could_not_check_count(), 4);
 }
@@ -3024,7 +3219,7 @@ fn failed_first_check_retries_smaller_copy_and_still_finds_the_code() {
     assert!(state.wait_until_ocr_idle(WAIT_TIMEOUT));
     assert_eq!(engine.calls.load(Ordering::SeqCst), 1);
     let preview = state.get_preview_text(id).expect("preview");
-    assert_eq!(preview.state, OcrState::Done);
+    assert_eq!(preview.state, OcrState::NoText);
     assert_eq!(preview.text, "");
     assert!(state.search(secret).expect("search").is_empty());
     let file = state.get_file(id).expect("file");
@@ -3034,7 +3229,7 @@ fn failed_first_check_retries_smaller_copy_and_still_finds_the_code() {
             .join(format!("{}.txt", file.sha256)),
     ))
     .expect("record utf8");
-    assert!(raw.contains("code-check: 1\n"), "{raw}");
+    assert!(raw.contains("code-check: 2\n"), "{raw}");
     ligpit_lib::qr_detect::testing::clear();
 }
 
@@ -3286,7 +3481,7 @@ fn older_code_check_version_is_checked_again_and_upgraded() {
         &vault_root.join(".ligpit/ocr").join(format!("{sha}.txt")),
     ))
     .expect("record utf8");
-    assert!(raw.contains("code-check: 1\n"), "{raw}");
+    assert!(raw.contains("code-check: 2\n"), "{raw}");
     assert!(!raw.contains("code-check: 0"), "{raw}");
     assert_eq!(
         ligpit_lib::search::search(&db, "OLDER")
@@ -3325,10 +3520,10 @@ fn code_check_mark_holds_only_the_version() {
     .expect("record utf8");
     let header_end = raw.find("\n\n").expect("header ends");
     let header_lines: Vec<&str> = raw[..header_end].lines().collect();
-    assert_eq!(header_lines[0], "engine: mock");
-    assert_eq!(header_lines[1], "state: done");
+    assert_eq!(header_lines[0], "engine: none");
+    assert_eq!(header_lines[1], "state: no_text");
     assert_eq!(header_lines.len(), 4, "{header_lines:?}");
-    assert_eq!(header_lines[2], "code-check: 1");
+    assert_eq!(header_lines[2], "code-check: 2");
     assert_eq!(header_lines[3], "has-code: yes");
     assert!(!raw.contains(secret), "{raw}");
 }
@@ -3933,4 +4128,648 @@ fn read_again_after_old_check_started_but_before_its_force_read_runs_once() {
         .search("OLD SAVED WORDS")
         .expect("old search")
         .is_empty());
+}
+
+#[test]
+fn unsure_scan_of_ordinary_receipt_keeps_all_words_and_state_done() {
+    let _serial = serial();
+    let _fault_guard = FaultGuard;
+    let receipt = "Receipt total 27.40\nThank you for shopping today";
+    for (label, error) in [
+        ("too-slow", ligpit_lib::qr_detect::DetectError::TooSlow),
+        ("failed", ligpit_lib::qr_detect::DetectError::Failed),
+    ] {
+        let temp = temp_dir(&format!("ligpit-qr-unsure-receipt-{label}"));
+        let app_data = temp.path().join("app-data");
+        let vault_root = temp.path().join("Vault");
+        let image = RgbImage::from_pixel(137, 89, Rgb([240, 240, 240]));
+        ligpit_lib::qr_detect::testing::clear();
+        ligpit_lib::qr_detect::testing::fail_size(137, 89, error);
+        ligpit_lib::qr_detect::testing::fail_size(69, 45, error);
+        let engine = TextEngine::new(receipt);
+        let state = AppState::new(&app_data, engine.clone());
+        state.vault_choose(&vault_root).expect("choose vault");
+        let source = temp.path().join("receipt.png");
+        write_file(&source, &png_bytes(&image));
+        let imported = state
+            .import_paths(vec![source.to_string_lossy().into_owned()])
+            .expect("import");
+        let id = imported[0].id.expect("id");
+        assert!(state.wait_until_ocr_idle(WAIT_TIMEOUT));
+        assert_eq!(engine.calls.load(Ordering::SeqCst), 1, "{label}");
+        let preview = state.get_preview_text(id).expect("preview");
+        assert_eq!(preview.state, OcrState::Done, "{label}");
+        assert_eq!(preview.text, receipt, "{label}");
+        assert_eq!(
+            state.search("Receipt total").expect("search total").len(),
+            1,
+            "{label}"
+        );
+        assert_eq!(
+            state.search("Thank you").expect("search thanks").len(),
+            1,
+            "{label}"
+        );
+        let file = state.get_file(id).expect("file");
+        let raw = String::from_utf8(read_file(&metadata::ocr_path(&vault_root, &file.sha256)))
+            .expect("record utf8");
+        assert!(raw.contains("state: done\n"), "{label}: {raw}");
+        assert!(raw.contains("code-check: 2\n"), "{label}: {raw}");
+        assert!(raw.contains("has-code: no\n"), "{label}: {raw}");
+        assert!(raw.contains(receipt), "{label}: {raw}");
+        ligpit_lib::qr_detect::testing::clear();
+    }
+}
+
+#[test]
+fn unsure_scan_drops_password_lines_and_next_value_but_keeps_other_words() {
+    let _serial = serial();
+    let _fault_guard = FaultGuard;
+    let inline_secret = "LocalWifiPass42";
+    let next_line_secret = "NextLineValue84";
+    let text = format!(
+        "Receipt total 31.20\nWiFi password: {inline_secret}\nKeep this line\nNetwork password:\n{next_line_secret}\nThank you for shopping"
+    );
+    let expected = "Receipt total 31.20\nKeep this line\nThank you for shopping";
+    for (label, error) in [
+        ("too-slow", ligpit_lib::qr_detect::DetectError::TooSlow),
+        ("failed", ligpit_lib::qr_detect::DetectError::Failed),
+    ] {
+        let temp = temp_dir(&format!("ligpit-qr-unsure-password-{label}"));
+        let app_data = temp.path().join("app-data");
+        let vault_root = temp.path().join("Vault");
+        let image = RgbImage::from_pixel(137, 89, Rgb([240, 240, 240]));
+        ligpit_lib::qr_detect::testing::clear();
+        ligpit_lib::qr_detect::testing::fail_size(137, 89, error);
+        ligpit_lib::qr_detect::testing::fail_size(69, 45, error);
+        let engine = TextEngine::new(&text);
+        let state = AppState::new(&app_data, engine.clone());
+        state.vault_choose(&vault_root).expect("choose vault");
+        let source = temp.path().join("password.png");
+        write_file(&source, &png_bytes(&image));
+        let imported = state
+            .import_paths(vec![source.to_string_lossy().into_owned()])
+            .expect("import");
+        let id = imported[0].id.expect("id");
+        assert!(state.wait_until_ocr_idle(WAIT_TIMEOUT));
+        let preview = state.get_preview_text(id).expect("preview");
+        assert_eq!(preview.state, OcrState::Done, "{label}");
+        assert_eq!(preview.text, expected, "{label}");
+        assert!(
+            !preview.text.to_ascii_lowercase().contains("password"),
+            "{label}"
+        );
+        assert!(!preview.text.contains(inline_secret), "{label}");
+        assert!(!preview.text.contains(next_line_secret), "{label}");
+        assert_eq!(
+            state.search("Keep this line").expect("search kept").len(),
+            1,
+            "{label}"
+        );
+        assert_eq!(
+            state.search("Thank you").expect("search thanks").len(),
+            1,
+            "{label}"
+        );
+        assert!(
+            state
+                .search(inline_secret)
+                .expect("search inline")
+                .is_empty(),
+            "{label}"
+        );
+        assert!(
+            state
+                .search(next_line_secret)
+                .expect("search next")
+                .is_empty(),
+            "{label}"
+        );
+        let file = state.get_file(id).expect("file");
+        let raw = String::from_utf8(read_file(&metadata::ocr_path(&vault_root, &file.sha256)))
+            .expect("record utf8");
+        assert!(raw.contains("code-check: 2\n"), "{label}: {raw}");
+        assert!(raw.contains("has-code: no\n"), "{label}: {raw}");
+        assert!(!raw.contains(inline_secret), "{label}: {raw}");
+        assert!(!raw.contains(next_line_secret), "{label}: {raw}");
+        assert!(raw.contains(expected), "{label}: {raw}");
+        ligpit_lib::qr_detect::testing::clear();
+    }
+}
+
+#[test]
+fn unsure_scan_with_setup_key_still_withholds_all_words() {
+    let _serial = serial();
+    let _fault_guard = FaultGuard;
+    let secret = "INVENTEDUNSUREKEY5521";
+    let text = format!("Setup key {secret}\nSafe words beside the key");
+    for (label, error) in [
+        ("too-slow", ligpit_lib::qr_detect::DetectError::TooSlow),
+        ("failed", ligpit_lib::qr_detect::DetectError::Failed),
+    ] {
+        let temp = temp_dir(&format!("ligpit-qr-unsure-setup-key-{label}"));
+        let app_data = temp.path().join("app-data");
+        let vault_root = temp.path().join("Vault");
+        let image = RgbImage::from_pixel(137, 89, Rgb([240, 240, 240]));
+        ligpit_lib::qr_detect::testing::clear();
+        ligpit_lib::qr_detect::testing::fail_size(137, 89, error);
+        ligpit_lib::qr_detect::testing::fail_size(69, 45, error);
+        let engine = TextEngine::new(&text);
+        let state = AppState::new(&app_data, engine.clone());
+        state.vault_choose(&vault_root).expect("choose vault");
+        let source = temp.path().join("setup-key.png");
+        write_file(&source, &png_bytes(&image));
+        let imported = state
+            .import_paths(vec![source.to_string_lossy().into_owned()])
+            .expect("import");
+        let id = imported[0].id.expect("id");
+        assert!(state.wait_until_ocr_idle(WAIT_TIMEOUT));
+        assert_eq!(engine.calls.load(Ordering::SeqCst), 1, "{label}");
+        let preview = state.get_preview_text(id).expect("preview");
+        assert_eq!(preview.state, OcrState::NoText, "{label}");
+        assert_eq!(preview.text, "", "{label}");
+        assert!(
+            state.search(secret).expect("search secret").is_empty(),
+            "{label}"
+        );
+        assert!(
+            state.search("Safe words").expect("search safe").is_empty(),
+            "{label}"
+        );
+        let file = state.get_file(id).expect("file");
+        let raw = String::from_utf8(read_file(&metadata::ocr_path(&vault_root, &file.sha256)))
+            .expect("record utf8");
+        assert!(raw.contains("state: no_text\n"), "{label}: {raw}");
+        assert!(raw.contains("code-check: 2\n"), "{label}: {raw}");
+        assert!(raw.contains("has-code: no\n"), "{label}: {raw}");
+        assert!(!raw.contains(secret), "{label}: {raw}");
+        assert!(!raw.contains("Safe words"), "{label}: {raw}");
+        ligpit_lib::qr_detect::testing::clear();
+    }
+}
+
+#[test]
+fn mixed_pdf_with_unsure_page_and_wifi_code_keeps_words_and_drops_password() {
+    let _serial = serial();
+    let _fault_guard = FaultGuard;
+    let temp = temp_dir("ligpit-qr-mixed-pdf-unsure");
+    let app_data = temp.path().join("app-data");
+    let vault_root = temp.path().join("Vault");
+    let wifi_secret = "MIXEDPDFWIFI7721";
+    let payload = format!("WIFI:T:WPA;S:MixedNet;P:{wifi_secret};;");
+    let wifi_picture = square_qr_page(&payload, 6);
+    let blank_picture = RgbImage::from_pixel(120, 80, Rgb([210, 220, 230]));
+    let page_one_line = "Sample Hardware receipt number 8842 dated March 14 with a claw hammer, sandpaper, two paint brushes and a small bag of nails. Total paid 42.10 thanks for shopping with us today and have a pleasant afternoon.";
+    let page_two_line = "Sample Community Library notice number 7719 dated April 02 says the reading room closes early on Friday for floor cleaning and all borrowed books may be returned at the front desk.";
+    let page_one_lines = [
+        page_one_line,
+        "Password is MixedPageOne42",
+        "Closing line one",
+    ];
+    let page_two_lines = [
+        page_two_line,
+        "Password is MixedPageTwo84",
+        "Closing line two",
+    ];
+    let pdf = text_picture_pdf_pages(&[
+        (&page_one_lines, &blank_picture, [60, 300, 180, 120]),
+        (&page_two_lines, &wifi_picture, [60, 300, 220, 220]),
+    ]);
+    let rects =
+        ligpit_lib::pdf::in_process::page_picture_rects(&pdf, 0).expect("page one picture rects");
+    assert_eq!(rects.len(), 1, "one picture on page one");
+    let rendered = ligpit_lib::pdf::in_process::render_picture_rect(
+        &pdf,
+        0,
+        rects[0],
+        ligpit_lib::ocr::PDF_RENDER_DPI,
+    )
+    .expect("render page one picture");
+    let (width, height) = (rendered.width(), rendered.height());
+    ligpit_lib::qr_detect::testing::clear();
+    ligpit_lib::qr_detect::testing::fail_size(
+        width,
+        height,
+        ligpit_lib::qr_detect::DetectError::TooSlow,
+    );
+    ligpit_lib::qr_detect::testing::fail_size(
+        width.div_ceil(2),
+        height.div_ceil(2),
+        ligpit_lib::qr_detect::DetectError::TooSlow,
+    );
+    let engine = TextEngine::new("ENGINE SHOULD NOT RUN 7722");
+    let state = AppState::new(&app_data, engine.clone());
+    state.vault_choose(&vault_root).expect("choose vault");
+    ligpit_lib::ocr::testing::reset_activity();
+    let source = temp.path().join("mixed.pdf");
+    write_file(&source, &pdf);
+    let imported = state
+        .import_paths(vec![source.to_string_lossy().into_owned()])
+        .expect("import");
+    let id = imported[0].id.expect("id");
+    assert!(state.wait_until_ocr_idle(WAIT_TIMEOUT));
+    assert_eq!(engine.calls.load(Ordering::SeqCst), 0);
+    assert_eq!(ligpit_lib::ocr::testing::page_drawings(), 2);
+    assert_eq!(ligpit_lib::ocr::testing::finder_runs(), 2);
+    let preview = state.get_preview_text(id).expect("preview");
+    assert_eq!(preview.state, OcrState::Done);
+    assert!(
+        preview.text.contains("Sample Hardware receipt"),
+        "{}",
+        preview.text
+    );
+    assert!(
+        preview.text.contains("Closing line one"),
+        "{}",
+        preview.text
+    );
+    assert!(
+        preview.text.contains("Sample Community Library"),
+        "{}",
+        preview.text
+    );
+    assert!(
+        preview.text.contains("Closing line two"),
+        "{}",
+        preview.text
+    );
+    assert!(
+        !preview.text.to_ascii_lowercase().contains("password"),
+        "{}",
+        preview.text
+    );
+    assert!(!preview.text.contains("MixedPageOne42"), "{}", preview.text);
+    assert!(!preview.text.contains("MixedPageTwo84"), "{}", preview.text);
+    assert!(!preview.text.contains(wifi_secret), "{}", preview.text);
+    assert_eq!(state.search("Hardware").expect("search hardware").len(), 1);
+    assert_eq!(
+        state
+            .search("Closing line two")
+            .expect("search closing")
+            .len(),
+        1
+    );
+    assert!(state
+        .search(wifi_secret)
+        .expect("search wifi secret")
+        .is_empty());
+    assert!(state
+        .search("MixedPageOne42")
+        .expect("search page one secret")
+        .is_empty());
+    assert!(state
+        .search("MixedPageTwo84")
+        .expect("search page two secret")
+        .is_empty());
+    let file = state.get_file(id).expect("file");
+    let raw = String::from_utf8(read_file(&metadata::ocr_path(&vault_root, &file.sha256)))
+        .expect("record utf8");
+    assert!(raw.contains("code-check: 2\n"), "{raw}");
+    assert!(raw.contains("has-code: yes\n"), "{raw}");
+    assert!(!raw.contains("password:"), "{raw}");
+    assert!(!raw.contains("Password is"), "{raw}");
+    assert!(!raw.contains("MixedPageOne42"), "{raw}");
+    assert!(!raw.contains("MixedPageTwo84"), "{raw}");
+    assert!(!raw.contains(wifi_secret), "{raw}");
+}
+
+#[test]
+fn old_empty_mark_one_record_is_reread_once_and_then_current() {
+    let _serial = serial();
+    let temp = temp_dir("ligpit-qr-old-empty-mark-one");
+    let app_data = temp.path().join("app-data");
+    let vault_root = temp.path().join("Vault");
+    vault::create_vault(&vault_root).expect("vault");
+    let rel = "Inbox/old-empty.png";
+    let image = RgbImage::from_pixel(137, 89, Rgb([240, 240, 240]));
+    write_file(&vault_root.join(rel), &png_bytes(&image));
+    let sha = ligpit_lib::fsops::sha256_file(&vault_root.join(rel)).expect("hash");
+    let mut paper_metadata = Metadata::new(&sha, rel);
+    paper_metadata.store = Some("Sample Hardware".to_string());
+    paper_metadata.item = Some("Receipt".to_string());
+    paper_metadata.date = Some("2026-03-14".to_string());
+    metadata::write_metadata(&vault_root, &paper_metadata).expect("paper metadata");
+    let mut amount = MoneyRecord::new(&sha, rel, DocKind::Receipt, MoneySource::Typed);
+    amount.total_minor = Some("4210".to_string());
+    amount.places = 2;
+    amount.currency = Some("PHP".to_string());
+    amount.money_direction = Some(MoneyDirection::Out);
+    money::write(&vault_root, &amount).expect("paper amount");
+    let metadata_path = metadata::metadata_path(&vault_root, &sha);
+    let metadata_before = read_file(&metadata_path);
+    let money_path = money::record_path(&vault_root, &sha);
+    let money_before = read_file(&money_path);
+    metadata::write_ocr_record_checked_with_qr(
+        &vault_root,
+        &sha,
+        &OcrRecord {
+            engine: Some("mock".to_string()),
+            state: "no_text".to_string(),
+            text: String::new(),
+        },
+        None,
+        Some(1),
+        Some(false),
+    )
+    .expect("old empty record");
+    let db = Arc::new(ligpit_lib::db::Db::open(&app_data).expect("db"));
+    vault::rebuild_index(&vault_root, &db).expect("rebuild old empty record");
+    let row = db
+        .files()
+        .expect("files")
+        .into_iter()
+        .find(|row| row.vault_rel_path == rel)
+        .expect("row");
+    assert_eq!(row.ocr_state, "no_text");
+    assert_eq!(row.store_text.as_deref(), Some("Sample Hardware"));
+    assert_eq!(row.item_text.as_deref(), Some("Receipt"));
+    assert_eq!(row.date_text.as_deref(), Some("2026-03-14"));
+    let words = "Fresh words from the old mark 8843";
+    let engine = TextEngine::new(words);
+    let queue =
+        ligpit_lib::ocr::OcrQueue::with_engine(&vault_root, Arc::clone(&db), engine.clone())
+            .expect("queue");
+    assert!(queue.wait_until_idle(WAIT_TIMEOUT));
+    assert_eq!(engine.calls.load(Ordering::SeqCst), 1);
+    let (record, _, code_check) = metadata::read_ocr_record_full(&vault_root, &sha)
+        .expect("record read")
+        .expect("record");
+    assert_eq!(record.state, "done");
+    assert_eq!(record.text, words);
+    assert_eq!(code_check, Some(metadata::OCR_CODE_CHECK_VERSION));
+    let raw =
+        String::from_utf8(read_file(&metadata::ocr_path(&vault_root, &sha))).expect("record utf8");
+    assert!(raw.contains("code-check: 2\n"), "{raw}");
+    assert!(raw.contains("has-code: no\n"), "{raw}");
+    assert!(raw.contains(words), "{raw}");
+    let row = db
+        .files()
+        .expect("files")
+        .into_iter()
+        .find(|row| row.vault_rel_path == rel)
+        .expect("row");
+    assert_eq!(row.ocr_state, "done");
+    assert_eq!(
+        ligpit_lib::search::search(&db, "Fresh words")
+            .expect("search")
+            .len(),
+        1
+    );
+    assert_eq!(
+        read_file(&metadata_path),
+        metadata_before,
+        "paper details stay"
+    );
+    assert_eq!(read_file(&money_path), money_before, "amount stays");
+    let saved_metadata = metadata::read_metadata(&vault_root, &sha)
+        .expect("metadata read")
+        .expect("metadata");
+    assert_eq!(saved_metadata.last_known_rel_path, rel);
+    assert_eq!(saved_metadata.store.as_deref(), Some("Sample Hardware"));
+    assert_eq!(saved_metadata.item.as_deref(), Some("Receipt"));
+    assert_eq!(saved_metadata.date.as_deref(), Some("2026-03-14"));
+    let saved_amount = money::read(&vault_root, &sha)
+        .expect("money read")
+        .expect("money");
+    assert_eq!(saved_amount.last_known_rel_path, rel);
+    assert_eq!(saved_amount.total_minor.as_deref(), Some("4210"));
+    assert_eq!(saved_amount.currency.as_deref(), Some("PHP"));
+    assert_eq!(saved_amount.money_direction, Some(MoneyDirection::Out));
+    assert!(vault_root.join(rel).is_file(), "paper path stays");
+    drop(queue);
+
+    ligpit_lib::ocr::testing::reset_activity();
+    vault::rebuild_index(&vault_root, &db).expect("rebuild after reread");
+    let second =
+        ligpit_lib::ocr::OcrQueue::with_engine(&vault_root, Arc::clone(&db), engine.clone())
+            .expect("second queue");
+    assert!(second.wait_until_idle(WAIT_TIMEOUT));
+    assert_eq!(engine.calls.load(Ordering::SeqCst), 1);
+    assert_eq!(ligpit_lib::ocr::testing::finder_runs(), 0);
+    assert_eq!(ligpit_lib::ocr::testing::page_drawings(), 0);
+    let record = metadata::read_ocr_record(&vault_root, &sha)
+        .expect("record read")
+        .expect("record");
+    assert_eq!(record.state, "done");
+    assert_eq!(record.text, words);
+    assert_eq!(
+        ligpit_lib::search::search(&db, "Fresh words")
+            .expect("search")
+            .len(),
+        1
+    );
+    assert_eq!(
+        read_file(&metadata_path),
+        metadata_before,
+        "paper details stay"
+    );
+    assert_eq!(read_file(&money_path), money_before, "amount stays");
+    drop(second);
+}
+
+#[test]
+fn old_record_with_words_and_mark_one_stays_current_without_reading_or_checking() {
+    let _serial = serial();
+    let temp = temp_dir("ligpit-qr-old-worded-mark-one");
+    let app_data = temp.path().join("app-data");
+    let vault_root = temp.path().join("Vault");
+    vault::create_vault(&vault_root).expect("vault");
+    let rel = "Inbox/old-worded.png";
+    let image = RgbImage::from_pixel(320, 240, Rgb([245, 245, 240]));
+    write_file(&vault_root.join(rel), &png_bytes(&image));
+    let sha = ligpit_lib::fsops::sha256_file(&vault_root.join(rel)).expect("hash");
+    let words = "Ordinary saved words from version one 6617";
+    metadata::write_ocr_record_checked_with_qr(
+        &vault_root,
+        &sha,
+        &OcrRecord {
+            engine: Some("mock".to_string()),
+            state: "done".to_string(),
+            text: words.to_string(),
+        },
+        None,
+        Some(1),
+        Some(false),
+    )
+    .expect("old worded record");
+    let record_path = metadata::ocr_path(&vault_root, &sha);
+    let before = read_file(&record_path);
+    let db = Arc::new(ligpit_lib::db::Db::open(&app_data).expect("db"));
+    vault::rebuild_index(&vault_root, &db).expect("rebuild old worded record");
+    let row = db
+        .files()
+        .expect("files")
+        .into_iter()
+        .find(|row| row.vault_rel_path == rel)
+        .expect("row");
+    assert_eq!(row.ocr_state, "done");
+    assert_eq!(
+        ligpit_lib::search::search(&db, "Ordinary saved words")
+            .expect("search")
+            .len(),
+        1
+    );
+    ligpit_lib::ocr::testing::reset_activity();
+    let engine = TextEngine::new("SHOULD NOT RUN 6618");
+    let queue =
+        ligpit_lib::ocr::OcrQueue::with_engine(&vault_root, Arc::clone(&db), engine.clone())
+            .expect("queue");
+    assert!(queue.wait_until_idle(WAIT_TIMEOUT));
+    assert_eq!(engine.calls.load(Ordering::SeqCst), 0);
+    assert_eq!(ligpit_lib::ocr::testing::finder_runs(), 0);
+    assert_eq!(ligpit_lib::ocr::testing::page_drawings(), 0);
+    assert_eq!(
+        read_file(&record_path),
+        before,
+        "old worded record stays untouched"
+    );
+    let raw = String::from_utf8(read_file(&record_path)).expect("record utf8");
+    assert!(raw.contains("code-check: 1\n"), "{raw}");
+    assert!(raw.contains(words), "{raw}");
+    let saved = metadata::read_ocr_record(&vault_root, &sha)
+        .expect("record read")
+        .expect("record");
+    assert_eq!(saved.state, "done");
+    assert_eq!(saved.text, words);
+    assert_eq!(
+        ligpit_lib::search::search(&db, "Ordinary saved words")
+            .expect("search")
+            .len(),
+        1
+    );
+    drop(queue);
+}
+
+#[test]
+fn old_empty_mark_one_blank_picture_is_reread_once_and_marked_two() {
+    let _serial = serial();
+    let temp = temp_dir("ligpit-qr-old-blank-mark-one");
+    let app_data = temp.path().join("app-data");
+    let vault_root = temp.path().join("Vault");
+    vault::create_vault(&vault_root).expect("vault");
+    let rel = "Inbox/old-blank.png";
+    let image = RgbImage::from_pixel(137, 89, Rgb([240, 240, 240]));
+    write_file(&vault_root.join(rel), &png_bytes(&image));
+    let sha = ligpit_lib::fsops::sha256_file(&vault_root.join(rel)).expect("hash");
+    metadata::write_ocr_record_checked_with_qr(
+        &vault_root,
+        &sha,
+        &OcrRecord {
+            engine: Some("mock".to_string()),
+            state: "no_text".to_string(),
+            text: String::new(),
+        },
+        None,
+        Some(1),
+        Some(false),
+    )
+    .expect("old blank record");
+    let record_path = metadata::ocr_path(&vault_root, &sha);
+    let db = Arc::new(ligpit_lib::db::Db::open(&app_data).expect("db"));
+    vault::rebuild_index(&vault_root, &db).expect("rebuild old blank record");
+    let row = db
+        .files()
+        .expect("files")
+        .into_iter()
+        .find(|row| row.vault_rel_path == rel)
+        .expect("row");
+    assert_eq!(row.ocr_state, "no_text");
+    let engine = TextEngine::new("");
+    let queue =
+        ligpit_lib::ocr::OcrQueue::with_engine(&vault_root, Arc::clone(&db), engine.clone())
+            .expect("queue");
+    assert!(queue.wait_until_idle(WAIT_TIMEOUT));
+    assert_eq!(engine.calls.load(Ordering::SeqCst), 1);
+    let (record, _, code_check) = metadata::read_ocr_record_full(&vault_root, &sha)
+        .expect("record read")
+        .expect("record");
+    assert_eq!(record.state, "no_text");
+    assert_eq!(record.text, "");
+    assert_eq!(code_check, Some(metadata::OCR_CODE_CHECK_VERSION));
+    let raw = String::from_utf8(read_file(&record_path)).expect("record utf8");
+    assert!(raw.contains("code-check: 2\n"), "{raw}");
+    assert!(raw.contains("has-code: no\n"), "{raw}");
+    let row = db
+        .files()
+        .expect("files")
+        .into_iter()
+        .find(|row| row.vault_rel_path == rel)
+        .expect("row");
+    assert_eq!(row.ocr_state, "no_text");
+    drop(queue);
+
+    ligpit_lib::ocr::testing::reset_activity();
+    vault::rebuild_index(&vault_root, &db).expect("rebuild after blank reread");
+    let second =
+        ligpit_lib::ocr::OcrQueue::with_engine(&vault_root, Arc::clone(&db), engine.clone())
+            .expect("second queue");
+    assert!(second.wait_until_idle(WAIT_TIMEOUT));
+    assert_eq!(engine.calls.load(Ordering::SeqCst), 1);
+    assert_eq!(ligpit_lib::ocr::testing::finder_runs(), 0);
+    assert_eq!(ligpit_lib::ocr::testing::page_drawings(), 0);
+    let (_, _, code_check) = metadata::read_ocr_record_full(&vault_root, &sha)
+        .expect("record read")
+        .expect("record");
+    assert_eq!(code_check, Some(metadata::OCR_CODE_CHECK_VERSION));
+    drop(second);
+}
+
+#[test]
+fn old_sign_in_code_mark_one_stays_withheld_without_reading_or_checking() {
+    let _serial = serial();
+    let temp = temp_dir("ligpit-qr-old-signin-mark-one");
+    let app_data = temp.path().join("app-data");
+    let vault_root = temp.path().join("Vault");
+    vault::create_vault(&vault_root).expect("vault");
+    let secret = "OLD SIGN IN SECRET 5534";
+    let payload = format!("otpauth://totp/Sample:old?secret={secret}&issuer=Sample");
+    let picture = square_qr_page(&payload, 6);
+    let rel = "Inbox/old-signin.png";
+    write_file(&vault_root.join(rel), &png_bytes(&picture));
+    let sha = ligpit_lib::fsops::sha256_file(&vault_root.join(rel)).expect("hash");
+    metadata::write_ocr_record_checked_with_qr(
+        &vault_root,
+        &sha,
+        &OcrRecord {
+            engine: Some("mock".to_string()),
+            state: "no_text".to_string(),
+            text: String::new(),
+        },
+        None,
+        Some(1),
+        Some(true),
+    )
+    .expect("old sign-in record");
+    let record_path = metadata::ocr_path(&vault_root, &sha);
+    let before = read_file(&record_path);
+    let db = Arc::new(ligpit_lib::db::Db::open(&app_data).expect("db"));
+    vault::rebuild_index(&vault_root, &db).expect("rebuild old sign-in record");
+    let row = db
+        .files()
+        .expect("files")
+        .into_iter()
+        .find(|row| row.vault_rel_path == rel)
+        .expect("row");
+    assert_eq!(row.ocr_state, "no_text");
+    ligpit_lib::ocr::testing::reset_activity();
+    let engine = TextEngine::new(&format!("Setup key {secret}\nSafe words"));
+    let queue =
+        ligpit_lib::ocr::OcrQueue::with_engine(&vault_root, Arc::clone(&db), engine.clone())
+            .expect("queue");
+    assert!(queue.wait_until_idle(WAIT_TIMEOUT));
+    assert_eq!(engine.calls.load(Ordering::SeqCst), 0);
+    assert_eq!(ligpit_lib::ocr::testing::finder_runs(), 0);
+    assert_eq!(ligpit_lib::ocr::testing::page_drawings(), 0);
+    assert_eq!(
+        read_file(&record_path),
+        before,
+        "sign-in record stays withheld"
+    );
+    assert!(ligpit_lib::search::search(&db, secret)
+        .expect("search secret")
+        .is_empty());
+    assert!(ligpit_lib::search::search(&db, "Safe words")
+        .expect("search safe")
+        .is_empty());
+    drop(queue);
 }

@@ -12,13 +12,14 @@ fn function_type(dict: &Dictionary) -> Res<i64> {
     }
 }
 
-impl Cleaner<'_, '_> {
+impl Cleaner<'_, '_, '_> {
     pub(super) fn import_page(
         &mut self,
         page_id: ObjectId,
         pages_root_id: ObjectId,
         turn: PageTurn,
     ) -> Res<Dictionary> {
+        self.check_cancel()?;
         let page_dict = self
             .src
             .get_dictionary(page_id)
@@ -69,8 +70,8 @@ impl Cleaner<'_, '_> {
             None => None,
         };
         let parts = self.read_contents(&page_dict)?;
-        let joined = Self::join_content(&parts);
-        let operations = Self::parse_content(&joined)?;
+        let joined = self.join_content(&parts)?;
+        let operations = self.parse_content(&joined)?;
         let mut built = BuiltResources::default();
         self.scan_content(&operations, res.as_ref(), &mut built)?;
         let mut fresh = dictionary! {
@@ -109,6 +110,7 @@ impl Cleaner<'_, '_> {
         page: &Dictionary,
         page_resources: Option<&Dictionary>,
     ) -> Res<Option<Vec<Object>>> {
+        self.check_cancel()?;
         let Ok(annots) = page.get(b"Annots") else {
             return Ok(None);
         };
@@ -213,6 +215,7 @@ impl Cleaner<'_, '_> {
     }
 
     fn web_link_uri(&self, annot: &Dictionary) -> Res<Option<Object>> {
+        self.check_cancel()?;
         let Ok(action_obj) = annot.get(b"A") else {
             return Ok(None);
         };
@@ -237,6 +240,7 @@ impl Cleaner<'_, '_> {
     }
 
     fn link_rect(&self, annot: &Dictionary) -> Res<Option<Object>> {
+        self.check_cancel()?;
         let Ok(rect_obj) = annot.get(b"Rect") else {
             return Ok(None);
         };
@@ -254,6 +258,7 @@ impl Cleaner<'_, '_> {
         value: &Object,
         caller: Option<&Dictionary>,
     ) -> Res<Object> {
+        self.check_cancel()?;
         let stream = match self.deref_id(value)?.1 {
             Object::Stream(stream) => stream,
             _ => return fail(C::UnsupportedStructure, "XObject is not a stream"),
@@ -272,6 +277,7 @@ impl Cleaner<'_, '_> {
         value: &Object,
         caller: Option<&Dictionary>,
     ) -> Res<ObjectId> {
+        self.check_cancel()?;
         let (id, resolved) = self.deref_id(value)?;
         let stream = match resolved {
             Object::Stream(stream) => stream,
@@ -329,7 +335,7 @@ impl Cleaner<'_, '_> {
                 Err(_) => None,
             };
             let resources = own.as_ref().or(caller);
-            let operations = Self::parse_content(&bytes)?;
+            let operations = self.parse_content(&bytes)?;
             let mut built = BuiltResources::default();
             self.scan_content(&operations, resources, &mut built)?;
             let mut fresh = Dictionary::new();
@@ -355,6 +361,7 @@ impl Cleaner<'_, '_> {
     }
 
     pub(super) fn import_filter(&mut self, value: &Object) -> Res<Object> {
+        self.check_cancel()?;
         let (_, resolved) = self.deref_id(value)?;
         match resolved {
             Object::Name(name) => Ok(Object::Name(name)),
@@ -382,6 +389,7 @@ impl Cleaner<'_, '_> {
     }
 
     fn clean_decode_parms_dict(&self, dict: &Dictionary) -> Res<Object> {
+        self.check_cancel()?;
         let mut fresh = Dictionary::new();
         for (key, value) in dict.iter() {
             if !decode_parm_key_allowed(key) {
@@ -399,6 +407,7 @@ impl Cleaner<'_, '_> {
     }
 
     pub(super) fn import_decode_parms(&mut self, value: &Object, depth: usize) -> Res<Object> {
+        self.check_cancel()?;
         need!(
             TooDeepOrCyclic,
             depth <= MAX_DEPTH,
@@ -436,10 +445,12 @@ impl Cleaner<'_, '_> {
 
     // Keep picture data and its original filter so pixels and embedded metadata stay unchanged.
     pub(super) fn import_image(&mut self, value: &Object) -> Res<Object> {
+        self.check_cancel()?;
         self.import_image_at(value, 0)
     }
 
     fn import_image_at(&mut self, value: &Object, depth: usize) -> Res<Object> {
+        self.check_cancel()?;
         need!(
             TooDeepOrCyclic,
             depth <= MAX_DEPTH,
@@ -655,6 +666,7 @@ impl Cleaner<'_, '_> {
         value: &Object,
         caller: Option<&Dictionary>,
     ) -> Res<Object> {
+        self.check_cancel()?;
         let (id, resolved) = self.deref_id(value)?;
         match resolved {
             Object::Stream(stream) => {
@@ -723,7 +735,7 @@ impl Cleaner<'_, '_> {
                         Err(_) => None,
                     };
                     let resources = own.as_ref().or(caller);
-                    let operations = Self::parse_content(&bytes)?;
+                    let operations = self.parse_content(&bytes)?;
                     let mut built = BuiltResources::default();
                     self.scan_content(&operations, resources, &mut built)?;
                     let mut fresh = dictionary! { "Type" => "Pattern", "PatternType" => 1 };
@@ -794,10 +806,12 @@ impl Cleaner<'_, '_> {
     }
 
     pub(super) fn import_shading(&mut self, value: &Object) -> Res<Object> {
+        self.check_cancel()?;
         self.import_shading_at(value, 0)
     }
 
     fn import_shading_at(&mut self, value: &Object, depth: usize) -> Res<Object> {
+        self.check_cancel()?;
         need!(
             TooDeepOrCyclic,
             depth <= MAX_DEPTH,
@@ -933,10 +947,12 @@ impl Cleaner<'_, '_> {
     }
 
     pub(super) fn import_colorspace(&mut self, value: &Object) -> Res<Object> {
+        self.check_cancel()?;
         self.import_colorspace_at(value, 0)
     }
 
     fn import_colorspace_at(&mut self, value: &Object, depth: usize) -> Res<Object> {
+        self.check_cancel()?;
         need!(
             TooDeepOrCyclic,
             depth <= MAX_DEPTH,
@@ -1108,6 +1124,7 @@ impl Cleaner<'_, '_> {
     }
 
     fn clean_calibrated(&self, family: &[u8], params: &Dictionary) -> Res<Dictionary> {
+        self.check_cancel()?;
         let mut fresh = Dictionary::new();
         let white = req(
             params,
@@ -1167,6 +1184,7 @@ impl Cleaner<'_, '_> {
     }
 
     fn import_device_n_attrs(&mut self, value: &Object, depth: usize) -> Res<Object> {
+        self.check_cancel()?;
         need!(
             TooDeepOrCyclic,
             depth <= MAX_DEPTH,
@@ -1261,6 +1279,7 @@ impl Cleaner<'_, '_> {
     }
 
     fn import_icc_stream(&mut self, value: &Object, depth: usize) -> Res<Object> {
+        self.check_cancel()?;
         let (_, resolved) = self.deref_id(value)?;
         let Object::Stream(stream) = resolved else {
             return fail(
@@ -1310,6 +1329,7 @@ impl Cleaner<'_, '_> {
     }
 
     pub(super) fn import_function_at(&mut self, value: &Object, depth: usize) -> Res<Object> {
+        self.check_cancel()?;
         need!(
             TooDeepOrCyclic,
             depth <= MAX_DEPTH,
@@ -1362,6 +1382,7 @@ impl Cleaner<'_, '_> {
         _stream: Option<&[u8]>,
         depth: usize,
     ) -> Res<Dictionary> {
+        self.check_cancel()?;
         let mut fresh = Dictionary::new();
         fresh.set("FunctionType", Object::Integer(function_type));
         let domain = req(
@@ -1516,6 +1537,7 @@ impl Cleaner<'_, '_> {
     }
 
     pub(super) fn import_property(&mut self, value: &Object) -> Res<Object> {
+        self.check_cancel()?;
         let (_, resolved) = self.deref_id(value)?;
         let Object::Dictionary(dict) = resolved else {
             return fail(
@@ -1553,6 +1575,7 @@ impl Cleaner<'_, '_> {
         value: &Object,
         caller: Option<&Dictionary>,
     ) -> Res<Object> {
+        self.check_cancel()?;
         let dict = match self.deref_id(value)?.1 {
             Object::Dictionary(dict) => dict,
             _ => return fail(C::UnsupportedStructure, "ExtGState is not a dictionary"),

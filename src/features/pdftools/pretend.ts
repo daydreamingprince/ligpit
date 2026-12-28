@@ -28,7 +28,7 @@ const PAPERS: Pretend[] = [
   paper('bank', '2026-12-01_Harbour-Credit_statement.pdf', 'Bills/2026', 4, 'Statement', '#3B6B54', { pages: null, locked: true, losses: ['password'] }),
   paper('scan', '2026-08-20_Port-Ellery_clinic-scan.pdf', 'Medical/2026', 6, 'Clinic visit', '#6B4A6E', { bad: [2] }),
   paper('broken', '2026-05-11_Juniper-Home_boiler-manual.pdf', 'Warranties/2026', 2, 'Boiler manual', '#A4472F', { refuses: 'pdfUnreadable' }),
-  paper('huge', '2026-01-02_Northlight_meter-log.pdf', 'Bills/2026', 9000, 'Meter log', '#2F5D73', { refuses: 'pdfTooLarge' }),
+  paper('huge', '2026-01-02_Northlight_meter-log.pdf', 'Bills/2026', 9000, 'Meter log', '#2F5D73', { refuses: 'pdfTooManyPages' }),
 ];
 
 const find = (id: string) => PAPERS.find((p) => p.id === id)!;
@@ -64,13 +64,16 @@ async function draw({ paper, index }: PdfPage, maxPx: number) {
 export interface PretendOptions {
   /** Every save is refused with this code. */
   refuse?: RefusalCode;
+  /** A save waits at the letter shapes warning. */
+  fontWarning?: boolean;
   /** A save takes this long, reporting pages as it goes, and can be stopped. */
   slowMs?: number;
 }
 
-export function pretendCore({ refuse, slowMs = 0 }: PretendOptions = {}): PdfCore & { saved: NewFile[] } {
+export function pretendCore({ refuse, slowMs = 0, fontWarning }: PretendOptions = {}): PdfCore & { saved: NewFile[] } {
   const saved: NewFile[] = [];
   const taken = new Set(PAPERS.map((p) => `${p.folder}/${p.name}`));
+  let held: (() => string[]) | null = null;
   return {
     saved,
     async listPdfs() {
@@ -95,7 +98,7 @@ export function pretendCore({ refuse, slowMs = 0 }: PretendOptions = {}): PdfCor
         job?.progress(Math.floor((total * step) / 20), total);
       }
       if (refuse) return no(refuse);
-      return files.map((file) => {
+      const names = () => files.map((file) => {
         const stem = file.name.replace(/\.pdf$/i, '');
         let name = `${stem}.pdf`;
         for (let n = 2; taken.has(`${file.folder}/${name}`); n += 1) name = `${stem}-${n}.pdf`;
@@ -103,6 +106,16 @@ export function pretendCore({ refuse, slowMs = 0 }: PretendOptions = {}): PdfCor
         saved.push({ ...file, name });
         return name;
       });
+      if (!fontWarning) return names();
+      held = names;
+      return no('needsFontWarning');
+    },
+    async placePdfSave() {
+      return held!();
+    },
+    async cancelPdfSave() {},
+    async undoPdfSave() {
+      return saved.splice(0).map((file) => file.name);
     },
   };
 }

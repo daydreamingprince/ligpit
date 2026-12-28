@@ -7,6 +7,7 @@ use lopdf::{dictionary, Dictionary, Document, LoadOptions, Object, ObjectId, Str
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 const MAX_DEPTH: usize = 64;
 
@@ -79,6 +80,18 @@ fn refusal(code: C, detail: impl Into<String>) -> CleanRefusal {
 
 fn fail<T>(code: C, detail: impl Into<String>) -> Res<T> {
     Err(refusal(code, detail))
+}
+
+fn cancel_requested(cancel: Option<&AtomicBool>) -> bool {
+    cancel.is_some_and(|flag| flag.load(Ordering::SeqCst))
+}
+
+fn check_cancel(cancel: Option<&AtomicBool>) -> Res<()> {
+    if cancel_requested(cancel) {
+        fail(C::Cancelled, "the save was cancelled")
+    } else {
+        Ok(())
+    }
 }
 
 macro_rules! need {
@@ -568,6 +581,17 @@ pub fn clean_pdf_join_with_progress(
     pages: &[JoinPage],
     progress: &mut dyn FnMut(usize, usize) -> JobControl,
 ) -> Result<CleanOutput, CleanRefusal> {
+    clean_pdf_join_with_progress_cancellable(sources, pages, progress, None, &mut |_| {})
+}
+
+fn clean_pdf_join_with_progress_cancellable(
+    sources: &[PdfSource<'_>],
+    pages: &[JoinPage],
+    progress: &mut dyn FnMut(usize, usize) -> JobControl,
+    cancel: Option<&AtomicBool>,
+    checkpoint: &mut dyn FnMut(CleanCheckpoint),
+) -> Result<CleanOutput, CleanRefusal> {
+    check_cancel(cancel)?;
     if pages.is_empty() {
         return Err(refusal(C::EmptySelection, "no pages were listed to keep"));
     }
@@ -577,14 +601,17 @@ pub fn clean_pdf_join_with_progress(
     }
     let mut docs = Vec::with_capacity(sources.len());
     for source in sources {
+        check_cancel(cancel)?;
         docs.push(open_source(source)?);
     }
     let mut page_maps = Vec::with_capacity(docs.len());
     for doc in &docs {
+        check_cancel(cancel)?;
         page_maps.push(doc.get_pages());
     }
     let mut ids = Vec::with_capacity(pages.len());
     for page in pages {
+        check_cancel(cancel)?;
         let Some(source_pages) = page_maps.get(page.source) else {
             return fail(
                 C::PageOutOfRange,
@@ -606,14 +633,27 @@ pub fn clean_pdf_join_with_progress(
         };
         ids.push(id);
     }
-    let source_losses: Vec<Vec<PdfLoss>> = docs.iter().map(losses::detect).collect();
-    let output = build_joined(&docs, pages, &ids, progress)?;
-    let findings = check::check_finished(sources, &output, pages)?;
+    let mut source_losses = Vec::with_capacity(docs.len());
+    for doc in &docs {
+        check_cancel(cancel)?;
+        source_losses.push(losses::detect_checked(doc, cancel)?);
+    }
+    let output = build_joined(&docs, pages, &ids, progress, cancel)?;
+    checkpoint(CleanCheckpoint::Checking);
+    let findings = check::check_finished(docs, &output, pages, cancel)?;
+    check_cancel(cancel)?;
     Ok(CleanOutput {
         bytes: output,
         kept_shared_font: findings.kept_shared_font,
         source_losses,
     })
+}
+
+/// Points inside cleaning and writing where a save can be cancelled.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) enum CleanCheckpoint {
+    Checking,
+    Writing,
 }
 
 /// Cleans and checks a page job, then writes it to a new file without overwriting.
@@ -623,7 +663,22 @@ pub fn clean_pdf_join_to_file(
     destination: &Path,
     progress: &mut dyn FnMut(usize, usize) -> JobControl,
 ) -> Result<CleanOutput, CleanRefusal> {
-    let output = clean_pdf_join_with_progress(sources, pages, progress)?;
+    clean_pdf_join_to_file_cancellable(sources, pages, destination, progress, None, &mut |_| {})
+}
+
+pub(crate) fn clean_pdf_join_to_file_cancellable(
+    sources: &[PdfSource<'_>],
+    pages: &[JoinPage],
+    destination: &Path,
+    progress: &mut dyn FnMut(usize, usize) -> JobControl,
+    cancel: Option<&AtomicBool>,
+    checkpoint: &mut dyn FnMut(CleanCheckpoint),
+) -> Result<CleanOutput, CleanRefusal> {
+    let output =
+        clean_pdf_join_with_progress_cancellable(sources, pages, progress, cancel, checkpoint)?;
+    check_cancel(cancel)?;
+    checkpoint(CleanCheckpoint::Writing);
+    check_cancel(cancel)?;
     let mut file = std::fs::OpenOptions::new()
         .write(true)
         .create_new(true)
@@ -635,12 +690,29 @@ pub fn clean_pdf_join_to_file(
                 refusal(C::Io, format!("could not create the destination: {error}"))
             }
         })?;
-    let written =
-        std::io::Write::write_all(&mut file, &output.bytes).and_then(|()| file.sync_all());
+    let mut written: Res<()> = Ok(());
+    for chunk in output.bytes.chunks(64 * 1024) {
+        if cancel_requested(cancel) {
+            written = fail(C::Cancelled, "the save was cancelled");
+            break;
+        }
+        if let Err(error) = std::io::Write::write_all(&mut file, chunk) {
+            written = fail(C::Io, format!("could not write the destination: {error}"));
+            break;
+        }
+    }
+    if written.is_ok() && cancel_requested(cancel) {
+        written = fail(C::Cancelled, "the save was cancelled");
+    }
+    if written.is_ok() {
+        if let Err(error) = file.sync_all() {
+            written = fail(C::Io, format!("could not write the destination: {error}"));
+        }
+    }
     if let Err(error) = written {
         drop(file);
         let _ = std::fs::remove_file(destination);
-        return fail(C::Io, format!("could not write the destination: {error}"));
+        return Err(error);
     }
     Ok(output)
 }
@@ -1121,20 +1193,22 @@ impl BuiltResources {
     }
 }
 
-struct Cleaner<'s, 'o> {
+struct Cleaner<'s, 'o, 'c> {
     src: &'s Document,
     out: &'o mut Document,
+    cancel: Option<&'c AtomicBool>,
     font_cache: BTreeMap<ObjectId, ObjectId>,
     active_fonts: BTreeSet<ObjectId>,
     active_content: BTreeSet<ObjectId>,
     content_depth: usize,
 }
 
-impl<'s, 'o> Cleaner<'s, 'o> {
-    fn new(src: &'s Document, out: &'o mut Document) -> Self {
+impl<'s, 'o, 'c> Cleaner<'s, 'o, 'c> {
+    fn new(src: &'s Document, out: &'o mut Document, cancel: Option<&'c AtomicBool>) -> Self {
         Self {
             src,
             out,
+            cancel,
             font_cache: BTreeMap::new(),
             active_fonts: BTreeSet::new(),
             active_content: BTreeSet::new(),
@@ -1142,13 +1216,19 @@ impl<'s, 'o> Cleaner<'s, 'o> {
         }
     }
 
+    fn check_cancel(&self) -> Res<()> {
+        check_cancel(self.cancel)
+    }
+
     fn out_add(&mut self, object: impl Into<Object>) -> Res<ObjectId> {
+        self.check_cancel()?;
         self.out
             .try_add_object(object)
             .map_err(|_| refusal(C::OutputUnreadable, "could not store an output object"))
     }
 
     fn resolve_obj(&self, object: &Object) -> Res<Object> {
+        self.check_cancel()?;
         match object {
             Object::Reference(id) => self
                 .src
@@ -1160,6 +1240,7 @@ impl<'s, 'o> Cleaner<'s, 'o> {
     }
 
     fn resolve_dict(&self, object: &Object) -> Res<Dictionary> {
+        self.check_cancel()?;
         match self.resolve_obj(object)? {
             Object::Dictionary(dict) => Ok(dict),
             _ => fail(C::UnsupportedStructure, "expected a dictionary"),
@@ -1167,6 +1248,7 @@ impl<'s, 'o> Cleaner<'s, 'o> {
     }
 
     fn resource(&self, res: Option<&Dictionary>, cat: &[u8], name: &[u8]) -> Res<Object> {
+        self.check_cancel()?;
         let Some(res) = res else {
             return fail(C::MissingResource, "resource dictionary is absent");
         };
@@ -1185,6 +1267,7 @@ impl<'s, 'o> Cleaner<'s, 'o> {
     }
 
     fn enter_content(&mut self, id: Option<ObjectId>) -> Res<()> {
+        self.check_cancel()?;
         need!(
             TooDeepOrCyclic,
             self.content_depth < MAX_DEPTH,
@@ -1209,6 +1292,7 @@ impl<'s, 'o> Cleaner<'s, 'o> {
     }
 
     fn deref_id(&self, object: &Object) -> Res<(Option<ObjectId>, Object)> {
+        self.check_cancel()?;
         match object {
             Object::Reference(id) => {
                 let target = self
@@ -1224,12 +1308,14 @@ impl<'s, 'o> Cleaner<'s, 'o> {
 
     // Decode with a fixed ceiling so a small compressed stream cannot expand without bound.
     fn decode(&self, stream: &Stream) -> Res<Vec<u8>> {
+        self.check_cancel()?;
         stream
             .decompressed_content_with_limit(MAX_DECOMP)
             .map_err(|_| refusal(C::ContentUnreadable, "stream could not be decoded"))
     }
 
     fn refuse_xfa(&self) -> Res<()> {
+        self.check_cancel()?;
         let cat = self
             .src
             .catalog()
@@ -1257,6 +1343,7 @@ impl<'s, 'o> Cleaner<'s, 'o> {
     }
 
     fn inherited(&self, page_id: ObjectId, key: &[u8]) -> Res<Option<Object>> {
+        self.check_cancel()?;
         let mut current = Some(page_id);
         for _ in 0..MAX_DEPTH {
             let Some(id) = current else { return Ok(None) };
@@ -1277,6 +1364,7 @@ impl<'s, 'o> Cleaner<'s, 'o> {
     }
 
     fn read_contents(&self, page: &Dictionary) -> Res<Vec<Vec<u8>>> {
+        self.check_cancel()?;
         let mut parts = Vec::new();
         let Ok(contents) = page.get(b"Contents") else {
             return Ok(parts);
@@ -1286,6 +1374,7 @@ impl<'s, 'o> Cleaner<'s, 'o> {
             Object::Stream(stream) => parts.push(self.decode(&stream)?),
             Object::Array(items) => {
                 for item in &items {
+                    self.check_cancel()?;
                     match self.deref_id(item)?.1 {
                         Object::Stream(stream) => parts.push(self.decode(&stream)?),
                         _ => {
@@ -1304,7 +1393,8 @@ impl<'s, 'o> Cleaner<'s, 'o> {
     }
 
     // Use the content parser rather than text search so names and strings are read correctly.
-    fn parse_content(bytes: &[u8]) -> Res<Vec<Operation>> {
+    fn parse_content(&self, bytes: &[u8]) -> Res<Vec<Operation>> {
+        self.check_cancel()?;
         if bytes.iter().all(|b| b.is_ascii_whitespace()) {
             return Ok(Vec::new());
         }
@@ -1314,13 +1404,39 @@ impl<'s, 'o> Cleaner<'s, 'o> {
     }
 
     // Separate content streams with a newline so tokens cannot fuse across a stream edge.
-    fn join_content(parts: &[Vec<u8>]) -> Vec<u8> {
+    fn join_content(&self, parts: &[Vec<u8>]) -> Res<Vec<u8>> {
+        self.check_cancel()?;
         let mut joined = Vec::new();
         for part in parts {
+            self.check_cancel()?;
             joined.extend_from_slice(part);
             joined.push(b'\n');
         }
-        joined
+        Ok(joined)
+    }
+}
+
+struct CancelWriter<'a, 'b> {
+    inner: &'a mut Vec<u8>,
+    cancel: Option<&'b AtomicBool>,
+}
+
+impl std::io::Write for CancelWriter<'_, '_> {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        for chunk in buf.chunks(64 * 1024) {
+            if cancel_requested(self.cancel) {
+                return Err(std::io::Error::other("cancelled"));
+            }
+            self.inner.extend_from_slice(chunk);
+        }
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        if cancel_requested(self.cancel) {
+            return Err(std::io::Error::other("cancelled"));
+        }
+        self.inner.flush()
     }
 }
 
@@ -1329,13 +1445,16 @@ fn build_joined(
     pages: &[JoinPage],
     ids: &[ObjectId],
     progress: &mut dyn FnMut(usize, usize) -> JobControl,
+    cancel: Option<&AtomicBool>,
 ) -> Res<Vec<u8>> {
+    check_cancel(cancel)?;
     let mut out = Document::with_version("1.7");
     let pages_id = out
         .try_new_object_id()
         .map_err(|_| refusal(C::OutputUnreadable, "could not make an output object id"))?;
     for doc in docs {
-        let cleaner = Cleaner::new(doc, &mut out);
+        check_cancel(cancel)?;
+        let cleaner = Cleaner::new(doc, &mut out, cancel);
         cleaner.refuse_xfa()?;
     }
     let total = pages.len();
@@ -1343,10 +1462,11 @@ fn build_joined(
     page_dicts.resize_with(total, || None);
     let mut caches: Vec<BTreeMap<ObjectId, ObjectId>> = vec![BTreeMap::new(); docs.len()];
     for (position, page) in pages.iter().enumerate() {
+        check_cancel(cancel)?;
         let doc = docs
             .get(page.source)
             .ok_or_else(|| refusal(C::PageOutOfRange, "source index is outside the join"))?;
-        let mut cleaner = Cleaner::new(doc, &mut out);
+        let mut cleaner = Cleaner::new(doc, &mut out, cancel);
         cleaner.font_cache = std::mem::take(&mut caches[page.source]);
         let result = cleaner.import_page(ids[position], pages_id, page.turn);
         let cache_after = std::mem::take(&mut cleaner.font_cache);
@@ -1359,6 +1479,7 @@ fn build_joined(
     }
     let mut kids = Vec::with_capacity(pages.len());
     for page_dict in page_dicts {
+        check_cancel(cancel)?;
         let page =
             page_dict.ok_or_else(|| refusal(C::Verification, "a chosen page was not built"))?;
         let id = out
@@ -1380,8 +1501,32 @@ fn build_joined(
         .map_err(|_| refusal(C::OutputUnreadable, "could not store an output object"))?;
     out.trailer.set("Root", Object::Reference(catalog));
     out.reference_table.cross_reference_type = XrefType::CrossReferenceTable;
+    let stream_bytes: usize = out
+        .objects
+        .values()
+        .filter_map(|object| match object {
+            Object::Stream(stream) => Some(stream.content.len()),
+            _ => None,
+        })
+        .fold(0usize, usize::saturating_add);
+    let reserve = stream_bytes
+        .saturating_add(out.objects.len().saturating_mul(64))
+        .saturating_add(1024);
     let mut bytes = Vec::new();
-    out.save_to(&mut bytes)
-        .map_err(|_| refusal(C::OutputUnreadable, "could not write the finished PDF"))?;
+    let _ = bytes.try_reserve_exact(reserve);
+    let saved = {
+        let mut writer = CancelWriter {
+            inner: &mut bytes,
+            cancel,
+        };
+        out.save_to(&mut writer)
+    };
+    if saved.is_err() {
+        if cancel_requested(cancel) {
+            return fail(C::Cancelled, "the save was cancelled");
+        }
+        return fail(C::OutputUnreadable, "could not write the finished PDF");
+    }
+    check_cancel(cancel)?;
     Ok(bytes)
 }

@@ -16,6 +16,7 @@ use std::collections::HashMap;
 use std::fs;
 use std::io::Read;
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, MutexGuard};
 use tauri::State;
 
@@ -130,9 +131,64 @@ pub(crate) struct FileStamp {
     #[cfg(windows)]
     written_time: u64,
     #[cfg(windows)]
+    changed_time: Option<u64>,
+    #[cfg(windows)]
     attributes: u32,
     #[cfg(not(any(unix, windows)))]
     modified: Option<std::time::SystemTime>,
+}
+
+impl FileStamp {
+    #[cfg(windows)]
+    fn same_metadata(&self, other: &Self) -> bool {
+        self.identity == other.identity
+            && self.size == other.size
+            && self.created_time == other.created_time
+            && self.written_time == other.written_time
+            && self.attributes == other.attributes
+    }
+
+    #[cfg(not(windows))]
+    fn same_metadata(&self, other: &Self) -> bool {
+        self == other
+    }
+
+    #[cfg(windows)]
+    fn change_time_known(&self) -> bool {
+        self.changed_time.is_some()
+    }
+
+    #[cfg(not(windows))]
+    fn change_time_known(&self) -> bool {
+        true
+    }
+}
+
+/// How a fresh stamp compares with the one stored when the PDF was opened.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum StampChange {
+    /// The stamp matches and can prove the file is unchanged.
+    Unchanged,
+    /// The file or its metadata changed.
+    Changed,
+    /// The rest of the stamp matches, but a Windows change time is missing
+    /// (FAT or some network shares), so the content must be checked.
+    CheckContent,
+}
+
+pub(crate) fn compare_stamp(current: &FileStamp, opened: &FileStamp) -> StampChange {
+    if !current.same_metadata(opened) {
+        return StampChange::Changed;
+    }
+    if current.change_time_known() && opened.change_time_known() {
+        if current == opened {
+            StampChange::Unchanged
+        } else {
+            StampChange::Changed
+        }
+    } else {
+        StampChange::CheckContent
+    }
 }
 
 /// One paper opened for the pages screen. The bytes stay in the folder's PDF
@@ -166,8 +222,40 @@ fn pdf_unreadable() -> CommandError {
     CommandError::new("pdfUnreadable", "This PDF couldn't be read.")
 }
 
+fn pdf_not_opened() -> CommandError {
+    CommandError::new(
+        "pdfNotOpened",
+        "Ligpit could not open this PDF just now. Try again. The file has not changed.",
+    )
+}
+
 fn pdf_too_large() -> CommandError {
-    CommandError::new("pdfTooLarge", "This PDF is too large to open.")
+    CommandError::new(
+        "pdfTooLarge",
+        "This PDF is bigger than 128 MB, so it cannot be opened here. The file has not changed.",
+    )
+}
+
+fn pdf_too_many_pages() -> CommandError {
+    CommandError::new(
+        "pdfTooManyPages",
+        "This PDF has more than 5,000 pages, so it cannot be opened here. The file has not changed.",
+    )
+}
+
+fn too_many_pdfs_open() -> CommandError {
+    CommandError::new(
+        "tooManyPdfsOpen",
+        "Too many PDFs are open here. Go back, choose fewer, and try again.",
+    )
+}
+
+fn cancelled() -> CommandError {
+    CommandError::new("cancelled", "Cancelled. No new file was saved.")
+}
+
+fn cancel_requested(cancel: Option<&AtomicBool>) -> bool {
+    cancel.is_some_and(|flag| flag.load(Ordering::SeqCst))
 }
 
 fn file_moved() -> CommandError {
@@ -208,6 +296,7 @@ fn file_stamp(path: &Path, meta: &fs::Metadata) -> FileStamp {
             size: meta.len(),
             created_time: meta.creation_time(),
             written_time: meta.last_write_time(),
+            changed_time: crate::fsops::windows_change_time(path),
             attributes: meta.file_attributes(),
         }
     }
@@ -221,39 +310,80 @@ fn file_stamp(path: &Path, meta: &fs::Metadata) -> FileStamp {
     }
 }
 
-fn sha256_hex(bytes: &[u8]) -> String {
-    let mut hasher = Sha256::new();
-    hasher.update(bytes);
-    let digest = hasher.finalize();
+fn sha256_digest_hex(digest: &[u8]) -> String {
     let mut text = String::with_capacity(digest.len() * 2);
-    for byte in digest {
+    for &byte in digest {
         use std::fmt::Write as _;
         let _ = write!(&mut text, "{byte:02x}");
     }
     text
 }
 
+fn sha256_hex(bytes: &[u8]) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(bytes);
+    sha256_digest_hex(hasher.finalize().as_slice())
+}
+
+fn sha256_hex_cancellable(bytes: &[u8], cancel: Option<&AtomicBool>) -> Option<String> {
+    let mut hasher = Sha256::new();
+    for chunk in bytes.chunks(64 * 1024) {
+        if cancel_requested(cancel) {
+            return None;
+        }
+        hasher.update(chunk);
+    }
+    if cancel_requested(cancel) {
+        return None;
+    }
+    Some(sha256_digest_hex(hasher.finalize().as_slice()))
+}
+
 enum CappedRead {
     Bytes(Vec<u8>),
     TooLarge,
     Failed,
+    Cancelled,
 }
 
 fn read_capped(path: &Path, expected_len: u64) -> CappedRead {
-    let Ok(file) = fs::File::open(path) else {
+    read_capped_cancellable(path, expected_len, None)
+}
+
+fn read_capped_cancellable(
+    path: &Path,
+    expected_len: u64,
+    cancel: Option<&AtomicBool>,
+) -> CappedRead {
+    let Ok(mut file) = fs::File::open(path) else {
         return CappedRead::Failed;
     };
-    let capacity = expected_len.min(crate::ocr::MAX_INPUT_BYTES) as usize;
+    let max = crate::ocr::MAX_INPUT_BYTES;
+    let capacity = expected_len.min(max) as usize;
     let mut bytes = Vec::with_capacity(capacity);
-    if file
-        .take(crate::ocr::MAX_INPUT_BYTES + 1)
-        .read_to_end(&mut bytes)
-        .is_err()
-    {
-        return CappedRead::Failed;
+    let mut buffer = [0u8; 64 * 1024];
+    let mut total: u64 = 0;
+    loop {
+        if cancel_requested(cancel) {
+            return CappedRead::Cancelled;
+        }
+        let remaining = (max + 1 - total) as usize;
+        let want = remaining.min(buffer.len());
+        let read = match file.read(&mut buffer[..want]) {
+            Ok(read) => read,
+            Err(_) => return CappedRead::Failed,
+        };
+        if read == 0 {
+            break;
+        }
+        total = total.saturating_add(read as u64);
+        if total > max {
+            return CappedRead::TooLarge;
+        }
+        bytes.extend_from_slice(&buffer[..read]);
     }
-    if bytes.len() as u64 > crate::ocr::MAX_INPUT_BYTES {
-        return CappedRead::TooLarge;
+    if cancel_requested(cancel) {
+        return CappedRead::Cancelled;
     }
     CappedRead::Bytes(bytes)
 }
@@ -312,7 +442,7 @@ fn probe_pdf(session: &VaultSession, row: &FileRow) -> (Option<usize>, bool) {
     }
     let bytes = match read_capped(&path, meta.len()) {
         CappedRead::Bytes(bytes) => bytes,
-        CappedRead::TooLarge | CappedRead::Failed => return (None, false),
+        CappedRead::TooLarge | CappedRead::Failed | CappedRead::Cancelled => return (None, false),
     };
     match pdf::open_in_folder(&bytes, &session.root) {
         Ok(PdfOpen::Ok(info)) => (Some(info.pages), false),
@@ -344,6 +474,17 @@ pub(crate) fn read_unchanged_pdf(
     session: &VaultSession,
     row: &FileRow,
 ) -> Result<(Vec<u8>, FileStamp), CommandError> {
+    read_unchanged_pdf_cancellable(session, row, None)
+}
+
+pub(crate) fn read_unchanged_pdf_cancellable(
+    session: &VaultSession,
+    row: &FileRow,
+    cancel: Option<&AtomicBool>,
+) -> Result<(Vec<u8>, FileStamp), CommandError> {
+    if cancel_requested(cancel) {
+        return Err(cancelled());
+    }
     let path = super::files::existing_vault_file(session, &row.vault_rel_path)
         .map_err(|_| file_moved())?;
     let meta = fs::symlink_metadata(&path).map_err(|_| file_moved())?;
@@ -354,16 +495,74 @@ pub(crate) fn read_unchanged_pdf(
         return Err(pdf_too_large());
     }
     let stamp = file_stamp(&path, &meta);
-    let bytes = match read_capped(&path, meta.len()) {
+    let bytes = match read_capped_cancellable(&path, meta.len(), cancel) {
         CappedRead::Bytes(bytes) => bytes,
         CappedRead::TooLarge => return Err(pdf_too_large()),
         CappedRead::Failed => return Err(file_moved()),
+        CappedRead::Cancelled => return Err(cancelled()),
+    };
+    let actual = match sha256_hex_cancellable(&bytes, cancel) {
+        Some(actual) => actual,
+        None => return Err(cancelled()),
     };
     crate::fsops::note_hash_file();
-    if i64::try_from(bytes.len()).ok() != Some(row.bytes) || sha256_hex(&bytes) != row.sha256 {
+    if i64::try_from(bytes.len()).ok() != Some(row.bytes) || actual != row.sha256 {
         return Err(file_moved());
     }
     Ok((bytes, stamp))
+}
+
+/// Checks that a source PDF still has the same stamp and content without
+/// keeping its bytes in memory.
+pub(crate) fn recheck_unchanged_pdf_cancellable(
+    session: &VaultSession,
+    row: &FileRow,
+    expected_stamp: &FileStamp,
+    cancel: Option<&AtomicBool>,
+) -> Result<(), CommandError> {
+    if cancel_requested(cancel) {
+        return Err(cancelled());
+    }
+    let path = super::files::existing_vault_file(session, &row.vault_rel_path)
+        .map_err(|_| file_moved())?;
+    let meta = fs::symlink_metadata(&path).map_err(|_| file_moved())?;
+    if !row_file_matches(&meta, row) {
+        return Err(file_moved());
+    }
+    if meta.len() > crate::ocr::MAX_INPUT_BYTES {
+        return Err(pdf_too_large());
+    }
+    let stamp = file_stamp(&path, &meta);
+    let mut file = fs::File::open(&path).map_err(|_| file_moved())?;
+    let mut hasher = Sha256::new();
+    let mut buffer = [0u8; 64 * 1024];
+    let mut total: u64 = 0;
+    loop {
+        if cancel_requested(cancel) {
+            return Err(cancelled());
+        }
+        let read = file.read(&mut buffer).map_err(|_| file_moved())?;
+        if read == 0 {
+            break;
+        }
+        total = total.saturating_add(read as u64);
+        if total > crate::ocr::MAX_INPUT_BYTES {
+            return Err(pdf_too_large());
+        }
+        hasher.update(&buffer[..read]);
+    }
+    if cancel_requested(cancel) {
+        return Err(cancelled());
+    }
+    crate::fsops::note_hash_file();
+    let stamp_changed = compare_stamp(&stamp, expected_stamp) == StampChange::Changed;
+    if i64::try_from(total).ok() != Some(row.bytes)
+        || sha256_digest_hex(hasher.finalize().as_slice()) != row.sha256
+        || stamp_changed
+    {
+        return Err(file_moved());
+    }
+    Ok(())
 }
 
 fn losses_from_pdf(losses: pdf::PdfLosses) -> Vec<PdfLoss> {
@@ -389,28 +588,26 @@ fn losses_from_pdf(losses: pdf::PdfLosses) -> Vec<PdfLoss> {
 fn map_open_error(error: PdfError) -> CommandError {
     match error {
         PdfError::NeedsPassword => wrong_password(),
-        PdfError::DocumentTooLarge | PdfError::InvalidDpi => pdf_too_large(),
+        PdfError::DocumentTooLarge => pdf_too_many_pages(),
         PdfError::PageOutOfRange { .. } => page_out_of_range(),
-        PdfError::Invalid
-        | PdfError::RenderFailed
-        | PdfError::TimedOut
+        PdfError::Invalid | PdfError::InvalidDpi | PdfError::RenderFailed => pdf_unreadable(),
+        PdfError::TimedOut
         | PdfError::HelperLost
         | PdfError::LibraryNotFound(_)
-        | PdfError::LibraryUnavailable(_) => pdf_unreadable(),
+        | PdfError::LibraryUnavailable(_) => pdf_not_opened(),
     }
 }
 
 fn map_render_error(error: PdfError) -> CommandError {
     match error {
         PdfError::NeedsPassword => wrong_password(),
-        PdfError::DocumentTooLarge | PdfError::InvalidDpi => pdf_too_large(),
+        PdfError::DocumentTooLarge => pdf_too_many_pages(),
         PdfError::PageOutOfRange { .. } => page_out_of_range(),
-        PdfError::Invalid
-        | PdfError::RenderFailed
-        | PdfError::TimedOut
+        PdfError::Invalid | PdfError::InvalidDpi | PdfError::RenderFailed => pdf_unreadable(),
+        PdfError::TimedOut
         | PdfError::HelperLost
         | PdfError::LibraryNotFound(_)
-        | PdfError::LibraryUnavailable(_) => pdf_unreadable(),
+        | PdfError::LibraryUnavailable(_) => pdf_not_opened(),
     }
 }
 
@@ -481,7 +678,7 @@ impl AppState {
         {
             let opened = lock_opened(&session);
             if !within_open_limits(&opened, id_num, bytes.len() as u64) {
-                return Err(pdf_too_large());
+                return Err(too_many_pdfs_open());
             }
         }
         let info = pdf::read_open_in_folder_with_password(
@@ -514,7 +711,7 @@ impl AppState {
         {
             let mut opened = lock_opened(&session);
             if !within_open_limits(&opened, id_num, bytes.len() as u64) {
-                return Err(pdf_too_large());
+                return Err(too_many_pdfs_open());
             }
             opened.insert(
                 id_num,
@@ -577,19 +774,43 @@ impl AppState {
             return Err(file_moved());
         }
         let stamp = file_stamp(&path, &meta);
-        if stamp != entry.stamp {
-            // Only a changed file is read and hashed again. Even unchanged
-            // content under a new stamp is refused because the file changed.
-            if meta.len() > crate::ocr::MAX_INPUT_BYTES {
+        match compare_stamp(&stamp, &entry.stamp) {
+            StampChange::Unchanged => {}
+            StampChange::Changed => {
+                // Only a changed file is read and hashed again. Even unchanged
+                // content under a new stamp is refused because the file changed.
+                if meta.len() > crate::ocr::MAX_INPUT_BYTES {
+                    return Err(file_moved());
+                }
+                let bytes = match read_capped(&path, meta.len()) {
+                    CappedRead::Bytes(bytes) => bytes,
+                    CappedRead::TooLarge | CappedRead::Failed | CappedRead::Cancelled => {
+                        return Err(file_moved())
+                    }
+                };
+                crate::fsops::note_hash_file();
+                let _ = sha256_hex(&bytes);
                 return Err(file_moved());
             }
-            let bytes = match read_capped(&path, meta.len()) {
-                CappedRead::Bytes(bytes) => bytes,
-                CappedRead::TooLarge | CappedRead::Failed => return Err(file_moved()),
-            };
-            crate::fsops::note_hash_file();
-            let _ = sha256_hex(&bytes);
-            return Err(file_moved());
+            StampChange::CheckContent => {
+                // Without a Windows change time a same-size rewrite can keep
+                // the written time, so compare the content instead.
+                if meta.len() > crate::ocr::MAX_INPUT_BYTES {
+                    return Err(file_moved());
+                }
+                let bytes = match read_capped(&path, meta.len()) {
+                    CappedRead::Bytes(bytes) => bytes,
+                    CappedRead::TooLarge | CappedRead::Failed | CappedRead::Cancelled => {
+                        return Err(file_moved())
+                    }
+                };
+                crate::fsops::note_hash_file();
+                if i64::try_from(bytes.len()).ok() != Some(entry.bytes)
+                    || sha256_hex(&bytes) != entry.sha256
+                {
+                    return Err(file_moved());
+                }
+            }
         }
         if !open_entry_current(&session, id_num, &entry) {
             return Err(CommandError::not_found());
@@ -613,7 +834,9 @@ impl AppState {
                 }
                 let bytes = match read_capped(&path, meta.len()) {
                     CappedRead::Bytes(bytes) => bytes,
-                    CappedRead::TooLarge | CappedRead::Failed => return Err(file_moved()),
+                    CappedRead::TooLarge | CappedRead::Failed | CappedRead::Cancelled => {
+                        return Err(file_moved())
+                    }
                 };
                 if i64::try_from(bytes.len()).ok() != Some(entry.bytes) {
                     return Err(file_moved());
@@ -728,4 +951,75 @@ pub async fn close_pdfs(
     tauri::async_runtime::spawn_blocking(move || state.close_pdfs(&ids))
         .await
         .map_err(|_| CommandError::internal())?
+}
+
+#[cfg(test)]
+mod stamp_tests {
+    use super::*;
+
+    #[cfg(unix)]
+    fn sample_stamp() -> FileStamp {
+        FileStamp {
+            identity: Some("unix:1:2".to_string()),
+            size: 10,
+            modified_time: (1, 2),
+            changed_time: (3, 4),
+        }
+    }
+
+    #[cfg(windows)]
+    fn sample_stamp() -> FileStamp {
+        FileStamp {
+            identity: Some("windows:1:2".to_string()),
+            size: 10,
+            created_time: 1,
+            written_time: 2,
+            changed_time: Some(3),
+            attributes: 0x80,
+        }
+    }
+
+    #[cfg(not(any(unix, windows)))]
+    fn sample_stamp() -> FileStamp {
+        FileStamp {
+            identity: None,
+            size: 10,
+            modified: None,
+        }
+    }
+
+    #[test]
+    fn an_identical_stamp_proves_unchanged() {
+        let stamp = sample_stamp();
+        assert_eq!(compare_stamp(&stamp, &stamp), StampChange::Unchanged);
+    }
+
+    #[test]
+    fn a_different_stamp_is_changed() {
+        let opened = sample_stamp();
+        let mut current = sample_stamp();
+        current.size += 1;
+        assert_eq!(compare_stamp(&current, &opened), StampChange::Changed);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_missing_change_time_checks_content() {
+        let opened = sample_stamp();
+        let mut current = sample_stamp();
+        current.changed_time = None;
+        assert_eq!(compare_stamp(&current, &opened), StampChange::CheckContent);
+        current.changed_time = Some(3);
+        let mut without_change_time = sample_stamp();
+        without_change_time.changed_time = None;
+        assert_eq!(
+            compare_stamp(&without_change_time, &current),
+            StampChange::CheckContent
+        );
+        current.changed_time = Some(4);
+        assert_eq!(compare_stamp(&current, &opened), StampChange::Changed);
+        let mut rewritten = sample_stamp();
+        rewritten.written_time += 1;
+        assert_eq!(compare_stamp(&rewritten, &opened), StampChange::Changed);
+    }
 }

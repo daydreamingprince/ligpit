@@ -2354,7 +2354,9 @@ fn load_ocr_records(
                                     code_check: i64::from(code_check.unwrap_or(0)),
                                 });
                             }
-                            cached_payload = Some((record.clone(), *rotation, code_check));
+                            let mut record = record.clone();
+                            metadata::normalize_ocr_record(&mut record);
+                            cached_payload = Some((record, *rotation, code_check));
                         }
                     }
                 }
@@ -2407,7 +2409,9 @@ fn load_ocr_records(
                             .and_then(|cache| cache.code_marks.get(stem))
                             .map(|mark| (mark.code_check > 0).then_some(mark.code_check as u32))
                             .unwrap_or(None);
-                        records.insert(stem.to_string(), (known.0.clone(), known.1, code_check));
+                        let mut record = known.0.clone();
+                        metadata::normalize_ocr_record(&mut record);
+                        records.insert(stem.to_string(), (record, known.1, code_check));
                     }
                     continue;
                 }
@@ -3711,7 +3715,12 @@ fn scan_vault_inner(
                     .and_then(|metadata| metadata.rotated_deg)
                     .unwrap_or(0);
                 let turned = rotation.unwrap_or(0) != current_rotation;
-                let checked = metadata::code_check_is_current(*code_check);
+                let checked = metadata::saved_code_check_is_current(
+                    &root,
+                    &file.sha256,
+                    *code_check,
+                    !record.text.is_empty(),
+                );
                 let withhold = !checked
                     && !record.text.is_empty()
                     && crate::qr::mentions_secret_sign(&record.text);
@@ -3775,7 +3784,12 @@ fn scan_vault_inner(
             Some((ocr, rotation, code_check)) => {
                 let current_rotation = record.rotated_deg.unwrap_or(0);
                 let turned = rotation.unwrap_or(0) != current_rotation;
-                let checked = metadata::code_check_is_current(*code_check);
+                let checked = metadata::saved_code_check_is_current(
+                    &root,
+                    &record.sha256,
+                    *code_check,
+                    !ocr.text.is_empty(),
+                );
                 let withhold =
                     !checked && !ocr.text.is_empty() && crate::qr::mentions_secret_sign(&ocr.text);
                 if turned || withhold {
@@ -4319,14 +4333,13 @@ pub(crate) fn scan_for_reconcile(root: &Path, db: &Db) -> Result<ReconcileScan, 
             if stamp.ocr_valid && stamp.ocr_mtime_ns.is_some() && row.rotated_deg == 0 {
                 let text = fts_ocr_by_id.get(&row.id).cloned().unwrap_or_default();
                 cached_ocr.entry(row.sha256.clone()).or_insert_with(|| {
-                    (
-                        OcrRecord {
-                            engine: row.ocr_engine.clone(),
-                            state: row.ocr_state.clone(),
-                            text,
-                        },
-                        Some(0),
-                    )
+                    let mut record = OcrRecord {
+                        engine: row.ocr_engine.clone(),
+                        state: row.ocr_state.clone(),
+                        text,
+                    };
+                    metadata::normalize_ocr_record(&mut record);
+                    (record, Some(0))
                 });
             }
         }

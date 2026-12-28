@@ -1,7 +1,7 @@
 // PDF pages on the desk. The one idea: what lies on the desk is the new file, page by page,
 // and each run of pages between cuts is one file.
-import { useEffect, useMemo, useReducer, useRef, useState, type KeyboardEvent, type PointerEvent } from 'react';
-import { FONT_WARNING_TEXT, LOSSES, REFUSALS, refusalCode, type Loss, type OpenPdf, type PdfCore, type PdfPaper, type PdfPaperState, type RefusalCode } from './core';
+import { useEffect, useMemo, useReducer, useRef, useState, type CSSProperties, type KeyboardEvent, type PointerEvent } from 'react';
+import { FONT_WARNING_ADVICE, FONT_WARNING_TEXT, LOSSES, REFUSALS, refusalCode, type Loss, type OpenPdf, type PdfCore, type PdfPaper, type PdfPaperState, type RefusalCode } from './core';
 import { EMPTY, files, removed, step, type Sheet } from './layout';
 import { Filed } from './Filed';
 import { PageImage } from './PageImage';
@@ -296,6 +296,8 @@ function Table({ core, papers, opened, layout, send, onBack, onExit, onAgain }: 
   const refusedContent = trouble === 'removedContentRemains';
   const canSave = typeof core.savePdfs === 'function';
   const one = sheets.length === 1 && !gone.length;
+  // A few pages are drawn large. Split into files, the files share the height.
+  const few = sheets.length <= 3;
   const win = useRef<HTMLDivElement>(null);
   const runStarts = useMemo(() => files(sheets).reduce<number[]>((all, _run, i, list) => [...all, i ? all[i - 1]! + list[i - 1]!.length : 0], []), [sheets]);
   const view = useWindowed(desk, runs, runStarts);
@@ -603,8 +605,9 @@ function Table({ core, papers, opened, layout, send, onBack, onExit, onAgain }: 
       <div className="pdf-body">
         <div className="pdf-left">
           <div
-            className={`pdf-table${sheets.length > 40 ? ' many' : ''}${sheets.length === 1 ? ' single' : ''}${view.windowed ? ' windowed' : ''}`}
+            className={`pdf-table${sheets.length > 40 ? ' many' : ''}${few ? ' few' : ''}${view.windowed ? ' windowed' : ''}`}
             ref={desk}
+            style={few ? ({ '--most': Math.max(...runs.map((run) => run.length)), '--files': runs.length } as CSSProperties) : undefined}
             onScroll={view.onScroll}
             onPointerMove={dragMove}
             onPointerUp={dragEnd}
@@ -631,7 +634,7 @@ function Table({ core, papers, opened, layout, send, onBack, onExit, onAgain }: 
                         >
                           {sheet === run[0] && papersIn(run) > 1 && <span className="pdf-staple" aria-hidden="true" />}
                           <span className={`pdf-page t${sheet.turn}`}>
-                            {sheet.damaged ? <span className="pdf-torn">Damaged<br />page</span> : <PageImage core={core} page={sheet} maxPx={sheets.length === 1 ? 680 : 340} />}
+                            {sheet.damaged ? <span className="pdf-torn">Damaged<br />page</span> : <PageImage core={core} page={sheet} maxPx={few ? 680 : 340} />}
                           </span>
                           <span className="pdf-num mono">{n + 1}</span>
                         </button>
@@ -659,7 +662,7 @@ function Table({ core, papers, opened, layout, send, onBack, onExit, onAgain }: 
             <p className="pdf-keys">{one ? (canSave ? 'This PDF has one page. You can turn it and save a copy.' : 'This PDF has one page. You can turn it.') : <>Arrows choose a page, Shift chooses more. {shortcut('Z').includes('⌘') ? 'Option' : 'Alt'} with an arrow, Home or End moves it, or drag.</>}</p>
             {!one && <button ref={pile} type="button" className={`pdf-pile${top ? '' : ' empty'}`} disabled={busy || !top} onClick={() => top && send({ type: 'restore', key: top.key })}>
               <span className="pdf-stack" aria-hidden="true">{top && <PageImage key={top.key} core={core} page={top} />}</span>
-              <span>{top ? <><strong>Put back</strong><br />{gone.length} removed</> : 'Removed pages'}</span>
+              <span>{top ? <><strong>Put back</strong><br />{' '}{gone.length} removed</> : 'Removed pages'}</span>
             </button>}
           </div>
         </div>
@@ -672,19 +675,35 @@ function Table({ core, papers, opened, layout, send, onBack, onExit, onAgain }: 
               <h3>What you can do</h3>
               {apart && (
                 <>
-                  <p>Keep the pages together in one file.</p>
-                  <button type="button" className="primary" onClick={() => { send({ type: 'whole' }); setTrouble(null); refocus.current = true; }}>Put the pages back together</button>
+                  <section className="pdf-way">
+                    <h4>In Ligpit</h4>
+                    <p>Keep the pages together in one file.</p>
+                    <button type="button" className="primary" onClick={() => { send({ type: 'whole' }); setTrouble(null); refocus.current = true; }}>Put the pages back together</button>
+                  </section>
+                  <p className="pdf-or">or</p>
                 </>
               )}
-              <p>Or make the smaller file yourself: open {used.length > 1 ? 'each original' : 'the original'} in your usual PDF reader, print only the pages you want, and choose to save as PDF.</p>
+              <section className="pdf-way other">
+                <h4>Make the smaller file yourself</h4>
+                <ol>
+                  <li>Open {used.length > 1 ? 'each original' : 'the original'} in your usual PDF reader.</li>
+                  <li>Print only the pages you want.</li>
+                  <li>Choose to save as PDF.</li>
+                </ol>
+              </section>
               <button type="button" className="secondary" onClick={() => { setTrouble(null); refocus.current = true; }}>Back to the pages <kbd>Esc</kbd></button>
             </div>
           ) : warning ? (
             <div className="pdf-refused" role="alert" tabIndex={-1}>
               <h2>{REFUSALS.needsFontWarning}</h2>
               <p>{FONT_WARNING_TEXT}</p>
-              <button type="button" className="primary" disabled={typeof core.placePdfSave !== 'function'} onClick={() => void saveAnyway()}>Save anyway</button>
-              <button type="button" className="secondary" onClick={() => void cancelWarning()}>Cancel</button>
+              <p><strong>{FONT_WARNING_ADVICE}</strong></p>
+              <p>{originals}</p>
+              {/* Two of the same button: neither answer is pushed. */}
+              <div className="pdf-even">
+                <button type="button" className="secondary" onClick={() => void cancelWarning()}>Cancel</button>
+                <button type="button" className="secondary" disabled={typeof core.placePdfSave !== 'function'} onClick={() => void saveAnyway()}>Save anyway</button>
+              </div>
             </div>
           ) : (
             <>
@@ -695,20 +714,24 @@ function Table({ core, papers, opened, layout, send, onBack, onExit, onAgain }: 
                   <ul>{losses.map((loss) => <li key={loss}>{LOSSES[loss]}</li>)}</ul>
                 </div>
               )}
-              <div className="pdf-names">
-                {runs.map((run, i) => (
-                  <label key={run[0]!.key}>
-                    <span>{runs.length > 1 ? `Name of file ${i + 1}` : 'Name'} · {pagesText(run.length)}</span>
-                    <span className="pdf-name">
-                      <NameField disabled={busy} value={nameOf(run, i)} onChange={(value) => { setNames({ ...names, [run[0]!.key]: value }); setSaved(null); setNotice(null); }} />
-                      <span className="mono">.pdf</span>
-                    </span>
-                  </label>
-                ))}
-              </div>
-              <p><span className="pdf-note">Saved in</span><br /><span className="mono">{folder}</span></p>
-              <p className="pdf-promise">{used.length > 1 ? 'Your originals are not changed.' : 'Your original is not changed.'}{canSave ? ' A name already in use gets a number.' : ''}</p>
-              {canSave && apart && !saved && <p className="pdf-note">Before saving, Ligpit checks that the pages you left out are not inside the new {runs.length > 1 ? 'files' : 'file'}.</p>}
+              {!saved && (
+                <>
+                <div className="pdf-names">
+                  {runs.map((run, i) => (
+                    <label key={run[0]!.key}>
+                      <span>{runs.length > 1 ? `Name of file ${i + 1}` : 'Name'} · {pagesText(run.length)}</span>
+                      <span className="pdf-name">
+                        <NameField disabled={busy} value={nameOf(run, i)} onChange={(value) => { setNames({ ...names, [run[0]!.key]: value }); setNotice(null); }} />
+                        <span className="mono">.pdf</span>
+                      </span>
+                    </label>
+                  ))}
+                </div>
+                <p><span className="pdf-note">Saved in</span><br /><span className="mono">{folder}</span></p>
+                <p className="pdf-promise">{used.length > 1 ? 'Your originals are not changed.' : 'Your original is not changed.'}{canSave ? ' A name already in use gets a number.' : ''}</p>
+                {canSave && apart && <p className="pdf-note">Before saving, Ligpit checks that the pages you left out are not inside the new {runs.length > 1 ? 'files' : 'file'}.</p>}
+                </>
+              )}
               {damaged >= 0 && (
                 <p className="pdf-warn">Page {damaged + 1} is damaged{canSave ? ' and cannot be copied. Remove it to save.' : '.'}{' '}
                   <button type="button" onClick={() => go(damaged)}>Show it</button>
@@ -720,11 +743,15 @@ function Table({ core, papers, opened, layout, send, onBack, onExit, onAgain }: 
                     <Filed core={core} page={sheets[0]!} shelf={folder.split('/')[0]!} drawer={!onDesk} />
                     <p>Saved {saved.names.length === 1 ? 'the new file' : `${saved.names.length} new files`} {onDesk ? 'on your desk' : `in ${folder}`}</p>
                     {saved.names.map((name) => <p key={name} className="mono">{breakable(name)}</p>)}
-                    {core.undoPdfSave && (
-                      <button type="button" className="secondary" disabled={undoing} onClick={() => void undo()}>
-                        {undoing ? 'Undoing…' : 'Undo'}
-                      </button>
-                    )}
+                    <p className="pdf-note">{originals}</p>
+                    <div className="pdf-next">
+                      {core.undoPdfSave && (
+                        <button type="button" className="secondary" disabled={undoing} onClick={() => void undo()}>
+                          {undoing ? 'Undoing…' : 'Undo'}
+                        </button>
+                      )}
+                      <button type="button" className="primary" disabled={undoing} onClick={onExit}>Done</button>
+                    </div>
                   </div>
                   {undoTrouble && <p className="pdf-warn" role="alert">{REFUSALS[undoTrouble]}</p>}
                 </>

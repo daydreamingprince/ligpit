@@ -1,6 +1,6 @@
 [package]
 name = "ligpit"
-version = "0.2.1"
+version = "0.3.0"
 description = "Offline document filing for plain folders"
 license = "GPL-3.0-or-later"
 edition = "2021"
@@ -102,4 +102,9 @@ windows = { version = "=0.101.0", features = [
 # Walking through dates is slow without optimisation, and the reminder tests do
 # a lot of it. Only dev and test builds change.
 [profile.dev.package.chrono]
+opt-level = 3
+
+# Hashing large PDFs during saves and rollback is slow without optimisation.
+# Only dev and test builds change.
+[profile.dev.package.sha2]
 opt-level = 3

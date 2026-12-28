@@ -12,12 +12,14 @@ enum FontStreamKind {
     CidSet,
 }
 
-impl Cleaner<'_, '_> {
+impl Cleaner<'_, '_, '_> {
     pub(super) fn import_font(&mut self, value: &Object) -> Res<Object> {
+        self.check_cancel()?;
         self.import_font_at(value, 0)
     }
 
     fn import_font_at(&mut self, value: &Object, depth: usize) -> Res<Object> {
+        self.check_cancel()?;
         need!(
             TooDeepOrCyclic,
             depth <= MAX_DEPTH,
@@ -49,6 +51,7 @@ impl Cleaner<'_, '_> {
     }
 
     fn import_font_dict(&mut self, dict: &Dictionary, depth: usize) -> Res<ObjectId> {
+        self.check_cancel()?;
         if let Ok(value) = dict.get(b"Type") {
             let (_, value) = self.deref_id(value)?;
             need!(
@@ -90,6 +93,7 @@ impl Cleaner<'_, '_> {
     }
 
     fn import_base_font(&mut self, dict: &Dictionary, fresh: &mut Dictionary) -> Res<()> {
+        self.check_cancel()?;
         let value = req(
             dict,
             b"BaseFont",
@@ -110,6 +114,7 @@ impl Cleaner<'_, '_> {
         required: bool,
         depth: usize,
     ) -> Res<Option<(Object, Object, Object)>> {
+        self.check_cancel()?;
         need!(
             TooDeepOrCyclic,
             depth <= MAX_DEPTH,
@@ -162,6 +167,7 @@ impl Cleaner<'_, '_> {
         required: bool,
         depth: usize,
     ) -> Res<Option<Object>> {
+        self.check_cancel()?;
         need!(
             TooDeepOrCyclic,
             depth <= MAX_DEPTH,
@@ -225,6 +231,7 @@ impl Cleaner<'_, '_> {
     }
 
     fn import_font_descriptor(&mut self, value: &Object, depth: usize) -> Res<Object> {
+        self.check_cancel()?;
         need!(
             TooDeepOrCyclic,
             depth <= MAX_DEPTH,
@@ -343,6 +350,7 @@ impl Cleaner<'_, '_> {
         kind: FontStreamKind,
         depth: usize,
     ) -> Res<Object> {
+        self.check_cancel()?;
         need!(
             TooDeepOrCyclic,
             depth <= MAX_DEPTH,
@@ -431,6 +439,7 @@ impl Cleaner<'_, '_> {
         fresh: &mut Dictionary,
         depth: usize,
     ) -> Res<()> {
+        self.check_cancel()?;
         self.import_base_font(dict, fresh)?;
         if let Some((first, last, widths)) = self.import_simple_widths(dict, false, depth)? {
             fresh.set("FirstChar", first);
@@ -457,6 +466,7 @@ impl Cleaner<'_, '_> {
         fresh: &mut Dictionary,
         depth: usize,
     ) -> Res<()> {
+        self.check_cancel()?;
         self.import_base_font(dict, fresh)?;
         let encoding = req(
             dict,
@@ -539,6 +549,7 @@ impl Cleaner<'_, '_> {
     }
 
     fn import_cid_system_info(&mut self, value: &Object, depth: usize) -> Res<Object> {
+        self.check_cancel()?;
         need!(
             TooDeepOrCyclic,
             depth <= MAX_DEPTH,
@@ -577,6 +588,7 @@ impl Cleaner<'_, '_> {
         fresh: &mut Dictionary,
         depth: usize,
     ) -> Res<()> {
+        self.check_cancel()?;
         self.import_base_font(dict, fresh)?;
         let info = req(
             dict,
@@ -674,6 +686,7 @@ impl Cleaner<'_, '_> {
         fresh: &mut Dictionary,
         depth: usize,
     ) -> Res<()> {
+        self.check_cancel()?;
         if let Ok(value) = dict.get(b"Name") {
             let (_, value) = self.deref_id(value)?;
             let name = value
@@ -742,7 +755,7 @@ impl Cleaner<'_, '_> {
                 _ => return fail(C::UnsupportedStructure, "Type3 glyph is not a stream"),
             };
             let bytes = self.decode(&glyph)?;
-            let operations = Self::parse_content(&bytes)?;
+            let operations = self.parse_content(&bytes)?;
             self.scan_content(&operations, font_res.as_ref(), &mut built)?;
             let glyph_id = self.out_add(Stream::new(dictionary! {}, bytes))?;
             procs.set(name.clone(), Object::Reference(glyph_id));

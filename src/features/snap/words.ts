@@ -7,7 +7,7 @@ export const STEPS = [
   'Take a photo. It lands on your desk.',
 ];
 export const FIREWALL_LINE = 'If your computer asks about incoming connections, allow Ligpit.';
-export const PRIVATE_LINE = 'The photo goes straight to this computer and nowhere else.';
+export const WIFI_LINE = 'Only use this on a Wi-Fi you trust. Someone who controls it could take the photo.';
 
 const otherWay = (mac: boolean) => (mac ? 'AirDrop or a USB cable' : 'Nearby Share or a USB cable');
 export const count = (n: number) => (n === 1 ? '1 photo' : `${n} photos`);

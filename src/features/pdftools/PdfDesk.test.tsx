@@ -1,6 +1,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { useState } from 'react';
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
-import { FONT_WARNING_TEXT, LOSSES, REFUSALS, refusalCode, type Loss, type PdfCore, type SavePdfs } from './core';
+import { FONT_WARNING_ADVICE, FONT_WARNING_TEXT, LOSSES, REFUSALS, refusalCode, type Loss, type PdfCore, type SavePdfs } from './core';
 import { words } from '../remove/words';
 import { PdfDesk } from './PdfDesk';
 
@@ -82,10 +83,13 @@ test('a shared-font warning waits for Save anyway and places the same job', asyn
   expect(card.className).toBe('pdf-refused');
   expect(within(card).getByRole('heading', { name: 'Some letter shapes stay in the file.' })).toBeTruthy();
   expect(within(card).getByText(FONT_WARNING_TEXT)).toBeTruthy();
-  expect(FONT_WARNING_TEXT).toBe('The pages you left out will not be in the new file. But the letter shapes they used may stay inside it. Someone with special tools could see which letters were used, and could sometimes work out a short code or a name. If that matters, do not share this file.');
+  expect(FONT_WARNING_TEXT).toBe('The pages you left out are not in the new file, but letter shapes they used may be. With special tools, someone could sometimes work out a short code or a name.');
+  expect(within(card).getByText(FONT_WARNING_ADVICE).textContent).toBe('If that matters, do not share the new file.');
+  expect(within(card).getByText('Your original has not changed.')).toBeTruthy();
+  expect(within(card).getAllByRole('button').map((b) => [b.textContent, b.className])).toEqual([['Cancel', 'secondary'], ['Save anyway', 'secondary']]);
   expect(within(card).getByRole('button', { name: 'Save anyway' })).toBeTruthy();
   expect(within(card).getByRole('button', { name: 'Cancel' })).toBeTruthy();
-  expect(card).toHaveFocus();
+  await waitFor(() => expect(card).toHaveFocus());
   expect(jobIds).toHaveLength(1);
   expect(jobIds[0]).toBeTruthy();
   expect(placePdfSave).not.toHaveBeenCalled();
@@ -302,6 +306,99 @@ test('a paper that cannot be opened says why on the choosing screen', async () =
   fireEvent.click(await screen.findByRole('button', { name: /bill/ }));
   fireEvent.click(screen.getByRole('button', { name: 'Lay out the pages' }));
   expect((await screen.findByRole('alert')).textContent).toBe(REFUSALS.pdfUnreadable);
+  expect(screen.getByText('Damaged')).toBeTruthy();
+  expect(screen.getByText('Cannot be opened')).toBeTruthy();
+});
+
+test('a PDF not opened just now is not called damaged and can be chosen again', async () => {
+  const exact = 'Ligpit could not open this PDF just now. Try again. The file has not changed.';
+  let attempts = 0;
+  const openPdf = vi.fn(async (id: string) => {
+    attempts += 1;
+    if (attempts === 1) throw { code: 'pdfNotOpened' };
+    return {
+      pages: [{ paper: id, index: 0, damaged: false }, { paper: id, index: 1, damaged: false }],
+      losses: [],
+    };
+  });
+  render(<PdfDesk core={{ ...core(saved), openPdf }} />);
+  const paper = await screen.findByRole('button', { name: /bill/ });
+  fireEvent.click(paper);
+  fireEvent.click(screen.getByRole('button', { name: 'Lay out the pages' }));
+  const alert = await screen.findByRole('alert');
+  expect(REFUSALS.pdfNotOpened).toBe(exact);
+  expect(alert.textContent).toBe(exact);
+  expect(screen.queryByText('Damaged')).toBeNull();
+  expect(screen.queryByText('Cannot be opened')).toBeNull();
+  const again = screen.getByRole('button', { name: /bill/ });
+  expect(again.getAttribute('aria-pressed')).toBe('false');
+  expect((again as HTMLButtonElement).disabled).toBe(false);
+  fireEvent.click(again);
+  expect(screen.queryByRole('alert')).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: 'Lay out the pages' }));
+  expect(await screen.findByRole('button', { name: 'Save as a new file' })).toBeTruthy();
+  expect(openPdf).toHaveBeenCalledTimes(2);
+});
+
+test('a PDF that is too big, too long or one of too many open says its own sentence', async () => {
+  const refusals = [
+    ['pdfTooLarge', 'This PDF is bigger than 128 MB, so it cannot be opened here. The file has not changed.'],
+    ['pdfTooManyPages', 'This PDF has more than 5,000 pages, so it cannot be opened here. The file has not changed.'],
+    ['tooManyPdfsOpen', 'Too many PDFs are open here. Go back, choose fewer, and try again.'],
+  ] as const;
+  for (const [code, sentence] of refusals) {
+    expect(REFUSALS[code]).toBe(sentence);
+    render(<PdfDesk core={{ ...core(saved), openPdf: async () => Promise.reject({ code }) }} />);
+    fireEvent.click(await screen.findByRole('button', { name: /bill/ }));
+    fireEvent.click(screen.getByRole('button', { name: 'Lay out the pages' }));
+    expect((await screen.findByRole('alert')).textContent).toBe(sentence);
+    cleanup();
+  }
+});
+
+test('going back from too many open PDFs closes them and lets a smaller choice open', async () => {
+  const opened = new Set<string>();
+  const papers = [
+    { id: 'a', name: 'first.pdf', folder: 'Bills/2026', pages: 1, locked: false },
+    { id: 'b', name: 'second.pdf', folder: 'Bills/2026', pages: 1, locked: false },
+  ];
+  const closePdfs = vi.fn(async (ids: string[]) => {
+    for (const id of ids) opened.delete(id);
+  });
+  const openPdf = vi.fn(async (id: string) => {
+    if (opened.size >= 1) throw { code: 'tooManyPdfsOpen' };
+    opened.add(id);
+    return { pages: [{ paper: id, index: 0, damaged: false }], losses: [] };
+  });
+  const pdfCore: PdfCore = {
+    listPdfs: async () => papers,
+    openPdf,
+    pageImage: () => new Promise<ArrayBuffer>(() => {}),
+    closePdfs,
+    savePdfs: saved,
+  };
+  function Host() {
+    const [here, setHere] = useState(false);
+    return here
+      ? <PdfDesk core={pdfCore} onExit={() => setHere(false)} />
+      : <button type="button" onClick={() => setHere(true)}>PDF pages</button>;
+  }
+  render(<Host />);
+  fireEvent.click(screen.getByRole('button', { name: 'PDF pages' }));
+  fireEvent.click(await screen.findByRole('button', { name: /first/ }));
+  fireEvent.click(screen.getByRole('button', { name: /second/ }));
+  fireEvent.click(screen.getByRole('button', { name: 'Lay out the pages' }));
+  expect((await screen.findByRole('alert')).textContent).toBe(REFUSALS.tooManyPdfsOpen);
+  expect(opened.size).toBe(1);
+  fireEvent.click(screen.getByRole('button', { name: /Back to desk/ }));
+  expect(await screen.findByRole('button', { name: 'PDF pages' })).toBeTruthy();
+  await waitFor(() => expect(closePdfs).toHaveBeenCalledWith(['a']));
+  expect(opened.size).toBe(0);
+  fireEvent.click(screen.getByRole('button', { name: 'PDF pages' }));
+  fireEvent.click(await screen.findByRole('button', { name: /second/ }));
+  fireEvent.click(screen.getByRole('button', { name: 'Lay out the pages' }));
+  expect(await screen.findByRole('button', { name: /Turn left/ })).toBeTruthy();
+  expect(opened.has('b')).toBe(true);
 });
 
 test('2,000 pages draw only the first screenful, and End reaches the last', async () => {
@@ -368,6 +465,7 @@ test('page counts come for visible rows only, in small groups, and stop when the
   await screen.findByRole('button', { name: /paper-0/ });
   const row = screen.getByRole('button', { name: /paper-0/ });
   expect(row.querySelector('.pdf-note')?.textContent).toBe('');
+  await waitFor(() => expect(observers.length).toBeGreaterThan(0));
   const all = observers.at(-1)!.targets;
   act(() => observers.at(-1)!.callback(all.map((target) => ({ target, isIntersecting: true } as IntersectionObserverEntry)), null as unknown as IntersectionObserver));
   await waitFor(() => expect(paperStates).toHaveBeenCalledTimes(1));

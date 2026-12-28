@@ -60,7 +60,8 @@ export const LOSSES = {
 export type Loss = keyof typeof LOSSES;
 
 /** Read before placing a new file whose letter shapes came from pages that were left out. */
-export const FONT_WARNING_TEXT = 'The pages you left out will not be in the new file. But the letter shapes they used may stay inside it. Someone with special tools could see which letters were used, and could sometimes work out a short code or a name. If that matters, do not share this file.';
+export const FONT_WARNING_TEXT = 'The pages you left out are not in the new file, but letter shapes they used may be. With special tools, someone could sometimes work out a short code or a name.';
+export const FONT_WARNING_ADVICE = 'If that matters, do not share the new file.';
 
 export interface OpenPdf {
   pages: PdfPage[];
@@ -86,8 +87,11 @@ export interface SaveJob {
 export const REFUSALS = {
   // open_pdf
   wrongPassword: 'That password did not open it.',
+  pdfNotOpened: 'Ligpit could not open this PDF just now. Try again. The file has not changed.',
   pdfUnreadable: 'This PDF is damaged and cannot be opened. The file has not changed.',
-  pdfTooLarge: 'This PDF has too many pages to open here. The file has not changed.',
+  pdfTooLarge: 'This PDF is bigger than 128 MB, so it cannot be opened here. The file has not changed.',
+  pdfTooManyPages: 'This PDF has more than 5,000 pages, so it cannot be opened here. The file has not changed.',
+  tooManyPdfsOpen: 'Too many PDFs are open here. Go back, choose fewer, and try again.',
   // open_pdf and save_pdfs
   fileMoved: 'A file was moved or changed since you chose it. Nothing was saved. Choose the papers again.',
   // save_pdfs

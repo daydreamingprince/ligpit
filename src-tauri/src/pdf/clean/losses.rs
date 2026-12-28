@@ -1,9 +1,10 @@
 //! What a fresh file would lose from a source PDF.
 
-use super::MAX_DEPTH;
+use super::{check_cancel, Res, MAX_DEPTH};
 use lopdf::{Dictionary, Document, Object, ObjectId};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
+use std::sync::atomic::AtomicBool;
 
 /// Parts of a PDF that a fresh copy does not carry over.
 /// The names match the PDF screens contract.
@@ -130,35 +131,43 @@ fn string_of<'a>(doc: &'a Document, object: &'a Object) -> Option<&'a [u8]> {
     }
 }
 
-fn collect_reachable(doc: &Document, object: &Object, seen: &mut BTreeSet<ObjectId>, depth: usize) {
+fn collect_reachable(
+    doc: &Document,
+    object: &Object,
+    seen: &mut BTreeSet<ObjectId>,
+    depth: usize,
+    cancel: Option<&AtomicBool>,
+) -> Res<()> {
+    check_cancel(cancel)?;
     if depth > MAX_DEPTH {
-        return;
+        return Ok(());
     }
     match object {
         Object::Reference(id) => {
             if seen.insert(*id) {
                 if let Ok(target) = doc.get_object(*id) {
-                    collect_reachable(doc, target, seen, depth + 1);
+                    collect_reachable(doc, target, seen, depth + 1, cancel)?;
                 }
             }
         }
         Object::Array(items) => {
             for item in items {
-                collect_reachable(doc, item, seen, depth + 1);
+                collect_reachable(doc, item, seen, depth + 1, cancel)?;
             }
         }
         Object::Dictionary(dict) => {
             for (_, value) in dict.iter() {
-                collect_reachable(doc, value, seen, depth + 1);
+                collect_reachable(doc, value, seen, depth + 1, cancel)?;
             }
         }
         Object::Stream(stream) => {
             for (_, value) in stream.dict.iter() {
-                collect_reachable(doc, value, seen, depth + 1);
+                collect_reachable(doc, value, seen, depth + 1, cancel)?;
             }
         }
         _ => {}
     }
+    Ok(())
 }
 
 fn generic_dict(doc: &Document, dict: &Dictionary, found: &mut Found) {
@@ -202,12 +211,18 @@ fn generic_dict(doc: &Document, dict: &Dictionary, found: &mut Found) {
     }
 }
 
-fn name_tree_has_entries(doc: &Document, object: &Object, depth: usize) -> bool {
+fn name_tree_has_entries(
+    doc: &Document,
+    object: &Object,
+    depth: usize,
+    cancel: Option<&AtomicBool>,
+) -> Res<bool> {
+    check_cancel(cancel)?;
     if depth > MAX_DEPTH {
-        return false;
+        return Ok(false);
     }
     let Some(dict) = dict_of(doc, object) else {
-        return false;
+        return Ok(false);
     };
     if let Some(names) = dict
         .get(b"Names")
@@ -215,7 +230,7 @@ fn name_tree_has_entries(doc: &Document, object: &Object, depth: usize) -> bool 
         .and_then(|value| array_of(doc, value))
     {
         if !names.is_empty() {
-            return true;
+            return Ok(true);
         }
     }
     if let Some(kids) = dict
@@ -223,11 +238,13 @@ fn name_tree_has_entries(doc: &Document, object: &Object, depth: usize) -> bool 
         .ok()
         .and_then(|value| array_of(doc, value))
     {
-        return kids
-            .iter()
-            .any(|kid| name_tree_has_entries(doc, kid, depth + 1));
+        for kid in kids {
+            if name_tree_has_entries(doc, kid, depth + 1, cancel)? {
+                return Ok(true);
+            }
+        }
     }
-    false
+    Ok(false)
 }
 
 fn pdf_has_text(bytes: &[u8]) -> bool {
@@ -236,23 +253,32 @@ fn pdf_has_text(bytes: &[u8]) -> bool {
         .any(|byte| !matches!(byte, 0 | 9 | 10 | 12 | 13 | 32))
 }
 
-fn is_filled_value(doc: &Document, object: &Object) -> bool {
+fn is_filled_value(doc: &Document, object: &Object, cancel: Option<&AtomicBool>) -> Res<bool> {
+    check_cancel(cancel)?;
     let Some(value) = resolve(doc, object) else {
-        return false;
+        return Ok(false);
     };
     match value {
-        Object::Null => false,
-        Object::String(bytes, _) => pdf_has_text(bytes),
-        Object::Name(name) => name != b"Off",
-        Object::Array(items) => items.iter().any(|item| is_filled_value(doc, item)),
-        Object::Dictionary(dict) => !dict.is_empty(),
-        Object::Boolean(value) => *value,
-        Object::Integer(value) => *value != 0,
-        Object::Real(value) => *value != 0.0,
-        _ => false,
+        Object::Null => Ok(false),
+        Object::String(bytes, _) => Ok(pdf_has_text(bytes)),
+        Object::Name(name) => Ok(name != b"Off"),
+        Object::Array(items) => {
+            for item in items {
+                if is_filled_value(doc, item, cancel)? {
+                    return Ok(true);
+                }
+            }
+            Ok(false)
+        }
+        Object::Dictionary(dict) => Ok(!dict.is_empty()),
+        Object::Boolean(value) => Ok(*value),
+        Object::Integer(value) => Ok(*value != 0),
+        Object::Real(value) => Ok(*value != 0.0),
+        _ => Ok(false),
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn walk_field(
     doc: &Document,
     object: &Object,
@@ -261,17 +287,19 @@ fn walk_field(
     seen: &mut BTreeSet<ObjectId>,
     depth: usize,
     found: &mut Found,
-) {
+    cancel: Option<&AtomicBool>,
+) -> Res<()> {
+    check_cancel(cancel)?;
     if depth > MAX_DEPTH {
-        return;
+        return Ok(());
     }
     if let Object::Reference(id) = object {
         if !seen.insert(*id) {
-            return;
+            return Ok(());
         }
     }
     let Some(dict) = dict_of(doc, object) else {
-        return;
+        return Ok(());
     };
     found.form_fields = true;
     let field_type = dict
@@ -282,11 +310,10 @@ fn walk_field(
     let value = dict.get(b"V").ok().cloned().or(inherited_v);
     if field_type.as_deref() == Some(b"Sig".as_slice()) {
         found.signature = true;
-    } else if value
-        .as_ref()
-        .is_some_and(|value| is_filled_value(doc, value))
-    {
-        found.filled_fields = true;
+    } else if let Some(value) = value.as_ref() {
+        if is_filled_value(doc, value, cancel)? {
+            found.filled_fields = true;
+        }
     }
     if let Some(kids) = dict
         .get(b"Kids")
@@ -302,9 +329,11 @@ fn walk_field(
                 seen,
                 depth + 1,
                 found,
-            );
+                cancel,
+            )?;
         }
     }
+    Ok(())
 }
 
 fn inspect_standalone_widget(
@@ -312,20 +341,23 @@ fn inspect_standalone_widget(
     object: &Object,
     seen: &mut BTreeSet<ObjectId>,
     found: &mut Found,
-) {
+    cancel: Option<&AtomicBool>,
+) -> Res<()> {
+    check_cancel(cancel)?;
     if let Object::Reference(id) = object {
         if !seen.insert(*id) {
-            return;
+            return Ok(());
         }
     }
     let Some(mut dict) = dict_of(doc, object) else {
-        return;
+        return Ok(());
     };
     found.form_fields = true;
     let mut field_type = None;
     let mut value = None;
     let mut visited = BTreeSet::new();
     for _ in 0..MAX_DEPTH {
+        check_cancel(cancel)?;
         if let Some(ft) = dict.get(b"FT").ok().and_then(|item| name_of(doc, item)) {
             if field_type.is_none() {
                 field_type = Some(ft.to_vec());
@@ -353,12 +385,12 @@ fn inspect_standalone_widget(
     }
     if field_type.as_deref() == Some(b"Sig".as_slice()) {
         found.signature = true;
-    } else if value
-        .as_ref()
-        .is_some_and(|value| is_filled_value(doc, value))
-    {
-        found.filled_fields = true;
+    } else if let Some(value) = value.as_ref() {
+        if is_filled_value(doc, value, cancel)? {
+            found.filled_fields = true;
+        }
     }
+    Ok(())
 }
 
 fn note_subtype(subtype: Option<&[u8]>) -> bool {
@@ -413,14 +445,20 @@ fn is_jump_link(doc: &Document, dict: &Dictionary) -> bool {
     false
 }
 
-fn inspect_catalog(doc: &Document, catalog: &Dictionary, found: &mut Found) {
+fn inspect_catalog(
+    doc: &Document,
+    catalog: &Dictionary,
+    found: &mut Found,
+    cancel: Option<&AtomicBool>,
+) -> Res<()> {
+    check_cancel(cancel)?;
     if let Some(names) = catalog
         .get(b"Names")
         .ok()
         .and_then(|value| dict_of(doc, value))
     {
         if let Ok(embedded) = names.get(b"EmbeddedFiles") {
-            if name_tree_has_entries(doc, embedded, 0) {
+            if name_tree_has_entries(doc, embedded, 0, cancel)? {
                 found.attachments = true;
             }
         }
@@ -462,9 +500,16 @@ fn inspect_catalog(doc: &Document, catalog: &Dictionary, found: &mut Found) {
             found.tags = true;
         }
     }
+    Ok(())
 }
 
-fn inspect_fields_and_pages(doc: &Document, catalog: &Dictionary, found: &mut Found) {
+fn inspect_fields_and_pages(
+    doc: &Document,
+    catalog: &Dictionary,
+    found: &mut Found,
+    cancel: Option<&AtomicBool>,
+) -> Res<()> {
+    check_cancel(cancel)?;
     let mut seen = BTreeSet::new();
     if let Some(acroform) = catalog
         .get(b"AcroForm")
@@ -477,11 +522,13 @@ fn inspect_fields_and_pages(doc: &Document, catalog: &Dictionary, found: &mut Fo
             .and_then(|value| array_of(doc, value))
         {
             for field in fields {
-                walk_field(doc, field, None, None, &mut seen, 0, found);
+                walk_field(doc, field, None, None, &mut seen, 0, found, cancel)?;
             }
         }
     }
-    for page_id in doc.get_pages().values() {
+    let pages = doc.get_pages();
+    for page_id in pages.values() {
+        check_cancel(cancel)?;
         let Ok(page) = doc.get_dictionary(*page_id) else {
             continue;
         };
@@ -493,6 +540,7 @@ fn inspect_fields_and_pages(doc: &Document, catalog: &Dictionary, found: &mut Fo
             continue;
         };
         for item in annots {
+            check_cancel(cancel)?;
             let Some(dict) = dict_of(doc, item) else {
                 continue;
             };
@@ -501,7 +549,7 @@ fn inspect_fields_and_pages(doc: &Document, catalog: &Dictionary, found: &mut Fo
                 .ok()
                 .and_then(|value| name_of(doc, value));
             match subtype {
-                Some(b"Widget") => inspect_standalone_widget(doc, item, &mut seen, found),
+                Some(b"Widget") => inspect_standalone_widget(doc, item, &mut seen, found, cancel)?,
                 Some(b"Link") => {
                     if is_jump_link(doc, dict) {
                         found.jump_links = true;
@@ -515,18 +563,21 @@ fn inspect_fields_and_pages(doc: &Document, catalog: &Dictionary, found: &mut Fo
             }
         }
     }
+    Ok(())
 }
 
-pub(super) fn detect(doc: &Document) -> Vec<PdfLoss> {
+pub(super) fn detect_checked(doc: &Document, cancel: Option<&AtomicBool>) -> Res<Vec<PdfLoss>> {
+    check_cancel(cancel)?;
     let mut found = Found {
         password: doc.was_encrypted() || doc.trailer.get(b"Encrypt").is_ok(),
         ..Found::default()
     };
     let mut reachable = BTreeSet::new();
     if let Ok(root) = doc.trailer.get(b"Root") {
-        collect_reachable(doc, root, &mut reachable, 0);
+        collect_reachable(doc, root, &mut reachable, 0, cancel)?;
     }
     for id in &reachable {
+        check_cancel(cancel)?;
         let Ok(object) = doc.get_object(*id) else {
             continue;
         };
@@ -545,8 +596,13 @@ pub(super) fn detect(doc: &Document) -> Vec<PdfLoss> {
         .ok()
         .and_then(|value| dict_of(doc, value))
     {
-        inspect_catalog(doc, catalog, &mut found);
-        inspect_fields_and_pages(doc, catalog, &mut found);
+        inspect_catalog(doc, catalog, &mut found, cancel)?;
+        inspect_fields_and_pages(doc, catalog, &mut found, cancel)?;
     }
-    found.into_losses()
+    check_cancel(cancel)?;
+    Ok(found.into_losses())
+}
+
+pub(super) fn detect(doc: &Document) -> Vec<PdfLoss> {
+    detect_checked(doc, None).unwrap_or_default()
 }
