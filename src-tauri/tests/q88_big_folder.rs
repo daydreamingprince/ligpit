@@ -419,7 +419,7 @@ fn write_records_for(
         12 + i % 900,
         i % 100
     );
-    let ocr = format!("engine: quiet\nstate: done\ncode-check: 1\nhas-code: no\n\n{text}");
+    let ocr = format!("engine: quiet\nstate: done\ncode-check: 2\nhas-code: no\n\n{text}");
     write_new(
         &layout.ligpit.join("ocr").join(format!("{hash}.txt")),
         ocr.as_bytes(),

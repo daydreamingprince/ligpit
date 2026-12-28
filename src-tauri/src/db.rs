@@ -1197,17 +1197,23 @@ impl Db {
     pub(crate) fn ocr_rows_needing_code_check(
         &self,
         current_version: u32,
-    ) -> Result<Vec<FileRow>, DbError> {
+    ) -> Result<Vec<(FileRow, bool)>, DbError> {
         let conn = self.lock_conn()?;
         let sql = format!(
-            "SELECT {FILE_ROW_COLUMNS} FROM files WHERE id IN (
+            "SELECT {FILE_ROW_COLUMNS},
+                    CASE WHEN COALESCE(fts.ocr_text, '') != '' THEN 1 ELSE 0 END
+             FROM files
+             LEFT JOIN files_fts fts ON fts.rowid = files.id
+             WHERE id IN (
                 SELECT f.id FROM files f
                 LEFT JOIN record_stamps s ON s.sha256 = f.sha256
                 LEFT JOIN ocr_code_marks m ON m.sha256 = f.sha256
+                LEFT JOIN files_fts mf ON mf.rowid = f.id
                 WHERE f.ocr_state IN ('done', 'partial', 'no_text', 'needs_password', 'queued')
                   AND (
                     m.sha256 IS NULL
-                    OR m.code_check < ?1
+                    OR (m.code_check < ?1
+                        AND NOT (m.code_check = 1 AND COALESCE(mf.ocr_text, '') != ''))
                     OR (s.sha256 IS NOT NULL
                         AND s.ocr_mtime_ns IS NOT NULL
                         AND (m.ocr_mtime_ns != s.ocr_mtime_ns
@@ -1216,7 +1222,11 @@ impl Db {
              ) ORDER BY vault_rel_path"
         );
         let mut stmt = conn.prepare(&sql)?;
-        let rows = stmt.query_map([i64::from(current_version)], file_row_from_row)?;
+        let rows = stmt.query_map([i64::from(current_version)], |row| {
+            let file = file_row_from_row(row)?;
+            let has_words = row.get::<_, i64>(19)? != 0;
+            Ok((file, has_words))
+        })?;
         let mut out = Vec::new();
         for row in rows {
             out.push(row?);

@@ -1523,37 +1523,59 @@ fn push_wifi_password_field(key: &str, value: &str, out: &mut Vec<Secret>) {
     out.push(Secret::from_string(value.to_string()));
 }
 
-/// Whether printed text mentions a sign of a secret (case, space and
-/// linebreak insensitive). Used to look at PDF page pictures even when their
-/// own text would otherwise be trusted, and to withhold text when a page
-/// could not be checked for codes.
-pub fn mentions_secret_sign(text: &str) -> bool {
-    const SIGNS: &[&str] = &[
-        "otpauth",
-        "authenticator",
-        "two-factor",
-        "twofactor",
-        "2fa",
-        "one-timecode",
-        "onetimecode",
-        "setupkey",
-        "secretkey",
-        "recoverycode",
-        "recoverykey",
-        "recoveryphrase",
-        "backupcodes",
-        "wi-fipassword",
-        "wifipassword",
-        "password:",
-        "password=",
-        "passphrase",
-    ];
-    let compact: String = text
-        .chars()
+const SIGN_IN_SECRET_SIGNS: &[&str] = &[
+    "otpauth",
+    "authenticator",
+    "two-factor",
+    "twofactor",
+    "2fa",
+    "one-timecode",
+    "onetimecode",
+    "setupkey",
+    "secretkey",
+    "recoverycode",
+    "recoverykey",
+    "recoveryphrase",
+    "backupcodes",
+];
+
+const PASSWORD_SECRET_SIGNS: &[&str] = &[
+    "wi-fipassword",
+    "wifipassword",
+    "password:",
+    "password=",
+    "passphrase",
+];
+
+fn compact_sign_text(text: &str) -> String {
+    text.chars()
         .filter(|ch| !ch.is_whitespace())
         .flat_map(|ch| ch.to_lowercase())
-        .collect();
-    SIGNS.iter().any(|sign| compact.contains(sign))
+        .collect()
+}
+
+fn mentions_any_sign(compact: &str, signs: &[&str]) -> bool {
+    signs.iter().any(|sign| compact.contains(sign))
+}
+
+/// Whether printed text mentions a sign-in secret sign (case, space and
+/// linebreak insensitive). An unsure code check still withholds all words
+/// when printed text has one of these signs, because they point at sign-in
+/// codes, setup keys or recovery codes.
+pub fn mentions_sign_in_secret_sign(text: &str) -> bool {
+    let compact = compact_sign_text(text);
+    mentions_any_sign(&compact, SIGN_IN_SECRET_SIGNS)
+}
+
+/// Whether printed text mentions a sign of a secret (case, space and
+/// linebreak insensitive). Used to look at PDF page pictures even when their
+/// own text would otherwise be trusted. An unsure code check uses
+/// [`mentions_sign_in_secret_sign`] to withhold all words, while password
+/// signs only drop the lines that name them.
+pub fn mentions_secret_sign(text: &str) -> bool {
+    let compact = compact_sign_text(text);
+    mentions_any_sign(&compact, SIGN_IN_SECRET_SIGNS)
+        || mentions_any_sign(&compact, PASSWORD_SECRET_SIGNS)
 }
 
 /// Returns the Wi-Fi passwords carried by a payload so saved page text can

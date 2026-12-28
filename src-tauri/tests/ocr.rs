@@ -4821,7 +4821,13 @@ fn real_heic_file_waits_for_support_and_reads_when_available() {
     assert!(later.wait_until_idle(WAIT_TIMEOUT));
     if decodes {
         assert_eq!(later_engine.calls.load(Ordering::SeqCst), 1);
-        assert_eq!(row(&fx, rel).ocr_state, "no_text");
+        let later_row = row(&fx, rel);
+        assert_eq!(later_row.ocr_state, "done");
+        let record = metadata::read_ocr_record(&fx.vault, &later_row.sha256)
+            .expect("read")
+            .expect("record");
+        assert_eq!(record.state, "done");
+        assert!(record.text.contains("HEIC LATER 1234"));
         assert_eq!(search::search(&fx.db, "HEIC").expect("search").len(), 1);
     } else {
         assert_eq!(later_engine.calls.load(Ordering::SeqCst), 0);

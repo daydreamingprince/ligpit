@@ -3715,7 +3715,12 @@ fn scan_vault_inner(
                     .and_then(|metadata| metadata.rotated_deg)
                     .unwrap_or(0);
                 let turned = rotation.unwrap_or(0) != current_rotation;
-                let checked = metadata::code_check_is_current(*code_check);
+                let checked = metadata::saved_code_check_is_current(
+                    &root,
+                    &file.sha256,
+                    *code_check,
+                    !record.text.is_empty(),
+                );
                 let withhold = !checked
                     && !record.text.is_empty()
                     && crate::qr::mentions_secret_sign(&record.text);
@@ -3779,7 +3784,12 @@ fn scan_vault_inner(
             Some((ocr, rotation, code_check)) => {
                 let current_rotation = record.rotated_deg.unwrap_or(0);
                 let turned = rotation.unwrap_or(0) != current_rotation;
-                let checked = metadata::code_check_is_current(*code_check);
+                let checked = metadata::saved_code_check_is_current(
+                    &root,
+                    &record.sha256,
+                    *code_check,
+                    !ocr.text.is_empty(),
+                );
                 let withhold =
                     !checked && !ocr.text.is_empty() && crate::qr::mentions_secret_sign(&ocr.text);
                 if turned || withhold {

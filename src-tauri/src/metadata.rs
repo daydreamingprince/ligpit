@@ -27,8 +27,10 @@ pub const MAX_METADATA_BYTES: u64 = 64 * 1024;
 pub const MAX_OCR_BYTES: u64 = 8 * 1024 * 1024;
 /// Version of the page code check recorded in an OCR record header.
 /// Older records with a missing or smaller version are checked again before
-/// their text is used.
-pub const OCR_CODE_CHECK_VERSION: u32 = 1;
+/// their text is used. Version 1 worded readings and found codes stay
+/// current; version 1 wordless records without a found code are read again
+/// once because an unsure scan used to erase their words.
+pub const OCR_CODE_CHECK_VERSION: u32 = 2;
 pub const MAX_FIELD_BYTES: usize = 8 * 1024;
 pub const REMINDER_STATES: [&str; 4] = ["none", "pending", "snoozed", "done"];
 pub const OCR_STATES: [&str; 7] = [
@@ -183,6 +185,36 @@ pub fn normalize_ocr_record(record: &mut OcrRecord) {
 /// Whether a saved reading was checked for codes by this version of the check.
 pub fn code_check_is_current(version: Option<u32>) -> bool {
     version.is_some_and(|version| version >= OCR_CODE_CHECK_VERSION)
+}
+
+/// Whether a saved reading is already current enough to use without reading
+/// or checking it again. Version 1 records with words, or with a found code,
+/// keep their answer; only version 1 records that lost their words to an
+/// unsure scan are read again once.
+pub fn code_check_is_current_for(
+    version: Option<u32>,
+    has_words: bool,
+    has_code: Option<bool>,
+) -> bool {
+    version.is_some_and(|version| {
+        version >= OCR_CODE_CHECK_VERSION || (version == 1 && (has_words || has_code == Some(true)))
+    })
+}
+
+/// Checks a saved record's effective code-check state. Only a version 1
+/// wordless record needs its header read for the `has-code` line; a read
+/// error keeps it not current so it is read again.
+pub fn saved_code_check_is_current(
+    vault: &Path,
+    sha256: &str,
+    version: Option<u32>,
+    has_words: bool,
+) -> bool {
+    if has_words || version != Some(1) {
+        return code_check_is_current_for(version, has_words, None);
+    }
+    let has_code = read_ocr_has_code(vault, sha256).ok().flatten();
+    code_check_is_current_for(version, false, has_code)
 }
 
 #[derive(Debug, Error)]
@@ -2061,7 +2093,7 @@ pub fn read_ocr_record(vault: &Path, sha256: &str) -> Result<Option<OcrRecord>, 
     let Some((mut record, _rotation, code_check)) = read_ocr_record_full(vault, sha256)? else {
         return Ok(None);
     };
-    if !code_check_is_current(code_check)
+    if !saved_code_check_is_current(vault, sha256, code_check, !record.text.is_empty())
         && !record.text.is_empty()
         && crate::qr::mentions_secret_sign(&record.text)
     {

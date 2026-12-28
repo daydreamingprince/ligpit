@@ -96,6 +96,7 @@ struct Reading {
     detail: Option<String>,
     rotation: Option<i32>,
     code_check: Option<u32>,
+    has_code: Option<bool>,
     fresh: bool,
 }
 
@@ -294,6 +295,14 @@ fn rotation_header(degrees: i32) -> Option<i32> {
 }
 
 impl Reading {
+    fn has_words(&self) -> bool {
+        !self.text.is_empty()
+    }
+
+    fn code_check_is_current(&self) -> bool {
+        metadata::code_check_is_current_for(self.code_check, self.has_words(), self.has_code)
+    }
+
     fn from_done(output: ocr::OcrOutput, partial: bool, rotation: Option<i32>) -> Self {
         let engine = if output.engine.trim().is_empty() {
             None
@@ -309,6 +318,7 @@ impl Reading {
                 detail: Some("some pages could not be read".to_string()),
                 rotation,
                 code_check: None,
+                has_code: None,
                 fresh: true,
             }
         } else {
@@ -320,6 +330,7 @@ impl Reading {
                 detail: None,
                 rotation,
                 code_check: None,
+                has_code: None,
                 fresh: true,
             }
         }
@@ -334,6 +345,7 @@ impl Reading {
             detail,
             rotation,
             code_check: None,
+            has_code: None,
             fresh: true,
         }
     }
@@ -347,6 +359,7 @@ impl Reading {
             detail: Some("this PDF needs its password".to_string()),
             rotation,
             code_check: None,
+            has_code: None,
             fresh: true,
         }
     }
@@ -364,6 +377,7 @@ impl Reading {
             detail: Some(detail),
             rotation,
             code_check: None,
+            has_code: None,
             fresh: true,
         }
     }
@@ -373,6 +387,7 @@ fn cached_reading(
     record: Option<metadata::OcrRecord>,
     rotation: Option<i32>,
     code_check: Option<u32>,
+    has_code: Option<bool>,
 ) -> Option<Reading> {
     let record = record?;
     match record.state.as_str() {
@@ -384,6 +399,7 @@ fn cached_reading(
             detail: None,
             rotation,
             code_check,
+            has_code,
             fresh: false,
         }),
         "no_text" => Some(Reading {
@@ -394,11 +410,13 @@ fn cached_reading(
             detail: None,
             rotation,
             code_check,
+            has_code,
             fresh: false,
         }),
         "needs_password" => {
             let mut reading = Reading::needs_password(rotation);
             reading.code_check = code_check;
+            reading.has_code = has_code;
             reading.fresh = false;
             Some(reading)
         }
@@ -416,6 +434,19 @@ fn saved_rotation(vault: &Path, sha256: &str) -> i32 {
 
 /// A saved reading is only reused when it was made in the page's current
 /// direction.
+fn cached_has_code(
+    vault: &Path,
+    sha256: &str,
+    code_check: Option<u32>,
+    record: &metadata::OcrRecord,
+) -> Option<bool> {
+    if code_check == Some(1) && record.text.is_empty() {
+        metadata::read_ocr_has_code(vault, sha256).ok().flatten()
+    } else {
+        None
+    }
+}
+
 fn cached_reading_current(vault: &Path, sha256: &str) -> Option<Reading> {
     let (record, stored_rotation, code_check) = metadata::read_ocr_record_full(vault, sha256)
         .ok()
@@ -423,14 +454,16 @@ fn cached_reading_current(vault: &Path, sha256: &str) -> Option<Reading> {
     if stored_rotation.unwrap_or(0) != saved_rotation(vault, sha256) {
         return None;
     }
-    cached_reading(Some(record), stored_rotation, code_check)
+    let has_code = cached_has_code(vault, sha256, code_check, &record);
+    cached_reading(Some(record), stored_rotation, code_check, has_code)
 }
 
 fn cached_reading_any(vault: &Path, sha256: &str) -> Option<Reading> {
     let (record, stored_rotation, code_check) = metadata::read_ocr_record_full(vault, sha256)
         .ok()
         .flatten()?;
-    cached_reading(Some(record), stored_rotation, code_check)
+    let has_code = cached_has_code(vault, sha256, code_check, &record);
+    cached_reading(Some(record), stored_rotation, code_check, has_code)
 }
 
 fn saved_text_reading(vault: &Path, sha256: &str) -> Option<Reading> {
@@ -453,6 +486,7 @@ fn saved_text_reading(vault: &Path, sha256: &str) -> Option<Reading> {
         detail: None,
         rotation,
         code_check,
+        has_code: None,
         fresh: false,
     })
 }
@@ -1000,19 +1034,18 @@ fn finish_reading(
         },
         _ => reading.clone(),
     };
-    let check_skipped = matches!(check, CodeCheckOutcome::NotChecked)
-        && metadata::code_check_is_current(reading.code_check);
+    let reading_is_current = reading.code_check_is_current();
+    let check_skipped = matches!(check, CodeCheckOutcome::NotChecked) && reading_is_current;
     let existing_has_code = if check_skipped {
         metadata::read_ocr_has_code(&inner.vault, sha256)
             .ok()
             .flatten()
+            .or(reading.has_code)
     } else {
         None
     };
     let check = match check {
-        CodeCheckOutcome::NotChecked if metadata::code_check_is_current(reading.code_check) => {
-            CodeCheckOutcome::Checked(Vec::new())
-        }
+        CodeCheckOutcome::NotChecked if reading_is_current => CodeCheckOutcome::Checked(Vec::new()),
         CodeCheckOutcome::NotChecked if !reading.fresh => {
             let rotation = saved_rotation(&inner.vault, sha256);
             match read_file_capped(&job.path) {
@@ -1035,7 +1068,11 @@ fn finish_reading(
         leave_saved_reading_unseen(inner, job, sha256, "this file could not be checked");
         return false;
     }
-    let code_check = check.mark();
+    let code_check = if check_skipped {
+        reading.code_check
+    } else {
+        check.mark()
+    };
     let has_code = if check_skipped {
         existing_has_code
     } else {
@@ -1056,6 +1093,7 @@ fn finish_reading(
     };
     let mut reading = sanitize_reading(reading, &check);
     reading.code_check = code_check;
+    reading.has_code = has_code;
     let reading = fit_reading_for_save(&reading, code_check, has_code);
     if inner.is_cancelled() {
         return false;
@@ -1533,6 +1571,89 @@ fn line_names_password(line: &str) -> bool {
     compact.contains("password") || compact.contains("passphrase") || compact.contains("passcode")
 }
 
+fn password_name_end(lower: &str) -> Option<usize> {
+    let mut ends: Vec<usize> = Vec::new();
+    for name in ["password", "passphrase", "passcode"] {
+        if let Some(start) = lower.find(name) {
+            ends.push(start + name.len());
+        }
+    }
+    for name in ["pwd", "pw"] {
+        let mut search = 0;
+        while let Some(found) = lower[search..].find(name) {
+            let start = search + found;
+            let end = start + name.len();
+            let before_ok = lower[..start]
+                .chars()
+                .next_back()
+                .is_none_or(|ch| !ch.is_alphanumeric());
+            let after_ok = lower[end..]
+                .chars()
+                .next()
+                .is_none_or(|ch| !ch.is_alphanumeric());
+            if before_ok && after_ok {
+                ends.push(end);
+            }
+            search = end;
+        }
+    }
+    let trimmed_start = lower.len() - lower.trim_start().len();
+    let trimmed = &lower[trimmed_start..];
+    if trimmed.starts_with("pass:")
+        || trimmed.starts_with("pass =")
+        || trimmed.starts_with("pass is")
+    {
+        ends.push(trimmed_start + "pass".len());
+    }
+    ends.into_iter().min()
+}
+
+fn password_line_needs_next(line: &str) -> bool {
+    if !line_names_password(line) {
+        return false;
+    }
+    let trimmed = line.trim();
+    if trimmed.ends_with(':') || trimmed.ends_with('=') {
+        return true;
+    }
+    let lower = line.to_lowercase();
+    let Some(end) = password_name_end(&lower) else {
+        return false;
+    };
+    let rest = lower[end..].trim_start_matches(|ch: char| !ch.is_alphanumeric());
+    let rest = if let Some(after_is) = rest.strip_prefix("is") {
+        if !after_is.starts_with(|ch: char| ch.is_alphanumeric()) {
+            after_is.trim_start_matches(|ch: char| !ch.is_alphanumeric())
+        } else {
+            rest
+        }
+    } else {
+        rest
+    };
+    !rest.chars().any(|ch| ch.is_alphanumeric())
+}
+
+fn drop_password_lines(text: &str) -> String {
+    let mut kept: Vec<&str> = Vec::new();
+    let mut drop_next_non_empty = false;
+    for line in text.split('\n') {
+        if drop_next_non_empty {
+            if line.trim().is_empty() {
+                kept.push(line);
+                continue;
+            }
+            drop_next_non_empty = password_line_needs_next(line);
+            continue;
+        }
+        if line_names_password(line) {
+            drop_next_non_empty = password_line_needs_next(line);
+            continue;
+        }
+        kept.push(line);
+    }
+    kept.join("\n")
+}
+
 fn is_secret_separator(ch: char) -> bool {
     ch.is_whitespace()
         || matches!(
@@ -1713,13 +1834,7 @@ fn finish_wordless_reading(mut reading: Reading) -> Reading {
 }
 
 fn sanitize_reading(mut reading: Reading, check: &CodeCheckOutcome) -> Reading {
-    if matches!(check, CodeCheckOutcome::CouldNotCheck { seen: true, .. }) {
-        reading.state = OcrFileState::Done;
-        reading.state_name = "done";
-        reading.text.clear();
-        reading.detail = None;
-        return finish_wordless_reading(reading);
-    }
+    let unsure = matches!(check, CodeCheckOutcome::CouldNotCheck { seen: true, .. });
     let mut sign_in = false;
     let mut has_wifi = false;
     let mut strict_secrets: Vec<qr::Secret> = Vec::new();
@@ -1741,32 +1856,39 @@ fn sanitize_reading(mut reading: Reading, check: &CodeCheckOutcome) -> Reading {
             strict_secrets.extend(qr::code_secrets(payload));
         }
     }
-    if sign_in {
+    if sign_in || (unsure && qr::mentions_sign_in_secret_sign(&reading.text)) {
         reading.state = OcrFileState::Done;
         reading.state_name = "done";
         reading.text.clear();
         reading.detail = None;
         return finish_wordless_reading(reading);
     }
-    let mut lines: Vec<&str> = Vec::new();
-    for line in reading.text.split('\n') {
-        if line.to_lowercase().contains("otpauth") {
-            continue;
+    let mut text = if unsure {
+        drop_password_lines(&reading.text)
+    } else {
+        let mut lines: Vec<&str> = Vec::new();
+        for line in reading.text.split('\n') {
+            if line.to_lowercase().contains("otpauth") {
+                continue;
+            }
+            if has_wifi && line_names_password(line) {
+                continue;
+            }
+            lines.push(line);
         }
-        if has_wifi && line_names_password(line) {
-            continue;
-        }
-        lines.push(line);
-    }
-    let mut text = lines.join("\n");
+        lines.join("\n")
+    };
     for secret in &strict_secrets {
         text = remove_secret_occurrences_strict(&text, secret.expose());
     }
     for secret in &payment_secrets {
         text = remove_secret_occurrences(&text, secret.expose());
     }
-    if text != reading.text || has_wifi || !strict_secrets.is_empty() || !payment_secrets.is_empty()
-    {
+    let collapse = has_wifi
+        || !strict_secrets.is_empty()
+        || !payment_secrets.is_empty()
+        || (!unsure && text != reading.text);
+    if collapse {
         let cleaned: Vec<&str> = text
             .split('\n')
             .filter(|line| !line.trim().is_empty())
@@ -1865,10 +1987,7 @@ fn process_job(inner: &Inner, job: &Job, observed_hash: &Mutex<Option<String>>) 
         None
     } else {
         cached_reading_current(&inner.vault, &sha256)
-            .filter(|cached| {
-                cached.state != OcrFileState::NoText
-                    || metadata::code_check_is_current(cached.code_check)
-            })
+            .filter(|cached| cached.state != OcrFileState::NoText || cached.code_check_is_current())
             .or_else(|| {
                 if job.keep_state {
                     saved_text_reading_current(&inner.vault, &sha256)
@@ -1887,7 +2006,7 @@ fn process_job(inner: &Inner, job: &Job, observed_hash: &Mutex<Option<String>>) 
     } else if let Some(Err(error)) = candidate_outcome {
         Err(error)
     } else if let Some(cached) = cached {
-        code_check = if metadata::code_check_is_current(cached.code_check) {
+        code_check = if cached.code_check_is_current() {
             CodeCheckOutcome::NotChecked
         } else {
             check_codes_in_bytes(&bytes, rotation)
@@ -2148,7 +2267,7 @@ fn run_unmarked_scan(inner: &Arc<Inner>) {
     let mut jobs = Vec::new();
     let mut marks = Vec::new();
     let current_version = i64::from(metadata::OCR_CODE_CHECK_VERSION);
-    for row in rows {
+    for (row, has_words) in rows {
         if !seen_hashes.insert(row.sha256.clone()) {
             continue;
         }
@@ -2178,15 +2297,22 @@ fn run_unmarked_scan(inner: &Arc<Inner>) {
                 let version = 0i64;
                 let fingerprint = stamp.unwrap_or((0, 0));
                 (
-                    !metadata::code_check_is_current(Some(0)),
+                    !metadata::code_check_is_current_for(Some(0), has_words, None),
                     version,
                     fingerprint,
                 )
             }
             metadata::OcrRecordMark::Checked(version) => {
                 let fingerprint = stamp.unwrap_or((0, 0));
+                let has_code = if stable && version == 1 && !has_words {
+                    metadata::read_ocr_has_code(&inner.vault, &row.sha256)
+                        .ok()
+                        .flatten()
+                } else {
+                    None
+                };
                 (
-                    !metadata::code_check_is_current(Some(version)),
+                    !metadata::code_check_is_current_for(Some(version), has_words, has_code),
                     i64::from(version),
                     fingerprint,
                 )
@@ -2709,7 +2835,7 @@ impl OcrQueue {
         for row in rows {
             let path = self.inner.vault.join(&row.vault_rel_path);
             if let Some(original) = cached_reading_current(&self.inner.vault, &row.sha256) {
-                if !metadata::code_check_is_current(original.code_check) {
+                if !original.code_check_is_current() {
                     background_checks += 1;
                     continue;
                 }
