@@ -8525,6 +8525,65 @@ fn read_total_inner(text: &str, kind: DocumentKind, context: &ReadContext<'_>) -
         }
         let mut parsed_amount = parsed[selected].0;
         let mut chosen_kind = parsed[selected].1;
+        let mut zero_balance_positive_doubt = false;
+        let mut replaced_zero_with_positive = false;
+        if parsed_amount.minor_units == 0
+            && matches!(
+                kind,
+                DocumentKind::Receipt | DocumentKind::Bill | DocumentKind::Invoice
+            )
+        {
+            let mut positive: Vec<(&LabeledCandidate, ParsedAmount)> = labeled
+                .iter()
+                .filter(|candidate| {
+                    matches!(
+                        candidate.kind,
+                        LabelKind::TotalCharged
+                            | LabelKind::Total
+                            | LabelKind::AmountPaid
+                            | LabelKind::Received
+                            | LabelKind::Payment
+                            | LabelKind::Amount
+                    )
+                })
+                .filter_map(|candidate| {
+                    parse_with_style(&candidate.raw.numeric, parse_code, exponent, style)
+                        .ok()
+                        .filter(|amount| amount.minor_units > 0)
+                        .map(|amount| (candidate, amount))
+                })
+                .collect();
+            if !positive.is_empty() {
+                let mut distinct_values: Vec<i64> = positive
+                    .iter()
+                    .map(|(_, amount)| amount.minor_units)
+                    .collect();
+                distinct_values.sort_unstable();
+                distinct_values.dedup();
+                let top_priority = positive
+                    .iter()
+                    .map(|(candidate, _)| candidate.kind.priority_for(kind))
+                    .max()
+                    .unwrap_or(0);
+                positive.retain(|(candidate, _)| candidate.kind.priority_for(kind) == top_priority);
+                positive.sort_by_key(|(candidate, _)| {
+                    (
+                        candidate.needs_check,
+                        candidate.line_index,
+                        candidate.token_index,
+                    )
+                });
+                let (candidate, amount) = positive[0];
+                best = vec![candidate];
+                parsed_amount = amount;
+                chosen_kind = candidate.kind;
+                replaced_zero_with_positive = true;
+                zero_balance_positive_doubt = distinct_values.len() > 1
+                    || candidate.needs_check
+                    || amount.needs_check
+                    || matches!(chosen_kind, LabelKind::Payment | LabelKind::Amount);
+            }
+        }
         let mut amount_due_with_fee = false;
         if chosen_kind == LabelKind::AmountDue {
             if let Some(fee) = service_fee_amount(&infos, parse_code, exponent, style) {
@@ -8878,7 +8937,8 @@ fn read_total_inner(text: &str, kind: DocumentKind, context: &ReadContext<'_>) -
                 })
             });
         let paid_on_bill = matches!(kind, DocumentKind::Bill | DocumentKind::Invoice)
-            && chosen_kind == LabelKind::AmountPaid;
+            && chosen_kind == LabelKind::AmountPaid
+            && !replaced_zero_with_positive;
         let total_with_deposit = chosen_kind == LabelKind::Total
             && infos.iter().enumerate().any(|(line_index, info)| {
                 line_index > chosen_line_index
@@ -8940,7 +9000,8 @@ fn read_total_inner(text: &str, kind: DocumentKind, context: &ReadContext<'_>) -
                 || part_payment_bigger_balance
                 || statement_minimum_ambiguity
                 || refund_after_total
-                || (total_with_deposit && deposit_ambiguity),
+                || (total_with_deposit && deposit_ambiguity)
+                || zero_balance_positive_doubt,
             currency_is_guess: if currency_unknown {
                 false
             } else {

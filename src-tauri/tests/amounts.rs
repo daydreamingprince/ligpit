@@ -4240,3 +4240,143 @@ fn a_total_in_money_is_still_read_when_its_line_also_names_a_unit() {
     let power = read_receipt("TOTAL KWH CHARGES PHP 2,500.00");
     assert_eq!(power.total_minor, Some(250000));
 }
+
+const EXAMPLE_A: &str = "\
+OFFICIAL RECEIPT
+GARDEN CARE, DESIGN & MAINTENANCE
+PAYMENT CONFIRMED
+PAID IN FULL
+RECEIVED FROM
+Sample Hills Homeowners Assoc., Inc.
+ISSUED BY
+Dalisay M. Halimbawa
+Lead Gardener
+Receipt no.
+OR-SH-20261013
+Billing period
+October 2026
+Payment method
+GCash
+Date paid
+OCTOBER-13-2026
+Ref: 1000 200 300400
+DESCRIPTION RATE STATUS AMOUNT
+Lawn Design & Updates
+Standard No Charge ₱0.00
+Tools & Storage
+Garden Plan Included ₱0.00
+Monthly Garden Care
+Monthly Paid ₱2,500.00
+Total Amount Paid: ₱2,500.00
+Balance Due: ₱0.00
+AUTHORIZED SIGNATURE
+Dalisay M. Halimbawa
+Lead Gardener";
+
+#[test]
+fn example_a_receipt_with_zero_balance_is_still_a_payment() {
+    let reading = read_total(EXAMPLE_A, DocumentKind::Receipt, &ReadContext::default());
+    assert_eq!(reading.total_minor, Some(250000));
+    assert_eq!(reading.currency.as_deref(), Some("PHP"));
+    assert_eq!(reading.money_direction, Some(MoneyDirection::Out));
+    assert!(!reading.amount_needs_check);
+}
+
+#[test]
+fn positive_totals_are_payments_beside_zero_balances_and_zero_lines() {
+    let cases = [
+        (
+            DocumentKind::Receipt,
+            "OFFICIAL RECEIPT\nGARDEN SHOP\n\
+             DESCRIPTION AMOUNT STATUS RATE\n\
+             Lawn Design & Updates ₱2,500.00 Monthly Paid\n\
+             Tools & Storage ₱0.00 Garden Plan Included\n\
+             Trim & Clean ₱0.00 Standard No Charge\n\
+             balance due: php 0.00\n\
+             total amount paid: php 2,500.00",
+            250000,
+        ),
+        (
+            DocumentKind::Receipt,
+            "CERTIFICATE OF WARRANTY\nSAMPLE LAMP\n\
+             Product: Desk Lamp Model DL-26\n\
+             TOTAL AMOUNT PAID: PHP 2,500.00\n\
+             BALANCE DUE: PHP 0.00\n\
+             No Charge PHP 0.00\nWaived PHP 0.00\nIncluded PHP 0.00",
+            250000,
+        ),
+        (
+            DocumentKind::Bill,
+            "SERVICE BILL\nSAMPLE OFFICE\n\
+             Monthly Garden Care PHP 1,200.00\n\
+             Waived PHP 0.00\nIncluded PHP 0.00\n\
+             Total: PHP 1,200.00\n\
+             Balance due: PHP 0.00\nPAID",
+            120000,
+        ),
+        (
+            DocumentKind::Invoice,
+            "INVOICE\nSAMPLE TRADING\n\
+             TOTAL AMOUNT DUE: PHP 0.00\n\
+             TOTAL AMOUNT PAID: PHP 2,500.00\n\
+             Standard No Charge PHP 0.00",
+            250000,
+        ),
+    ];
+    for (kind, text, want) in cases {
+        let got = read_total(text, kind, &php_ctx());
+        assert_eq!(got.total_minor, Some(want), "text {text:?}");
+        assert_eq!(got.currency.as_deref(), Some("PHP"), "text {text:?}");
+        assert_eq!(
+            got.money_direction,
+            Some(MoneyDirection::Out),
+            "text {text:?}"
+        );
+        assert!(!got.amount_needs_check, "text {text:?} got {got:?}");
+    }
+}
+
+#[test]
+fn conflicting_positive_totals_beside_zero_balance_keep_an_amount_and_ask() {
+    let got = read_total(
+        "OFFICIAL RECEIPT\nSAMPLE SHOP\n\
+         Total Charges: PHP 1,500.00\n\
+         Total Amount Paid: PHP 1,200.00\n\
+         Balance Due: PHP 0.00",
+        DocumentKind::Receipt,
+        &php_ctx(),
+    );
+    assert!(
+        matches!(got.total_minor, Some(value) if value == 120000 || value == 150000),
+        "got {got:?}"
+    );
+    assert_eq!(got.money_direction, Some(MoneyDirection::Out));
+    assert!(got.amount_needs_check);
+}
+
+#[test]
+fn free_quoted_and_unpaid_papers_keep_their_not_payment_answer() {
+    let discounted = read_total(
+        "SAMPLE CLINIC\nConsultation 500.00\n100% Discount -500.00\nTOTAL PHP 0.00",
+        DocumentKind::Receipt,
+        &php_ctx(),
+    );
+    assert_eq!(discounted.total_minor, Some(0));
+    assert_eq!(discounted.money_direction, Some(MoneyDirection::NotPayment));
+
+    let quote = read_total(
+        "MALAYA TRADING\nQUOTATION - NOT AN INVOICE\nTotal Quote PHP 5,000.00\nBalance Due PHP 0.00",
+        DocumentKind::Receipt,
+        &php_ctx(),
+    );
+    assert_eq!(quote.total_minor, None);
+    assert_eq!(quote.money_direction, Some(MoneyDirection::NotPayment));
+
+    let pending = read_total(
+        "SAMPLE SHOP\nINVOICE\nTotal Amount Paid: PHP 2,500.00\nBalance Due: PHP 0.00\nNot yet paid",
+        DocumentKind::Invoice,
+        &php_ctx(),
+    );
+    assert_eq!(pending.total_minor, None);
+    assert_eq!(pending.money_direction, Some(MoneyDirection::NotPayment));
+}
