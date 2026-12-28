@@ -9304,3 +9304,146 @@ fn french_portuguese_and_japanese_duration_words_make_end_dates() {
         Some(d(2024, 10, 8))
     );
 }
+
+#[test]
+fn issuer_labels_name_the_shop_beside_recipient_labels() {
+    let issued = checked_suggest(input(
+        "scan.jpg",
+        "OFFICIAL RECEIPT\n\
+         Date paid: 13 October 2026\n\
+         ISSUED BY\n\
+         Dalisay M. Halimbawa\n\
+         Lead Gardener\n\
+         Total Amount Paid: ₱2,500.00\n\
+         Balance Due: ₱0.00\n",
+    ));
+    assert_eq!(issued.store.as_deref(), Some("Dalisay M. Halimbawa"));
+
+    let billed = checked_suggest(input(
+        "scan.jpg",
+        "INVOICE\n\
+         billed by: Garden Care Services\n\
+         Bill To: Sample Hills Homeowners\n\
+         Date: 13 October 2026\n\
+         Total Due: ₱2,500.00\n",
+    ));
+    assert_eq!(billed.store.as_deref(), Some("Garden Care Services"));
+
+    let sold = checked_suggest(input(
+        "scan.jpg",
+        "SALES INVOICE\n\
+         SOLD BY\n\
+         Garden Care Services\n\
+         Design and garden maintenance\n\
+         Date: 13 October 2026\n\
+         Total: ₱2,500.00\n",
+    ));
+    assert_eq!(sold.store.as_deref(), Some("Garden Care Services"));
+
+    let received = checked_suggest(input(
+        "scan.jpg",
+        "RECEIPT\n\
+         Date: 13 October 2026\n\
+         received by: Dalisay M. Halimbawa\n\
+         Total: ₱450.00\n",
+    ));
+    assert_eq!(received.store.as_deref(), Some("Dalisay M. Halimbawa"));
+
+    let from = checked_suggest(input(
+        "scan.jpg",
+        "INVOICE\n\
+         FROM\n\
+         Garden Care Services\n\
+         Landscaping and garden maintenance\n\
+         BILLED TO\n\
+         Sample Hills Homeowners\n\
+         Date: 13 October 2026\n\
+         Total Due: ₱2,500.00\n",
+    ));
+    assert_eq!(from.store.as_deref(), Some("Garden Care Services"));
+
+    let from_colon = checked_suggest(input(
+        "scan.jpg",
+        "INVOICE\n\
+         from: Garden Care Services\n\
+         BILL TO: Sample Hills Homeowners\n\
+         Date: 13 October 2026\n\
+         Total Due: ₱2,500.00\n",
+    ));
+    assert_eq!(from_colon.store.as_deref(), Some("Garden Care Services"));
+}
+
+#[test]
+fn recipient_labels_are_never_the_shop_and_a_real_heading_beats_received_by() {
+    for label in [
+        "BILLED TO",
+        "BILL TO",
+        "SOLD TO",
+        "RECEIVED FROM",
+        "SHIP TO",
+        "CUSTOMER",
+    ] {
+        let text = format!(
+            "STATEMENT OF ACCOUNT\n\
+             {label}\n\
+             Sample Hills Homeowners\n\
+             123 Garden Street, Sample City\n\
+             Date: 13 October 2026\n\
+             Amount Due: ₱2,500.00\n"
+        );
+        let got = checked_suggest(input("scan.jpg", &text));
+        assert_eq!(
+            got.store, None,
+            "recipient label {label} became store {:?}",
+            got.store
+        );
+    }
+    for label in [
+        "BILLED TO",
+        "BILL TO",
+        "SOLD TO",
+        "RECEIVED FROM",
+        "SHIP TO",
+        "CUSTOMER",
+    ] {
+        let text = format!(
+            "STATEMENT OF ACCOUNT\n\
+             {label}: Sample Hills Homeowners\n\
+             123 Garden Street, Sample City\n\
+             Date: 13 October 2026\n\
+             Amount Due: ₱2,500.00\n"
+        );
+        let got = checked_suggest(input("scan.jpg", &text));
+        assert_eq!(
+            got.store, None,
+            "same-line recipient label {label} became store {:?}",
+            got.store
+        );
+    }
+
+    let bill_received = checked_suggest(input(
+        "scan.jpg",
+        "STATEMENT OF ACCOUNT\n\
+         Statement Date: 13 October 2026\n\
+         Received By\n\
+         Ana Clerk\n\
+         Amount Due: ₱1,000.00\n",
+    ));
+    assert_eq!(bill_received.store, None);
+
+    let real_heading = checked_suggest(input(
+        "scan.jpg",
+        "CASA BUENO SUPERMARKET\n\
+         Brgy. Masaya, Sample City\n\
+         VAT REG TIN 000-123-456-000\n\
+         SALES INVOICE\n\
+         Date: 04 November 2026\n\
+         Orange Juice 120.00\n\
+         Total: ₱120.00\n\
+         Received by: Ana Clerk\n",
+    ));
+    assert_eq!(
+        real_heading.store.as_deref(),
+        Some("Casa Bueno Supermarket")
+    );
+}

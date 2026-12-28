@@ -4712,17 +4712,36 @@ fn reminder_kind(doc_kind: DocKind) -> ReminderKind {
 // ---------------------------------------------------------------------------
 
 static STORE_LABEL_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?im)^[ \t]*(?:merchant|store|shop|supplier|biller|issuer|issued[ \t]+by|provider|company|landlord|lessor|school|clinic|hospital|laboratory|lab|office|from)[ \t]*[:\-][ \t]*([^\r\n]{1,100})$")
+    Regex::new(r"(?im)^[ \t]*(?:merchant|store|shop|supplier|biller|issuer|provider|company|landlord|lessor|school|clinic|hospital|laboratory|lab|office)[ \t]*[:\-][ \t]*([^\r\n]{1,100})$")
         .expect("store label regex should compile")
 });
 
-static STORE_LABEL_WITHOUT_FROM_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?im)^[ \t]*(?:merchant|store|shop|supplier|biller|issuer|issued[ \t]+by|provider|company|landlord|lessor|school|clinic|hospital|laboratory|lab|office)[ \t]*[:\-][ \t]*([^\r\n]{1,100})$")
-        .expect("store label without from regex should compile")
+static ISSUER_LABEL_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)^[ \t]*(issued[ \t]+by|billed[ \t]+by|sold[ \t]+by|received[ \t]+by|from)(?:[ \t]*[:\-][ \t]*(.*)|[ \t]*)$")
+        .expect("issuer label regex should compile")
 });
 
-static TO_LINE_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?im)^[ \t]*to[ \t]*[:\-][ \t]*\S").expect("to line regex should compile")
+static RECIPIENT_LABEL_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)^[ \t]*(billed[ \t]+to|bill[ \t]+to|sold[ \t]+to|received[ \t]+from|ship(?:ped)?[ \t]+to|deliver(?:ed)?[ \t]+to|customer|to)(?:[ \t]*[:\-][ \t]*(.*)|[ \t]*)$")
+        .expect("recipient label regex should compile")
+});
+
+static TO_SPACE_LINE_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)^[ \t]*to[ \t]+[^:\-]").expect("to space line regex should compile")
+});
+
+static FROM_SPACE_LINE_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)^[ \t]*from[ \t]+[^:\-]").expect("from space line regex should compile")
+});
+
+static LETTERHEAD_ADDRESS_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)\b(?:brgy\.?|barangay|purok|sitio|street|st\.?|road|rd\.?|avenue|ave\.?|lane|drive|boulevard|blvd\.?|city|province|municipality)\b")
+        .expect("letterhead address regex should compile")
+});
+
+static LETTERHEAD_TIN_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)\b(?:vat[ \t]*(?:reg\.?|registered)?[ \t]*tin|tin|tax[ \t]+identification[ \t]+number)\b[ \t:.-]*[0-9]")
+        .expect("letterhead tin regex should compile")
 });
 
 static PARTY_STORE_LABEL_RE: LazyLock<Regex> = LazyLock::new(|| {
@@ -10322,15 +10341,249 @@ fn collect_labeled_values(
     }
 }
 
+fn looks_like_transfer_page(text: &str) -> bool {
+    let lower = text.to_ascii_lowercase();
+    const MARKERS: &[&str] = &[
+        "express send",
+        "payment sent",
+        "bank transfer",
+        "fund transfer",
+        "money transfer",
+        "wire transfer",
+        "send money",
+        "you sent",
+        "transfer to",
+        "transfer receipt",
+        "transfer confirmation",
+        "instapay",
+        "pesonet",
+    ];
+    if MARKERS.iter().any(|marker| lower.contains(marker)) {
+        return true;
+    }
+    let has_to = text.lines().any(|line| {
+        let trimmed = line.trim();
+        let bare_to_label = RECIPIENT_LABEL_RE
+            .captures(trimmed)
+            .and_then(|caps| caps.get(1))
+            .map(|label| label.as_str().eq_ignore_ascii_case("to"))
+            .unwrap_or(false);
+        bare_to_label || TO_SPACE_LINE_RE.is_match(trimmed)
+    });
+    let has_from = text.lines().any(|line| {
+        let trimmed = line.trim();
+        ISSUER_LABEL_RE.is_match(trimmed) || FROM_SPACE_LINE_RE.is_match(trimmed)
+    });
+    has_to
+        && has_from
+        && !lower.contains("invoice")
+        && !lower.contains("receipt")
+        && !lower.contains("statement")
+        && !lower.contains("bill")
+}
+
+fn has_letterhead_identity(text: &str) -> bool {
+    let non_empty: Vec<&str> = text
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .take(12)
+        .collect();
+    let heading_index = non_empty.iter().take(3).position(|line| {
+        if line.chars().count() > MAX_LINE_CHARS
+            || line.contains(':')
+            || line.contains(',')
+            || line.chars().any(|ch| ch.is_ascii_digit())
+            || is_document_title_line(line)
+            || line_is_non_store_line(line)
+            || looks_like_sentence(line)
+            || GENERIC_FIELD_LINE_RE.is_match(line)
+            || line_is_mostly_date(line)
+            || looks_like_address_line(line)
+        {
+            return false;
+        }
+        let alpha_count = line.chars().filter(|ch| ch.is_alphabetic()).count();
+        let words = line.split_whitespace().count();
+        alpha_count >= 3
+            && words <= 8
+            && (is_all_uppercase_heading(line) || STORE_HEADING_RE.is_match(line))
+    });
+    let Some(heading_index) = heading_index else {
+        return false;
+    };
+    non_empty
+        .iter()
+        .skip(heading_index + 1)
+        .take(5)
+        .any(|line| {
+            LETTERHEAD_TIN_RE.is_match(line)
+                || looks_like_address_line(line)
+                || LETTERHEAD_ADDRESS_RE.is_match(line)
+        })
+}
+
+fn heading_label_boundary(line: &str) -> bool {
+    let trimmed = line.trim();
+    trimmed.is_empty()
+        || GENERIC_FIELD_LINE_RE.is_match(trimmed)
+        || FIELD_START_RE.is_match(trimmed)
+        || is_document_title_line(trimmed)
+        || PAGE_HEADER_RE.is_match(trimmed)
+        || line_is_mostly_date(trimmed)
+        || line_is_summary_only(trimmed)
+        || ISSUER_LABEL_RE.is_match(trimmed)
+        || RECIPIENT_LABEL_RE.is_match(trimmed)
+        || TO_SPACE_LINE_RE.is_match(trimmed)
+}
+
+fn looks_like_recipient_detail(line: &str) -> bool {
+    let trimmed = line.trim();
+    let lower = trimmed.to_ascii_lowercase();
+    looks_like_address_line(trimmed)
+        || LETTERHEAD_ADDRESS_RE.is_match(trimmed)
+        || trimmed.chars().any(|ch| ch.is_ascii_digit())
+        || trimmed.contains(',')
+        || lower.contains("tel")
+        || lower.contains("phone")
+        || trimmed.contains('@')
+}
+
+fn label_skips_for_heading(lines: &[&str]) -> Vec<bool> {
+    let mut skip = vec![false; lines.len()];
+    let mut index = 0;
+    while index < lines.len() {
+        let trimmed = lines[index].trim();
+        if trimmed.is_empty() {
+            index += 1;
+            continue;
+        }
+        let recipient = RECIPIENT_LABEL_RE.captures(trimmed);
+        let to_space = TO_SPACE_LINE_RE.is_match(trimmed);
+        let issuer = ISSUER_LABEL_RE.captures(trimmed);
+        if recipient.is_none() && !to_space && issuer.is_none() {
+            index += 1;
+            continue;
+        }
+        skip[index] = true;
+        let standalone = recipient
+            .as_ref()
+            .map(|caps| {
+                caps.get(2)
+                    .is_none_or(|value| value.as_str().trim().is_empty())
+            })
+            .or_else(|| {
+                issuer.as_ref().map(|caps| {
+                    caps.get(2)
+                        .is_none_or(|value| value.as_str().trim().is_empty())
+                })
+            })
+            .unwrap_or(false);
+        if standalone && !to_space {
+            let mut next = index + 1;
+            while next < lines.len() && lines[next].trim().is_empty() {
+                next += 1;
+            }
+            if next < lines.len() {
+                let candidate = lines[next].trim();
+                if !heading_label_boundary(candidate) {
+                    skip[next] = true;
+                    let mut detail = next + 1;
+                    while detail < lines.len() {
+                        let line = lines[detail].trim();
+                        if line.is_empty()
+                            || heading_label_boundary(line)
+                            || !looks_like_recipient_detail(line)
+                        {
+                            break;
+                        }
+                        skip[detail] = true;
+                        detail += 1;
+                    }
+                }
+            }
+        }
+        index += 1;
+    }
+    skip
+}
+
+fn next_issuer_value_line(lines: &[&str], start: usize) -> Option<String> {
+    let trimmed = lines.get(start)?.trim();
+    if trimmed.is_empty() || heading_label_boundary(trimmed) || looks_like_address_line(trimmed) {
+        return None;
+    }
+    Some(trimmed.to_string())
+}
+
+fn collect_issuer_label(text: &str, doc_kind: DocKind) -> ExtractedField {
+    if doc_kind == DocKind::Unknown {
+        return ExtractedField {
+            value: None,
+            conflict: false,
+        };
+    }
+    let ignore_received = has_letterhead_identity(text);
+    let transfer = looks_like_transfer_page(text);
+    let lines: Vec<&str> = text.lines().collect();
+    let mut values: Vec<String> = Vec::new();
+    for (index, line) in lines.iter().enumerate() {
+        let trimmed = line.trim();
+        let Some(caps) = ISSUER_LABEL_RE.captures(trimmed) else {
+            continue;
+        };
+        let label = caps
+            .get(1)
+            .map(|found| found.as_str().to_ascii_lowercase())
+            .unwrap_or_default();
+        let allowed = match label.as_str() {
+            "received by" => doc_kind == DocKind::Receipt && !ignore_received,
+            "from" => !transfer,
+            _ => true,
+        };
+        if !allowed {
+            continue;
+        }
+        let inline = caps.get(2).map(|found| found.as_str().trim()).unwrap_or("");
+        let raw = if inline.is_empty() {
+            match next_issuer_value_line(&lines, index + 1) {
+                Some(value) => value,
+                None => continue,
+            }
+        } else {
+            inline.to_string()
+        };
+        if heading_label_boundary(&raw) || looks_like_address_line(&raw) {
+            continue;
+        }
+        let Some(cleaned) = clean_store_value(&raw, MAX_STORE_CHARS) else {
+            continue;
+        };
+        let already = values
+            .iter()
+            .any(|existing| existing.to_lowercase() == cleaned.to_lowercase());
+        if !already {
+            values.push(cleaned);
+        }
+    }
+    let conflict = values.len() > 1;
+    ExtractedField {
+        value: values.into_iter().next(),
+        conflict,
+    }
+}
+
 fn extract_store(text: &str, doc_kind: DocKind) -> ExtractedField {
     if doc_kind != DocKind::Unknown {
-        let store_labels = if TO_LINE_RE.is_match(text) {
-            &STORE_LABEL_WITHOUT_FROM_RE
-        } else {
-            &STORE_LABEL_RE
-        };
+        let issuer = collect_issuer_label(text, doc_kind);
+        if let Some(value) = issuer.value {
+            return ExtractedField {
+                value: finish_store_name(&value, text, true),
+                conflict: issuer.conflict,
+            };
+        }
         let labeled =
-            collect_labeled_values(text, store_labels, clean_store_value, MAX_STORE_CHARS);
+            collect_labeled_values(text, &STORE_LABEL_RE, clean_store_value, MAX_STORE_CHARS);
         if let Some(value) = labeled.value {
             return ExtractedField {
                 value: finish_store_name(&value, text, true),
@@ -10503,6 +10756,7 @@ fn heading_store(text: &str, doc_kind: DocKind) -> Option<String> {
     let mut non_empty = 0usize;
     let non_payment_doc = document_has_non_payment_title(text);
     let lines: Vec<&str> = text.lines().collect();
+    let label_skips = label_skips_for_heading(&lines);
     for (index, line) in lines.iter().enumerate() {
         let trimmed = heading_store_line(line);
         if trimmed.is_empty() || is_placeholder_line(trimmed) {
@@ -10517,6 +10771,9 @@ fn heading_store(text: &str, doc_kind: DocKind) -> Option<String> {
         non_empty += 1;
         if non_empty > 32 {
             break;
+        }
+        if label_skips.get(index).copied().unwrap_or(false) {
+            continue;
         }
         if trimmed.chars().count() > MAX_LINE_CHARS {
             continue;
