@@ -31,6 +31,7 @@ Two big things are new: send a photo from your phone, and work with the pages of
 ### Repairs
 
 - Receipts with an empty "ID No" line, common in the Philippines, are now recognised as receipts.
+- On a Mac, if a photo seems to have no words, Ligpit reads it again before it says so.
 - Filing no longer waits while Ligpit builds its list of papers again.
 - Papers added while that list is being built are no longer missed.
 - With very large text, the ? button at the top is no longer blank.

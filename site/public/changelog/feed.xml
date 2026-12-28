@@ -36,6 +36,7 @@
 &lt;h3&gt;Repairs&lt;/h3&gt;
 &lt;ul&gt;
 &lt;li&gt;Receipts with an empty &amp;quot;ID No&amp;quot; line, common in the Philippines, are now recognised as receipts.&lt;/li&gt;
+&lt;li&gt;On a Mac, if a photo seems to have no words, Ligpit reads it again before it says so.&lt;/li&gt;
 &lt;li&gt;Filing no longer waits while Ligpit builds its list of papers again.&lt;/li&gt;
 &lt;li&gt;Papers added while that list is being built are no longer missed.&lt;/li&gt;
 &lt;li&gt;With very large text, the ? button at the top is no longer blank.&lt;/li&gt;
