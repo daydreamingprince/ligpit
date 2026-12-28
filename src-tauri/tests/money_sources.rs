@@ -59,7 +59,8 @@ fn write_stores_sorted_direct_and_transitive_sources_and_read_accepts_any_order(
     let other = sha(3);
     let copy_two = sha(4);
 
-    money_sources::write(&vault, &copy_one, &[original.clone()]).expect("first source record");
+    money_sources::write(&vault, &copy_one, std::slice::from_ref(&original))
+        .expect("first source record");
     money_sources::write(
         &vault,
         &copy_two,
@@ -134,10 +135,10 @@ fn a_cycle_between_saved_records_ends_and_lists_each_source_once() {
     let a = sha(10);
     let b = sha(11);
     let made = sha(12);
-    write_raw(&vault, &a, &json_for(&a, &[b.clone()], 1));
-    write_raw(&vault, &b, &json_for(&b, &[a.clone()], 1));
+    write_raw(&vault, &a, &json_for(&a, std::slice::from_ref(&b), 1));
+    write_raw(&vault, &b, &json_for(&b, std::slice::from_ref(&a), 1));
 
-    money_sources::write(&vault, &made, &[a.clone()]).expect("cycle does not hang");
+    money_sources::write(&vault, &made, std::slice::from_ref(&a)).expect("cycle does not hang");
     let record = money_sources::read(&vault, &made)
         .expect("read")
         .expect("record");
@@ -157,7 +158,7 @@ fn write_rejects_bad_hashes_empty_sources_and_limits_size() {
         Err(SourceError::InvalidField { .. })
     ));
     assert!(matches!(
-        money_sources::write(&vault, &made, &[made.clone()]),
+        money_sources::write(&vault, &made, std::slice::from_ref(&made)),
         Err(SourceError::InvalidField { .. })
     ));
     assert!(matches!(
@@ -165,7 +166,7 @@ fn write_rejects_bad_hashes_empty_sources_and_limits_size() {
         Err(SourceError::InvalidHash)
     ));
     assert!(matches!(
-        money_sources::write(&vault, "bad", &[source.clone()]),
+        money_sources::write(&vault, "bad", std::slice::from_ref(&source)),
         Err(SourceError::InvalidHash)
     ));
     assert!(!money_sources::record_path(&vault, &made).exists());
@@ -226,10 +227,14 @@ fn damaged_newer_unknown_and_mismatched_records_are_reported_not_used() {
         ),
         (
             "wrong file name hash",
-            json_for(&sha(32), &[source.clone()], 1),
+            json_for(&sha(32), std::slice::from_ref(&source), 1),
             2,
         ),
-        ("newer version", json_for(&made, &[source.clone()], 2), 3),
+        (
+            "newer version",
+            json_for(&made, std::slice::from_ref(&source), 2),
+            3,
+        ),
     ];
     for (label, bytes, kind) in cases {
         write_raw(&vault, &made, &bytes);
@@ -265,7 +270,7 @@ fn links_and_non_files_are_refused_even_when_reading() {
             Err(SourceError::Link { .. })
         ));
         assert!(matches!(
-            money_sources::write(&vault, &made, &[source.clone()]),
+            money_sources::write(&vault, &made, std::slice::from_ref(&source)),
             Err(SourceError::Link { .. })
         ));
     }
@@ -278,7 +283,7 @@ fn remove_only_drops_valid_records_and_trash_take_restore_a_round_trip_keeps_dam
     let (_temp, vault) = temp("trash");
     let made = sha(50);
     let source = sha(51);
-    money_sources::write(&vault, &made, &[source.clone()]).expect("write");
+    money_sources::write(&vault, &made, std::slice::from_ref(&source)).expect("write");
     let path = money_sources::record_path(&vault, &made);
     let written = fs::read(&path).unwrap();
 
@@ -300,7 +305,10 @@ fn remove_only_drops_valid_records_and_trash_take_restore_a_round_trip_keeps_dam
 
     // Damaged and newer records are not removed as valid records, but Trash
     // takes and restores their exact bytes.
-    for bytes in [b"{".to_vec(), json_for(&made, &[source.clone()], 7)] {
+    for bytes in [
+        b"{".to_vec(),
+        json_for(&made, std::slice::from_ref(&source), 7),
+    ] {
         write_raw(&vault, &made, &bytes);
         assert!(money_sources::remove(&vault, &made).is_err());
         assert_eq!(fs::read(&path).unwrap(), bytes);
@@ -321,7 +329,7 @@ fn a_failed_replace_keeps_the_old_record_and_leaves_no_partial_new_one() {
     let made = sha(60);
     let old = sha(61);
     let new = sha(62);
-    money_sources::write(&vault, &made, &[old.clone()]).expect("old record");
+    money_sources::write(&vault, &made, std::slice::from_ref(&old)).expect("old record");
     let path = money_sources::record_path(&vault, &made);
     let before = fs::read(&path).unwrap();
     {

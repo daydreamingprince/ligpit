@@ -849,6 +849,9 @@ pub(crate) struct ShownName {
     pub(crate) shelf: Option<String>,
 }
 
+/// Exact bytes of shared money, QR and source records borrowed back from another removed copy.
+pub(crate) type BorrowedRecordBytes = (Option<Vec<u8>>, Option<Vec<u8>>, Option<Vec<u8>>);
+
 pub(crate) struct Inner {
     session: Option<Arc<VaultSession>>,
     status: VaultStatus,
@@ -2233,7 +2236,7 @@ impl AppState {
         vault_root: &Path,
         sha256: &str,
         except_id: i64,
-    ) -> (Option<Vec<u8>>, Option<Vec<u8>>, Option<Vec<u8>>) {
+    ) -> BorrowedRecordBytes {
         let inner = self
             .inner
             .lock()

@@ -1042,7 +1042,7 @@ fn two_copies_of_a_missing_original_count_once_together() {
     let count_id = assert_same_double(&after, &ids, "Made from the same paper.");
     assert!(ids.contains(&count_id));
     assert!(
-        after.papers.iter().all(|paper| countable(paper)),
+        after.papers.iter().all(countable),
         "both copies are countable: {:?}",
         after.papers
     );
