@@ -571,7 +571,7 @@ fn marks_seen_but_unreadable_clears_saved_words_like_a_secret() {
     let id = result.id.expect("id");
     assert!(state.wait_until_ocr_idle(WAIT_TIMEOUT));
     let preview = state.get_preview_text(id).expect("preview");
-    assert_eq!(preview.state, ligpit_lib::commands::OcrState::Done);
+    assert_eq!(preview.state, ligpit_lib::commands::OcrState::NoText);
     assert_eq!(preview.text, "");
     assert!(state.search(secret).expect("search secret").is_empty());
     assert!(state

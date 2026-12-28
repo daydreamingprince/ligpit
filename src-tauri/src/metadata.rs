@@ -171,6 +171,15 @@ pub struct OcrRecord {
 
 pub type OcrRecordFull = (OcrRecord, Option<i32>, Option<u32>);
 
+/// Treats an old `done` record with no words as `no_text` without touching
+/// the file it was read from.
+pub fn normalize_ocr_record(record: &mut OcrRecord) {
+    if record.state == "done" && crate::ocr::alnum_count(&record.text) == 0 {
+        record.state = "no_text".to_string();
+        record.text.clear();
+    }
+}
+
 /// Whether a saved reading was checked for codes by this version of the check.
 pub fn code_check_is_current(version: Option<u32>) -> bool {
     version.is_some_and(|version| version >= OCR_CODE_CHECK_VERSION)
@@ -2173,15 +2182,13 @@ pub fn read_ocr_record_full(
         None if rest.trim().is_empty() => "no_text".to_string(),
         None => "done".to_string(),
     };
-    Ok(Some((
-        OcrRecord {
-            engine,
-            state,
-            text: rest.to_string(),
-        },
-        rotation,
-        code_check,
-    )))
+    let mut record = OcrRecord {
+        engine,
+        state,
+        text: rest.to_string(),
+    };
+    normalize_ocr_record(&mut record);
+    Ok(Some((record, rotation, code_check)))
 }
 
 pub fn read_ocr_text(vault: &Path, sha256: &str) -> Result<Option<String>, MetadataError> {

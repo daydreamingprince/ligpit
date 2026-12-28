@@ -2372,6 +2372,68 @@ fn fake_helper_empty_twice_reads_words_from_a_fresh_helper() {
 
 #[cfg(all(target_os = "macos", debug_assertions))]
 #[test]
+fn fake_helper_empty_always_saves_no_text_after_three_reads_and_is_not_read_again() {
+    let fixture = queue_fixture("ligpit-queue-empty-always");
+    let bytes = synthetic_png(229);
+    let path = write_inbox(&fixture, "blank.png", &bytes);
+    let rel = "Inbox/blank.png";
+    let hash = sha256_hex(&bytes);
+    rebuild(&fixture);
+    let engine = Arc::new(vision_engine_for_tests(
+        Some("empty-always"),
+        Duration::from_secs(5),
+        Duration::from_secs(5),
+    ));
+    let queue_engine: Arc<dyn OcrEngine + Send + Sync> = engine.clone();
+    let queue = OcrQueue::with_engine(&fixture.vault, Arc::clone(&fixture.db), queue_engine)
+        .expect("queue");
+    queue.enqueue(vec![path]);
+    assert!(queue.wait_until_idle(WAIT_TIMEOUT));
+    assert_eq!(engine.testing_recognize_calls(), 3);
+    assert_eq!(engine.testing_helper_starts(), 2);
+    let saved_row = row(&fixture, rel);
+    assert_eq!(saved_row.ocr_state, "no_text");
+    assert_eq!(saved_row.ocr_engine, None);
+    let saved = metadata::read_ocr_record(&fixture.vault, &hash)
+        .expect("record read")
+        .expect("record");
+    assert_eq!(saved.state, "no_text");
+    assert_eq!(saved.text, "");
+    let record_path = fixture
+        .vault
+        .join(".ligpit/ocr")
+        .join(format!("{hash}.txt"));
+    let raw =
+        String::from_utf8(fs::read(&record_path).expect("record bytes")).expect("record utf8");
+    assert!(raw.contains("state: no_text\n"), "{raw}");
+    let before = fs::read(&record_path).expect("record bytes before restart");
+    drop(queue);
+
+    let report = vault::reconcile_index(&fixture.vault, &fixture.db).expect("reconcile");
+    assert_eq!(report.requeued_ocr, 0);
+    assert_eq!(row(&fixture, rel).ocr_state, "no_text");
+    let restarted = mock_engine("mock", "SHOULD NOT READ 0000", EngineOptions::default());
+    let next = OcrQueue::with_engine(
+        &fixture.vault,
+        Arc::clone(&fixture.db),
+        trait_engine(&restarted),
+    )
+    .expect("next queue");
+    assert_eq!(next.resume_queued().expect("resume"), 0);
+    assert!(next.wait_until_idle(WAIT_TIMEOUT));
+    assert_eq!(restarted.calls.load(Ordering::SeqCst), 0);
+    assert_eq!(row(&fixture, rel).ocr_state, "no_text");
+    assert_eq!(engine.testing_recognize_calls(), 3);
+    assert_eq!(
+        fs::read(&record_path).expect("record bytes after restart"),
+        before,
+        "a finished no_text reading must not be rewritten at restart"
+    );
+    drop(next);
+}
+
+#[cfg(all(target_os = "macos", debug_assertions))]
+#[test]
 fn fake_helper_temporary_error_is_reaped_and_retry_uses_new_helper_then_next_file_reads() {
     let engine = vision_engine_for_tests(
         Some("temp-error-once"),
@@ -4759,7 +4821,7 @@ fn real_heic_file_waits_for_support_and_reads_when_available() {
     assert!(later.wait_until_idle(WAIT_TIMEOUT));
     if decodes {
         assert_eq!(later_engine.calls.load(Ordering::SeqCst), 1);
-        assert_eq!(row(&fx, rel).ocr_state, "done");
+        assert_eq!(row(&fx, rel).ocr_state, "no_text");
         assert_eq!(search::search(&fx.db, "HEIC").expect("search").len(), 1);
     } else {
         assert_eq!(later_engine.calls.load(Ordering::SeqCst), 0);

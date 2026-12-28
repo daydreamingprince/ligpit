@@ -1701,13 +1701,24 @@ fn remove_secret_occurrences(text: &str, secret: &str) -> String {
     out
 }
 
+fn finish_wordless_reading(mut reading: Reading) -> Reading {
+    if reading.state == OcrFileState::Done && ocr::alnum_count(&reading.text) == 0 {
+        reading.state = OcrFileState::NoText;
+        reading.state_name = "no_text";
+        reading.engine = None;
+        reading.text.clear();
+        reading.detail = None;
+    }
+    reading
+}
+
 fn sanitize_reading(mut reading: Reading, check: &CodeCheckOutcome) -> Reading {
     if matches!(check, CodeCheckOutcome::CouldNotCheck { seen: true, .. }) {
         reading.state = OcrFileState::Done;
         reading.state_name = "done";
         reading.text.clear();
         reading.detail = None;
-        return reading;
+        return finish_wordless_reading(reading);
     }
     let mut sign_in = false;
     let mut has_wifi = false;
@@ -1735,7 +1746,7 @@ fn sanitize_reading(mut reading: Reading, check: &CodeCheckOutcome) -> Reading {
         reading.state_name = "done";
         reading.text.clear();
         reading.detail = None;
-        return reading;
+        return finish_wordless_reading(reading);
     }
     let mut lines: Vec<&str> = Vec::new();
     for line in reading.text.split('\n') {
@@ -1763,7 +1774,7 @@ fn sanitize_reading(mut reading: Reading, check: &CodeCheckOutcome) -> Reading {
         text = cleaned.join("\n");
     }
     reading.text = text;
-    reading
+    finish_wordless_reading(reading)
 }
 
 fn process_job(inner: &Inner, job: &Job, observed_hash: &Mutex<Option<String>>) -> bool {
@@ -1853,13 +1864,18 @@ fn process_job(inner: &Inner, job: &Job, observed_hash: &Mutex<Option<String>>) 
     let cached = if force || candidate_outcome.is_some() {
         None
     } else {
-        cached_reading_current(&inner.vault, &sha256).or_else(|| {
-            if job.keep_state {
-                saved_text_reading_current(&inner.vault, &sha256)
-            } else {
-                None
-            }
-        })
+        cached_reading_current(&inner.vault, &sha256)
+            .filter(|cached| {
+                cached.state != OcrFileState::NoText
+                    || metadata::code_check_is_current(cached.code_check)
+            })
+            .or_else(|| {
+                if job.keep_state {
+                    saved_text_reading_current(&inner.vault, &sha256)
+                } else {
+                    None
+                }
+            })
     };
     let mut slept_during_reading = false;
     let mut code_check = CodeCheckOutcome::NotChecked;
