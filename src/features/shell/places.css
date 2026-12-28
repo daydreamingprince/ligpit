@@ -9,7 +9,7 @@
   .places { margin-right: var(--space-1); padding-right: var(--space-1); }
 }
 @container (max-width: 70rem) {
-  .top kbd { display: none; }
+  .top .tb:not(.keys-open) kbd { display: none; }
 }
 @container (max-width: 56rem) {
   /* Icons alone, except for where you are. Each button keeps its name in aria-label. */
