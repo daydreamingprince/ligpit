@@ -4754,6 +4754,11 @@ static ITEM_LABEL_RE: LazyLock<Regex> = LazyLock::new(|| {
         .expect("item label regex should compile")
 });
 
+static ITEM_TABLE_LABEL_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)\b(description|descr|desc|particulars|item|service|details|product|rate|status|amount|amt|total|price)\s*:")
+        .expect("item table label regex should compile")
+});
+
 static EMAIL_SUBJECT_LABEL_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?im)^[ \t]*(?:subject|regarding)[ \t]*[:\-][ \t]*([^\r\n]{1,80})$")
         .expect("email subject label regex should compile")
@@ -8052,6 +8057,7 @@ fn clean_item_value_ctx(
     if trimmed.is_empty()
         || is_table_header_value(trimmed)
         || is_title_like_item(trimmed)
+        || is_rate_status_phrase(trimmed)
         || looks_like_money_phrase_item(trimmed)
         || find_item_amount(trimmed).is_some()
         || lower_check.starts_with("sold")
@@ -8096,6 +8102,7 @@ fn clean_item_value_ctx(
         || is_generic_document_word(bounded)
         || is_table_header_value(bounded)
         || is_title_like_item(bounded)
+        || is_rate_status_phrase(bounded)
         || is_date_piece_item(bounded)
         || is_grade_only_item(bounded)
         || is_total_only_item_ctx(bounded, context, line_index)
@@ -8209,6 +8216,9 @@ fn priced_line_outcome(
         return PricedLineOutcome::Doubt;
     }
     let candidate = tokens.join(" ");
+    if is_rate_status_phrase(&candidate) {
+        return PricedLineOutcome::NotItemLine;
+    }
     let grade_only = is_grade_only_item(&candidate);
     let pumped_fuel_name = grade_only
         && tokens.len() == 1
@@ -9785,7 +9795,9 @@ fn is_receipt_non_thing_name(name: &str) -> bool {
 }
 
 fn receipt_thing_allowed(name: &str) -> bool {
-    !is_receipt_non_thing_name(name) && !is_receipt_descriptor_name(name)
+    !is_rate_status_phrase(name)
+        && !is_receipt_non_thing_name(name)
+        && !is_receipt_descriptor_name(name)
 }
 
 fn add_receipt_thing(seen: &mut Vec<String>, name: &str) -> bool {
@@ -10201,6 +10213,635 @@ fn first_line_after_heading(text: &str, prefixes: &[&str]) -> Option<String> {
         }
     }
     None
+}
+
+const RATE_STATUS_RATE_WORDS: &[&str] = &[
+    "standard",
+    "monthly",
+    "annual",
+    "yearly",
+    "quarterly",
+    "weekly",
+    "daily",
+    "hourly",
+    "cloud",
+    "tier",
+    "plan",
+    "basic",
+    "premium",
+    "pro",
+    "plus",
+    "garden",
+    "regular",
+    "flat",
+    "fixed",
+    "unit",
+    "per",
+    "rate",
+    "subscription",
+    "trial",
+    "promo",
+    "promotional",
+    "discount",
+    "discounted",
+    "senior",
+    "starter",
+    "business",
+    "enterprise",
+    "custom",
+    "flexible",
+    "variable",
+];
+
+const RATE_STATUS_STATUS_WORDS: &[&str] = &[
+    "waived",
+    "included",
+    "paid",
+    "unpaid",
+    "charge",
+    "charges",
+    "free",
+    "complimentary",
+    "no",
+    "not",
+    "excluded",
+    "covered",
+    "void",
+    "voided",
+    "settled",
+    "pending",
+    "active",
+    "inactive",
+    "applied",
+    "approved",
+];
+
+const RATE_STATUS_PAIRS: &[(&str, &str)] = &[
+    ("cloud", "tier"),
+    ("garden", "plan"),
+    ("per", "month"),
+    ("per", "year"),
+    ("per", "quarter"),
+    ("per", "week"),
+    ("per", "day"),
+    ("flat", "rate"),
+    ("fixed", "rate"),
+    ("unit", "rate"),
+    ("standard", "plan"),
+    ("basic", "plan"),
+    ("premium", "plan"),
+    ("monthly", "plan"),
+    ("annual", "plan"),
+    ("starter", "plan"),
+    ("business", "plan"),
+    ("subscription", "plan"),
+];
+
+fn rate_status_tokens(value: &str) -> Vec<String> {
+    value
+        .split(|ch: char| !ch.is_alphanumeric())
+        .filter(|token| !token.is_empty())
+        .map(|token| token.to_ascii_lowercase())
+        .collect()
+}
+
+fn is_rate_status_phrase(value: &str) -> bool {
+    let tokens = rate_status_tokens(value);
+    if tokens.is_empty() {
+        return false;
+    }
+    let mut saw_status = false;
+    for token in &tokens {
+        if RATE_STATUS_STATUS_WORDS.contains(&token.as_str()) {
+            saw_status = true;
+        } else if RATE_STATUS_RATE_WORDS.contains(&token.as_str()) {
+            continue;
+        } else {
+            return false;
+        }
+    }
+    saw_status
+}
+
+fn is_meta_only_phrase(value: &str) -> bool {
+    let tokens = rate_status_tokens(value);
+    !tokens.is_empty() && tokens.iter().all(|token| rate_status_kind(token).is_some())
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RateStatusKind {
+    Rate,
+    Status,
+}
+
+fn rate_status_kind(token: &str) -> Option<RateStatusKind> {
+    let lower = token
+        .trim_matches(|ch: char| !ch.is_alphanumeric())
+        .to_ascii_lowercase();
+    if lower.is_empty() {
+        return None;
+    }
+    if RATE_STATUS_STATUS_WORDS.contains(&lower.as_str()) {
+        return Some(RateStatusKind::Status);
+    }
+    if RATE_STATUS_RATE_WORDS.contains(&lower.as_str()) {
+        return Some(RateStatusKind::Rate);
+    }
+    None
+}
+
+fn is_rate_phrase_pair(first: &str, second: &str) -> bool {
+    let first = first
+        .trim_matches(|ch: char| !ch.is_alphanumeric())
+        .to_ascii_lowercase();
+    let second = second
+        .trim_matches(|ch: char| !ch.is_alphanumeric())
+        .to_ascii_lowercase();
+    RATE_STATUS_PAIRS.contains(&(first.as_str(), second.as_str()))
+}
+
+fn consume_rate_prefix(tokens: &[&str]) -> usize {
+    if tokens.is_empty() || rate_status_kind(tokens[0]) != Some(RateStatusKind::Rate) {
+        return 0;
+    }
+    if tokens.len() >= 2
+        && rate_status_kind(tokens[1]) == Some(RateStatusKind::Rate)
+        && is_rate_phrase_pair(tokens[0], tokens[1])
+    {
+        return 2;
+    }
+    1
+}
+
+fn consume_rate_suffix(tokens: &[&str]) -> usize {
+    let Some(last) = tokens.last() else {
+        return 0;
+    };
+    if rate_status_kind(last) != Some(RateStatusKind::Rate) {
+        return 0;
+    }
+    if tokens.len() >= 2 && is_rate_phrase_pair(tokens[tokens.len() - 2], last) {
+        return 2;
+    }
+    1
+}
+
+fn consume_status_prefix(tokens: &[&str]) -> usize {
+    if tokens.is_empty() || rate_status_kind(tokens[0]) != Some(RateStatusKind::Status) {
+        return 0;
+    }
+    if tokens.len() >= 2 && rate_status_kind(tokens[1]) == Some(RateStatusKind::Status) {
+        2
+    } else {
+        1
+    }
+}
+
+fn consume_status_suffix(tokens: &[&str]) -> usize {
+    let Some(last) = tokens.last() else {
+        return 0;
+    };
+    if rate_status_kind(last) != Some(RateStatusKind::Status) {
+        return 0;
+    }
+    if tokens.len() >= 2
+        && rate_status_kind(tokens[tokens.len() - 2]) == Some(RateStatusKind::Status)
+    {
+        2
+    } else {
+        1
+    }
+}
+
+fn strip_meta_prefix(tokens: &mut Vec<&str>, columns: usize) {
+    for _ in 0..columns {
+        let Some(first) = tokens.first() else {
+            break;
+        };
+        let Some(kind) = rate_status_kind(first) else {
+            break;
+        };
+        let consumed = match kind {
+            RateStatusKind::Rate => consume_rate_prefix(tokens),
+            RateStatusKind::Status => consume_status_prefix(tokens),
+        };
+        if consumed == 0 || tokens.len() <= consumed {
+            break;
+        }
+        tokens.drain(..consumed);
+    }
+}
+
+fn strip_meta_suffix(tokens: &mut Vec<&str>, columns: usize) {
+    for _ in 0..columns {
+        let Some(last) = tokens.last() else {
+            break;
+        };
+        let Some(kind) = rate_status_kind(last) else {
+            break;
+        };
+        let consumed = match kind {
+            RateStatusKind::Rate => consume_rate_suffix(tokens),
+            RateStatusKind::Status => consume_status_suffix(tokens),
+        };
+        if consumed == 0 || tokens.len() <= consumed {
+            break;
+        }
+        let keep = tokens.len() - consumed;
+        tokens.truncate(keep);
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ItemTableColumn {
+    Description,
+    Rate,
+    Status,
+    Amount,
+}
+
+fn parse_item_table_header(line: &str) -> Option<Vec<ItemTableColumn>> {
+    let trimmed = line.trim();
+    if trimmed.is_empty() || trimmed.chars().any(|ch| ch.is_ascii_digit()) {
+        return None;
+    }
+    let mut columns = Vec::new();
+    for raw in trimmed.split(|ch: char| ch.is_whitespace() || matches!(ch, '|' | ',' | ':')) {
+        let token: String = raw
+            .chars()
+            .filter(|ch| ch.is_alphanumeric())
+            .collect::<String>()
+            .to_ascii_lowercase();
+        if token.is_empty() || matches!(token.as_str(), "php" | "peso" | "pesos" | "currency") {
+            continue;
+        }
+        let column = match token.as_str() {
+            "description" | "descr" | "desc" | "particulars" | "particular" | "item" | "items"
+            | "service" | "services" | "details" | "detail" | "product" | "products"
+            | "merchandise" | "name" => ItemTableColumn::Description,
+            "rate" | "rates" => ItemTableColumn::Rate,
+            "status" => ItemTableColumn::Status,
+            "amount" | "amt" | "total" | "price" | "cost" | "value" => ItemTableColumn::Amount,
+            _ => return None,
+        };
+        columns.push(column);
+    }
+    let description_count = columns
+        .iter()
+        .filter(|column| matches!(**column, ItemTableColumn::Description))
+        .count();
+    let amount_count = columns
+        .iter()
+        .filter(|column| matches!(**column, ItemTableColumn::Amount))
+        .count();
+    let has_rate = columns
+        .iter()
+        .any(|column| matches!(*column, ItemTableColumn::Rate));
+    let has_status = columns
+        .iter()
+        .any(|column| matches!(*column, ItemTableColumn::Status));
+    if description_count == 1 && amount_count == 1 && (has_rate || has_status) {
+        Some(columns)
+    } else {
+        None
+    }
+}
+
+fn item_table_meta_count(columns: &[ItemTableColumn]) -> usize {
+    columns
+        .iter()
+        .filter(|column| matches!(**column, ItemTableColumn::Rate | ItemTableColumn::Status))
+        .count()
+}
+
+fn item_table_row_tokens(text: &str) -> Vec<&str> {
+    text.split_whitespace()
+        .map(|token| token.trim_matches(|ch: char| matches!(ch, '|' | ';')))
+        .filter(|token| !token.is_empty())
+        .collect()
+}
+
+fn strip_table_currency_edge(tokens: &mut Vec<&str>, from_end: bool) {
+    loop {
+        let Some(token) = (if from_end {
+            tokens.last().copied()
+        } else {
+            tokens.first().copied()
+        }) else {
+            break;
+        };
+        if is_currency_token_loose(token) {
+            if from_end {
+                tokens.pop();
+            } else {
+                tokens.remove(0);
+            }
+        } else {
+            break;
+        }
+    }
+}
+
+fn derive_item_table_description(
+    columns: &[ItemTableColumn],
+    before: &str,
+    after: &str,
+) -> Option<String> {
+    let description_index = columns
+        .iter()
+        .position(|column| *column == ItemTableColumn::Description)?;
+    let amount_index = columns
+        .iter()
+        .position(|column| *column == ItemTableColumn::Amount)?;
+    let (source, meta_before, meta_after) = if description_index < amount_index {
+        (
+            before,
+            item_table_meta_count(&columns[..description_index]),
+            item_table_meta_count(&columns[description_index + 1..amount_index]),
+        )
+    } else {
+        (
+            after,
+            item_table_meta_count(&columns[amount_index + 1..description_index]),
+            item_table_meta_count(&columns[description_index + 1..]),
+        )
+    };
+    let mut tokens = item_table_row_tokens(source);
+    strip_table_currency_edge(&mut tokens, description_index < amount_index);
+    strip_meta_prefix(&mut tokens, meta_before);
+    strip_meta_suffix(&mut tokens, meta_after);
+    if tokens.is_empty() {
+        None
+    } else {
+        Some(tokens.join(" "))
+    }
+}
+
+struct ItemTableLabeledRow<'a> {
+    description: Option<&'a str>,
+    amount: Option<&'a str>,
+    saw_description_label: bool,
+    saw_rate_or_status_label: bool,
+    saw_amount_label: bool,
+}
+
+fn parse_item_table_labeled_row(line: &str) -> Option<ItemTableLabeledRow<'_>> {
+    let captures: Vec<_> = ITEM_TABLE_LABEL_RE.captures_iter(line).collect();
+    if captures.is_empty() {
+        return None;
+    }
+    let mut row = ItemTableLabeledRow {
+        description: None,
+        amount: None,
+        saw_description_label: false,
+        saw_rate_or_status_label: false,
+        saw_amount_label: false,
+    };
+    for (position, caps) in captures.iter().enumerate() {
+        let Some(label_match) = caps.get(1) else {
+            continue;
+        };
+        let Some(full_match) = caps.get(0) else {
+            continue;
+        };
+        let value_start = full_match.end();
+        let value_end = captures
+            .get(position + 1)
+            .and_then(|next| next.get(0))
+            .map(|next| next.start())
+            .unwrap_or(line.len());
+        let raw_value = &line[value_start..value_end];
+        let value =
+            raw_value.trim_matches(|ch: char| ch.is_whitespace() || matches!(ch, '|' | ';' | ','));
+        let value = if value.is_empty() { None } else { Some(value) };
+        let label = label_match.as_str().to_ascii_lowercase();
+        match label.as_str() {
+            "description" | "descr" | "desc" | "particulars" | "item" | "service" | "details"
+            | "product" => {
+                row.saw_description_label = true;
+                if row.description.is_none() {
+                    row.description = value;
+                }
+            }
+            "rate" | "status" => {
+                row.saw_rate_or_status_label = true;
+            }
+            "amount" | "amt" | "total" | "price" => {
+                row.saw_amount_label = true;
+                if row.amount.is_none() {
+                    row.amount = value;
+                }
+            }
+            _ => {}
+        }
+    }
+    if !row.saw_description_label && !row.saw_rate_or_status_label && !row.saw_amount_label {
+        None
+    } else {
+        Some(row)
+    }
+}
+
+fn item_amount_is_above_zero(token: &str) -> bool {
+    let mut cleaned = String::new();
+    for ch in token.chars() {
+        match ch {
+            '0'..='9' | '.' => cleaned.push(ch),
+            'O' | 'o' => cleaned.push('0'),
+            'I' | 'l' => cleaned.push('1'),
+            ',' => {}
+            _ => {}
+        }
+    }
+    let mut parts = cleaned.split('.');
+    let whole: u128 = parts.next().unwrap_or("").parse().unwrap_or(0);
+    let fraction: String = parts.next().unwrap_or("").chars().take(2).collect();
+    whole > 0 || fraction.chars().any(|ch| ch != '0')
+}
+
+#[derive(Default)]
+struct ItemTableAccumulator {
+    positive_rows: usize,
+    selected: Option<String>,
+    invalid_positive: bool,
+}
+
+impl ItemTableAccumulator {
+    fn add_row(&mut self, positive: bool, description: Option<String>) {
+        if !positive {
+            return;
+        }
+        self.positive_rows += 1;
+        if self.positive_rows > 1 || description.is_none() {
+            self.invalid_positive = true;
+            return;
+        }
+        self.selected = description;
+    }
+
+    fn result(self) -> Option<String> {
+        if self.positive_rows == 1 && !self.invalid_positive {
+            self.selected
+        } else {
+            None
+        }
+    }
+}
+
+fn push_item_table_row(
+    accumulator: &mut ItemTableAccumulator,
+    positive: bool,
+    raw_description: Option<String>,
+    context: &SummaryContext,
+    line_index: usize,
+) {
+    if !positive {
+        return;
+    }
+    let description = raw_description
+        .and_then(|raw| clean_item_value_ctx(&raw, MAX_ITEM_CHARS, context, Some(line_index)));
+    accumulator.add_row(true, description);
+}
+
+fn parse_item_table_after_header(
+    lines: &[&str],
+    start: usize,
+    columns: &[ItemTableColumn],
+    context: &SummaryContext,
+) -> Option<String> {
+    let mut accumulator = ItemTableAccumulator::default();
+    let mut pending_description: Option<String> = None;
+    for (index, raw_line) in lines.iter().enumerate().skip(start) {
+        if index > start + 100 {
+            break;
+        }
+        let trimmed = raw_line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if is_total_cutoff_line(trimmed) {
+            break;
+        }
+        if parse_item_table_header(trimmed).is_some() {
+            continue;
+        }
+        if let Some(fields) = parse_item_table_labeled_row(trimmed) {
+            if let Some(amount_text) = fields.amount {
+                if let Some(amount_match) = find_item_amount(amount_text) {
+                    let description = fields
+                        .description
+                        .map(str::to_string)
+                        .or_else(|| pending_description.take());
+                    pending_description = None;
+                    let positive = item_amount_is_above_zero(amount_match.as_str());
+                    push_item_table_row(&mut accumulator, positive, description, context, index);
+                }
+                continue;
+            }
+            if let Some(description) = fields.description {
+                if find_item_amount(trimmed).is_none() {
+                    pending_description = Some(description.trim().to_string());
+                    continue;
+                }
+            }
+            if fields.saw_description_label
+                || fields.saw_rate_or_status_label
+                || fields.saw_amount_label
+            {
+                continue;
+            }
+        }
+        let Some(amount_match) = find_item_amount(trimmed) else {
+            if is_meta_only_phrase(trimmed)
+                || PAGE_HEADER_RE.is_match(trimmed)
+                || looks_like_address_line(trimmed)
+                || line_is_mostly_date(trimmed)
+                || is_document_title_line(trimmed)
+                || GENERIC_FIELD_LINE_RE.is_match(trimmed)
+            {
+                continue;
+            }
+            pending_description = match pending_description {
+                Some(existing) => Some(format!("{existing} {trimmed}")),
+                None => Some(trimmed.to_string()),
+            };
+            continue;
+        };
+        let description = pending_description.take().or_else(|| {
+            derive_item_table_description(
+                columns,
+                &trimmed[..amount_match.start()],
+                &trimmed[amount_match.end()..],
+            )
+        });
+        let positive = item_amount_is_above_zero(amount_match.as_str());
+        push_item_table_row(&mut accumulator, positive, description, context, index);
+    }
+    accumulator.result()
+}
+
+fn parse_standalone_colon_item_table(
+    lines: &[&str],
+    context: &SummaryContext,
+) -> Option<Option<String>> {
+    let mut accumulator = ItemTableAccumulator::default();
+    let mut saw_row = false;
+    for (index, raw_line) in lines.iter().enumerate() {
+        let trimmed = raw_line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if saw_row && is_total_cutoff_line(trimmed) {
+            break;
+        }
+        let Some(fields) = parse_item_table_labeled_row(trimmed) else {
+            continue;
+        };
+        if !fields.saw_description_label
+            || !fields.saw_rate_or_status_label
+            || !fields.saw_amount_label
+        {
+            continue;
+        }
+        let Some(description) = fields.description else {
+            continue;
+        };
+        let Some(amount_text) = fields.amount else {
+            continue;
+        };
+        let Some(amount_match) = find_item_amount(amount_text) else {
+            continue;
+        };
+        saw_row = true;
+        let positive = item_amount_is_above_zero(amount_match.as_str());
+        push_item_table_row(
+            &mut accumulator,
+            positive,
+            Some(description.to_string()),
+            context,
+            index,
+        );
+    }
+    if saw_row {
+        Some(accumulator.result())
+    } else {
+        None
+    }
+}
+
+fn item_table_item(text: &str, context: &SummaryContext) -> Option<Option<String>> {
+    let lines: Vec<&str> = text.lines().collect();
+    for (index, line) in lines.iter().enumerate().take(100) {
+        if let Some(columns) = parse_item_table_header(line) {
+            return Some(parse_item_table_after_header(
+                &lines,
+                index + 1,
+                &columns,
+                context,
+            ));
+        }
+    }
+    parse_standalone_colon_item_table(&lines, context)
 }
 
 fn has_item_table_header(text: &str) -> bool {
@@ -11021,6 +11662,12 @@ fn detect_id_item(text: &str) -> &'static str {
 }
 
 fn extract_item(text: &str, doc_kind: DocKind, summary_context: &SummaryContext) -> ExtractedField {
+    if let Some(value) = item_table_item(text, summary_context) {
+        return ExtractedField {
+            value,
+            conflict: false,
+        };
+    }
     let mut labeled = collect_labeled_values(
         text,
         &ITEM_LABEL_RE,

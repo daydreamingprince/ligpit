@@ -9485,3 +9485,164 @@ fn service_subtitles_below_titles_are_not_the_issuer_when_an_issuer_label_exists
         Some("Garden Care Design and Maintenance")
     );
 }
+
+#[test]
+fn item_table_picks_the_positive_description_not_rate_or_status_words() {
+    let example_a = checked_suggest(input(
+        "scan.jpg",
+        "OFFICIAL RECEIPT\n\
+         GARDEN CARE, DESIGN & MAINTENANCE\n\
+         Date paid: 13 October 2026\n\
+         DESCRIPTION RATE STATUS AMOUNT\n\
+         Lawn Design & Updates\n\
+         Standard No Charge ₱0.00\n\
+         Tools & Storage\n\
+         Garden Plan Included ₱0.00\n\
+         Monthly Garden Care\n\
+         Monthly Paid ₱2,500.00\n\
+         Total Amount Paid: ₱2,500.00\n\
+         Balance Due: ₱0.00\n",
+    ));
+    assert_eq!(example_a.item.as_deref(), Some("Monthly Garden Care"));
+
+    let reordered = checked_suggest(input(
+        "scan.jpg",
+        "OFFICIAL RECEIPT\n\
+         GARDEN CARE, DESIGN & MAINTENANCE\n\
+         Date paid: 13 October 2026\n\
+         DESCRIPTION AMOUNT STATUS RATE\n\
+         Lawn Design & Updates ₱2,500.00 Monthly Paid\n\
+         Tools & Storage ₱0.00 Garden Plan Included\n\
+         Trim & Clean ₱0.00 Standard No Charge\n\
+         Total Amount Paid: ₱2,500.00\n\
+         Balance Due: ₱0.00\n",
+    ));
+    assert_eq!(reordered.item.as_deref(), Some("Lawn Design & Updates"));
+
+    let meta_first = checked_suggest(input(
+        "scan.jpg",
+        "OFFICIAL RECEIPT\n\
+         GARDEN CARE, DESIGN & MAINTENANCE\n\
+         Date paid: 13 October 2026\n\
+         RATE STATUS DESCRIPTION AMOUNT\n\
+         Standard Waived Lawn Design & Updates ₱0.00\n\
+         Cloud Tier Included Tools & Storage ₱0.00\n\
+         Monthly Paid Monthly Garden Care ₱2,500.00\n\
+         Total Amount Paid: ₱2,500.00\n\
+         Balance Due: ₱0.00\n",
+    ));
+    assert_eq!(meta_first.item.as_deref(), Some("Monthly Garden Care"));
+
+    let lower = checked_suggest(input(
+        "scan.jpg",
+        "RECEIPT\n\
+         GARDEN CARE, DESIGN & MAINTENANCE\n\
+         Date paid: 13 October 2026\n\
+         description rate status amount\n\
+         lawn design & updates\n\
+         standard waived p0.00\n\
+         monthly garden care\n\
+         monthly paid p2,500.00\n\
+         total amount paid: p2,500.00\n\
+         balance due: p0.00\n",
+    ));
+    assert_eq!(
+        lower
+            .item
+            .as_deref()
+            .map(str::to_ascii_lowercase)
+            .as_deref(),
+        Some("monthly garden care")
+    );
+
+    let colon_same_line = checked_suggest(input(
+        "scan.jpg",
+        "OFFICIAL RECEIPT\n\
+         GARDEN CARE, DESIGN & MAINTENANCE\n\
+         Date paid: 13 October 2026\n\
+         Description: Lawn Design & Updates Rate: Standard Status: No Charge Amount: ₱0.00\n\
+         Description: Tools & Storage Rate: Garden Plan Status: Included Amount: ₱0.00\n\
+         Description: Monthly Garden Care Rate: Monthly Status: Paid Amount: ₱2,500.00\n\
+         Total Amount Paid: ₱2,500.00\n\
+         Balance Due: ₱0.00\n",
+    ));
+    assert_eq!(colon_same_line.item.as_deref(), Some("Monthly Garden Care"));
+}
+
+#[test]
+fn item_table_with_several_positive_lines_suggests_none() {
+    let several = checked_suggest(input(
+        "scan.jpg",
+        "OFFICIAL RECEIPT\n\
+         GARDEN CARE, DESIGN & MAINTENANCE\n\
+         Date paid: 13 October 2026\n\
+         DESCRIPTION RATE STATUS AMOUNT\n\
+         Lawn Design & Updates\n\
+         Standard Waived ₱1,000.00\n\
+         Monthly Garden Care\n\
+         Standard Waived ₱1,500.00\n\
+         Total Amount Paid: ₱2,500.00\n\
+         Balance Due: ₱0.00\n",
+    ));
+    assert_eq!(several.item, None);
+
+    let several_reordered = checked_suggest(input(
+        "scan.jpg",
+        "RECEIPT\n\
+         GARDEN CARE, DESIGN & MAINTENANCE\n\
+         Date paid: 13 October 2026\n\
+         RATE STATUS DESCRIPTION AMOUNT\n\
+         Standard Waived Lawn Design & Updates ₱1,000.00\n\
+         Cloud Tier Included Tools & Storage ₱1,500.00\n\
+         Total Amount Paid: ₱2,500.00\n\
+         Balance Due: ₱0.00\n",
+    ));
+    assert_eq!(several_reordered.item, None);
+}
+
+#[test]
+fn rate_and_status_words_are_never_the_item() {
+    for phrase in [
+        "Standard Waived",
+        "Monthly Paid",
+        "Cloud Tier Included",
+        "Standard No Charge",
+    ] {
+        let text = format!(
+            "OFFICIAL RECEIPT\n\
+             GARDEN CARE, DESIGN & MAINTENANCE\n\
+             Date paid: 13 October 2026\n\
+             {phrase} ₱2,500.00\n\
+             Total Amount Paid: ₱2,500.00\n\
+             Balance Due: ₱0.00\n"
+        );
+        let got = checked_suggest(input("scan.jpg", &text));
+        assert_eq!(got.item, None, "phrase {phrase} became {:?}", got.item);
+    }
+
+    let real_item_after_zero_status = checked_suggest(input(
+        "scan.jpg",
+        "OFFICIAL RECEIPT\n\
+         GARDEN CARE, DESIGN & MAINTENANCE\n\
+         Date paid: 13 October 2026\n\
+         Standard Waived ₱0.00\n\
+         Monthly Garden Care ₱2,500.00\n\
+         Total Amount Paid: ₱2,500.00\n\
+         Balance Due: ₱0.00\n",
+    ));
+    assert_eq!(
+        real_item_after_zero_status.item.as_deref(),
+        Some("Monthly Garden Care")
+    );
+
+    let ordinary = checked_suggest(input(
+        "scan.jpg",
+        "OFFICIAL RECEIPT\n\
+         GARDEN CARE, DESIGN & MAINTENANCE\n\
+         Date paid: 13 October 2026\n\
+         Monthly Garden Care ₱2,500.00\n\
+         Total Amount Paid: ₱2,500.00\n\
+         Balance Due: ₱0.00\n",
+    ));
+    assert_eq!(ordinary.item.as_deref(), Some("Monthly Garden Care"));
+}
