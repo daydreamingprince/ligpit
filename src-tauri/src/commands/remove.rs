@@ -43,6 +43,8 @@ pub(crate) struct RemovalRecord {
     pub(crate) removed_money: Option<Vec<u8>>,
     /// Exact bytes of the removed QR record, when this removal took it.
     pub(crate) removed_qr: Option<Vec<u8>>,
+    /// Exact bytes of the removed source record, when this removal took it.
+    pub(crate) removed_source: Option<Vec<u8>>,
 }
 
 pub(crate) fn no_trash_error() -> CommandError {
@@ -634,6 +636,7 @@ impl AppState {
         };
         let mut removed_money: Option<Vec<u8>> = None;
         let mut removed_qr: Option<Vec<u8>> = None;
+        let mut removed_source: Option<Vec<u8>> = None;
         if !has_other_copy {
             // The picture is already in the Trash, so a record that refuses to
             // go is harmless: leave it in place and let the removal succeed.
@@ -642,6 +645,9 @@ impl AppState {
             }
             if let Ok(qr) = crate::qr::take_for_trash(&session.root, &row.sha256) {
                 removed_qr = qr;
+            }
+            if let Ok(source) = crate::money_sources::take_for_trash(&session.root, &row.sha256) {
+                removed_source = source;
             }
         }
 
@@ -662,6 +668,7 @@ impl AppState {
             last_filed_title,
             removed_money,
             removed_qr,
+            removed_source,
         };
         if !file_gone_for_good {
             self.store_removed(record);
@@ -739,7 +746,7 @@ impl AppState {
                 Ok(Some(EntryKind::Dir))
             );
 
-        let (borrowed_money, borrowed_qr) =
+        let (borrowed_money, borrowed_qr, borrowed_source) =
             self.borrow_removed_record_bytes(&session.root, &record.row.sha256, id);
         let borrowed_money = if record.removed_money.is_none() {
             borrowed_money
@@ -751,22 +758,35 @@ impl AppState {
         } else {
             None
         };
+        let borrowed_source = if record.removed_source.is_none() {
+            borrowed_source
+        } else {
+            None
+        };
         let restored_borrowed_money = borrowed_money.is_some();
         let restored_borrowed_qr = borrowed_qr.is_some();
+        let restored_borrowed_source = borrowed_source.is_some();
         let restored_money = record
             .removed_money
             .as_deref()
             .or(borrowed_money.as_deref());
         let restored_qr = record.removed_qr.as_deref().or(borrowed_qr.as_deref());
+        let restored_source = record
+            .removed_source
+            .as_deref()
+            .or(borrowed_source.as_deref());
         let money_file = crate::money::record_path(&session.root, &record.row.sha256);
         let qr_file = crate::qr::record_path(&session.root, &record.row.sha256);
+        let source_file = crate::money_sources::record_path(&session.root, &record.row.sha256);
         let money_file_existed = fs::symlink_metadata(&money_file).is_ok();
         let qr_file_existed = fs::symlink_metadata(&qr_file).is_ok();
+        let source_file_existed = fs::symlink_metadata(&source_file).is_ok();
         // A shared record that exists again (a new copy, newer labels or a
         // newer record from another Ligpit) is left alone and never rolled
         // back by restoring an older trashed copy.
         let restore_money_bytes = restored_money.is_some() && !money_file_existed;
         let restore_qr_bytes = restored_qr.is_some() && !qr_file_existed;
+        let restore_source_bytes = restored_source.is_some() && !source_file_existed;
         let restore_shop = metadata::read_metadata(&session.root, &record.row.sha256)
             .ok()
             .flatten()
@@ -798,6 +818,27 @@ impl AppState {
                     }
                     return Err(restore_failed_error());
                 }
+            }
+        }
+        let mut source_written_before_move = false;
+        if restore_source_bytes {
+            if let Some(source_bytes) = restored_source {
+                if crate::money_sources::restore_trashed_bytes(
+                    &session.root,
+                    &record.row.sha256,
+                    source_bytes,
+                )
+                .is_err()
+                {
+                    if money_written_before_move && !money_file_existed {
+                        let _ = crate::money::remove(&session.root, &record.row.sha256);
+                    }
+                    if restore_qr_bytes && !qr_file_existed {
+                        let _ = fs::remove_file(&qr_file);
+                    }
+                    return Err(restore_failed_error());
+                }
+                source_written_before_move = true;
             }
         }
 
@@ -837,6 +878,9 @@ impl AppState {
                 }
                 if restore_qr_bytes && !qr_file_existed {
                     let _ = fs::remove_file(&qr_file);
+                }
+                if source_written_before_move && !source_file_existed {
+                    let _ = fs::remove_file(&source_file);
                 }
                 return Err(error);
             }
@@ -930,7 +974,7 @@ impl AppState {
                 }
             }
         }
-        if restored_borrowed_money || restored_borrowed_qr {
+        if restored_borrowed_money || restored_borrowed_qr || restored_borrowed_source {
             self.clear_borrowed_removed_record_bytes(&session.root, &record.row.sha256, id);
         }
         if !super::take_fail_next_index_update() {

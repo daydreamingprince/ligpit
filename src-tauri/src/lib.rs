@@ -15,6 +15,7 @@ pub mod money;
 pub mod money_backfill;
 pub mod money_csv;
 pub mod money_doubles;
+pub mod money_sources;
 pub mod ocr;
 pub mod paths;
 pub mod pdf;

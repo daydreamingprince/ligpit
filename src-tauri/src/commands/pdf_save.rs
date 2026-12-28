@@ -1315,6 +1315,17 @@ impl AppState {
                         created_folders: save.journal.record.folders.clone(),
                     },
                 );
+                // The saved files are already committed, so a source record
+                // that cannot be written never undoes the save. Without it
+                // the new file simply counts on its own as it does today.
+                for (saved, prepared) in published.iter().zip(save.prepared.iter()) {
+                    let direct: Vec<String> = prepared
+                        .join_pages
+                        .iter()
+                        .map(|page| save.sources[page.source].row.sha256.clone())
+                        .collect();
+                    let _ = crate::money_sources::write(root, &saved.sha256, &direct);
+                }
                 session
                     .queue
                     .enqueue(published.iter().map(|record| record.path.clone()).collect());
@@ -1643,6 +1654,7 @@ impl AppState {
                 &file.sha256,
             ) {
                 let _ = metadata::remove_ocr_record(&session.root, &file.sha256);
+                let _ = crate::money_sources::remove(&session.root, &file.sha256);
             }
         }
 
