@@ -88,7 +88,7 @@ test('a Phone Snap photo stays on the desk through saving and undoing PDF pages'
   expect(await auditPage(page)).toEqual([]);
 
   await page.locator('.pdf-done').getByRole('button', { name: 'Undo' }).click();
-  await expect(page.getByText('Undone. The new file is no longer in your folder.')).toBeVisible();
+  await expect(page.getByText('Undone. 1 new file is no longer in your folder.')).toBeVisible();
   await expect(page.locator('.pdf-done')).toHaveCount(0);
   await expect(page.getByRole('button', { name: 'Save as a new file' })).toBeVisible();
   expect(await devCalls(page, 'undo_pdf_save')).toEqual([{ jobId }]);
