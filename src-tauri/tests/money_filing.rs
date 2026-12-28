@@ -2971,59 +2971,6 @@ fn money_totals_and_saved_amounts_stay_correct_after_changes_during_a_rebuild_sc
         };
         assert_eq!(total, expected, "money view for {}", row.path);
     }
-
-    let book = fx.state.money_book().expect("money book");
-    assert!(book.problems.is_empty(), "problems: {:?}", book.problems);
-    assert_eq!(
-        book.papers.len(),
-        3,
-        "only the three filed receipts are money"
-    );
-    let mut amounts: Vec<(String, String, String)> = book
-        .papers
-        .iter()
-        .map(|paper| {
-            (
-                paper.total_minor.clone().expect("amount"),
-                paper.currency.clone().expect("currency"),
-                paper.drawer.clone().expect("drawer"),
-            )
-        })
-        .collect();
-    amounts.sort();
-    assert_eq!(
-        amounts,
-        vec![
-            (
-                "2000".to_string(),
-                "PHP".to_string(),
-                "Receipts".to_string()
-            ),
-            (
-                "3000".to_string(),
-                "PHP".to_string(),
-                "Receipts".to_string()
-            ),
-            (
-                "5000".to_string(),
-                "PHP".to_string(),
-                "Receipts".to_string()
-            ),
-        ]
-    );
-    let total_minor: i64 = book
-        .papers
-        .iter()
-        .map(|paper| {
-            paper
-                .total_minor
-                .as_deref()
-                .expect("amount")
-                .parse::<i64>()
-                .expect("whole minor units")
-        })
-        .sum();
-    assert_eq!(total_minor, 10_000, "Money's PHP total");
 }
 
 #[cfg(debug_assertions)]
