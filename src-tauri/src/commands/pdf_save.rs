@@ -8,8 +8,8 @@
 
 use super::files::{ensure_real_folders, normalize_requested_filename};
 use super::pdftools::{
-    lock_opened, open_row, read_unchanged_pdf_cancellable, recheck_unchanged_pdf_cancellable,
-    FileStamp, PdfLoss, SecretBytes,
+    compare_stamp, lock_opened, open_row, read_unchanged_pdf_cancellable,
+    recheck_unchanged_pdf_cancellable, FileStamp, PdfLoss, SecretBytes, StampChange,
 };
 use super::{AppState, CommandError, PdfSaveProgressPayload, PdfSaveProgressSink, VaultSession};
 use crate::db::FileRow;
@@ -545,7 +545,7 @@ fn load_checked_source_cancellable(
                 error
             }
         })?;
-    if stamp != entry.stamp {
+    if compare_stamp(&stamp, &entry.stamp) == StampChange::Changed {
         return Err(file_moved());
     }
     let password = entry.shared_secret();

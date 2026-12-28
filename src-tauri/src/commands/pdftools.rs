@@ -131,9 +131,64 @@ pub(crate) struct FileStamp {
     #[cfg(windows)]
     written_time: u64,
     #[cfg(windows)]
+    changed_time: Option<u64>,
+    #[cfg(windows)]
     attributes: u32,
     #[cfg(not(any(unix, windows)))]
     modified: Option<std::time::SystemTime>,
+}
+
+impl FileStamp {
+    #[cfg(windows)]
+    fn same_metadata(&self, other: &Self) -> bool {
+        self.identity == other.identity
+            && self.size == other.size
+            && self.created_time == other.created_time
+            && self.written_time == other.written_time
+            && self.attributes == other.attributes
+    }
+
+    #[cfg(not(windows))]
+    fn same_metadata(&self, other: &Self) -> bool {
+        self == other
+    }
+
+    #[cfg(windows)]
+    fn change_time_known(&self) -> bool {
+        self.changed_time.is_some()
+    }
+
+    #[cfg(not(windows))]
+    fn change_time_known(&self) -> bool {
+        true
+    }
+}
+
+/// How a fresh stamp compares with the one stored when the PDF was opened.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum StampChange {
+    /// The stamp matches and can prove the file is unchanged.
+    Unchanged,
+    /// The file or its metadata changed.
+    Changed,
+    /// The rest of the stamp matches, but a Windows change time is missing
+    /// (FAT or some network shares), so the content must be checked.
+    CheckContent,
+}
+
+pub(crate) fn compare_stamp(current: &FileStamp, opened: &FileStamp) -> StampChange {
+    if !current.same_metadata(opened) {
+        return StampChange::Changed;
+    }
+    if current.change_time_known() && opened.change_time_known() {
+        if current == opened {
+            StampChange::Unchanged
+        } else {
+            StampChange::Changed
+        }
+    } else {
+        StampChange::CheckContent
+    }
 }
 
 /// One paper opened for the pages screen. The bytes stay in the folder's PDF
@@ -217,6 +272,7 @@ fn file_stamp(path: &Path, meta: &fs::Metadata) -> FileStamp {
             size: meta.len(),
             created_time: meta.creation_time(),
             written_time: meta.last_write_time(),
+            changed_time: crate::fsops::windows_change_time(path),
             attributes: meta.file_attributes(),
         }
     }
@@ -475,9 +531,10 @@ pub(crate) fn recheck_unchanged_pdf_cancellable(
         return Err(cancelled());
     }
     crate::fsops::note_hash_file();
+    let stamp_changed = compare_stamp(&stamp, expected_stamp) == StampChange::Changed;
     if i64::try_from(total).ok() != Some(row.bytes)
         || sha256_digest_hex(hasher.finalize().as_slice()) != row.sha256
-        || stamp != *expected_stamp
+        || stamp_changed
     {
         return Err(file_moved());
     }
@@ -695,21 +752,43 @@ impl AppState {
             return Err(file_moved());
         }
         let stamp = file_stamp(&path, &meta);
-        if stamp != entry.stamp {
-            // Only a changed file is read and hashed again. Even unchanged
-            // content under a new stamp is refused because the file changed.
-            if meta.len() > crate::ocr::MAX_INPUT_BYTES {
+        match compare_stamp(&stamp, &entry.stamp) {
+            StampChange::Unchanged => {}
+            StampChange::Changed => {
+                // Only a changed file is read and hashed again. Even unchanged
+                // content under a new stamp is refused because the file changed.
+                if meta.len() > crate::ocr::MAX_INPUT_BYTES {
+                    return Err(file_moved());
+                }
+                let bytes = match read_capped(&path, meta.len()) {
+                    CappedRead::Bytes(bytes) => bytes,
+                    CappedRead::TooLarge | CappedRead::Failed | CappedRead::Cancelled => {
+                        return Err(file_moved())
+                    }
+                };
+                crate::fsops::note_hash_file();
+                let _ = sha256_hex(&bytes);
                 return Err(file_moved());
             }
-            let bytes = match read_capped(&path, meta.len()) {
-                CappedRead::Bytes(bytes) => bytes,
-                CappedRead::TooLarge | CappedRead::Failed | CappedRead::Cancelled => {
-                    return Err(file_moved())
+            StampChange::CheckContent => {
+                // Without a Windows change time a same-size rewrite can keep
+                // the written time, so compare the content instead.
+                if meta.len() > crate::ocr::MAX_INPUT_BYTES {
+                    return Err(file_moved());
                 }
-            };
-            crate::fsops::note_hash_file();
-            let _ = sha256_hex(&bytes);
-            return Err(file_moved());
+                let bytes = match read_capped(&path, meta.len()) {
+                    CappedRead::Bytes(bytes) => bytes,
+                    CappedRead::TooLarge | CappedRead::Failed | CappedRead::Cancelled => {
+                        return Err(file_moved())
+                    }
+                };
+                crate::fsops::note_hash_file();
+                if i64::try_from(bytes.len()).ok() != Some(entry.bytes)
+                    || sha256_hex(&bytes) != entry.sha256
+                {
+                    return Err(file_moved());
+                }
+            }
         }
         if !open_entry_current(&session, id_num, &entry) {
             return Err(CommandError::not_found());
@@ -850,4 +929,75 @@ pub async fn close_pdfs(
     tauri::async_runtime::spawn_blocking(move || state.close_pdfs(&ids))
         .await
         .map_err(|_| CommandError::internal())?
+}
+
+#[cfg(test)]
+mod stamp_tests {
+    use super::*;
+
+    #[cfg(unix)]
+    fn sample_stamp() -> FileStamp {
+        FileStamp {
+            identity: Some("unix:1:2".to_string()),
+            size: 10,
+            modified_time: (1, 2),
+            changed_time: (3, 4),
+        }
+    }
+
+    #[cfg(windows)]
+    fn sample_stamp() -> FileStamp {
+        FileStamp {
+            identity: Some("windows:1:2".to_string()),
+            size: 10,
+            created_time: 1,
+            written_time: 2,
+            changed_time: Some(3),
+            attributes: 0x80,
+        }
+    }
+
+    #[cfg(not(any(unix, windows)))]
+    fn sample_stamp() -> FileStamp {
+        FileStamp {
+            identity: None,
+            size: 10,
+            modified: None,
+        }
+    }
+
+    #[test]
+    fn an_identical_stamp_proves_unchanged() {
+        let stamp = sample_stamp();
+        assert_eq!(compare_stamp(&stamp, &stamp), StampChange::Unchanged);
+    }
+
+    #[test]
+    fn a_different_stamp_is_changed() {
+        let opened = sample_stamp();
+        let mut current = sample_stamp();
+        current.size += 1;
+        assert_eq!(compare_stamp(&current, &opened), StampChange::Changed);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_missing_change_time_checks_content() {
+        let opened = sample_stamp();
+        let mut current = sample_stamp();
+        current.changed_time = None;
+        assert_eq!(compare_stamp(&current, &opened), StampChange::CheckContent);
+        current.changed_time = Some(3);
+        let mut without_change_time = sample_stamp();
+        without_change_time.changed_time = None;
+        assert_eq!(
+            compare_stamp(&without_change_time, &current),
+            StampChange::CheckContent
+        );
+        current.changed_time = Some(4);
+        assert_eq!(compare_stamp(&current, &opened), StampChange::Changed);
+        let mut rewritten = sample_stamp();
+        rewritten.written_time += 1;
+        assert_eq!(compare_stamp(&rewritten, &opened), StampChange::Changed);
+    }
 }

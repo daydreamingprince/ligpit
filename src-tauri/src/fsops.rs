@@ -1142,7 +1142,8 @@ impl Drop for CreatedGuard {
 }
 
 #[cfg(windows)]
-fn windows_reparse_tag(path: &Path) -> Option<u32> {
+fn windows_file_info<T>(path: &Path, class: i32) -> Option<T> {
+    use std::mem::MaybeUninit;
     use std::os::raw::c_void;
     use std::os::windows::fs::OpenOptionsExt;
     use std::os::windows::io::AsRawHandle;
@@ -1151,14 +1152,6 @@ fn windows_reparse_tag(path: &Path) -> Option<u32> {
     const FILE_SHARE_READ_WRITE_DELETE: u32 = 0x1 | 0x2 | 0x4;
     const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
     const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
-    const FILE_ATTRIBUTE_TAG_INFO_CLASS: i32 = 9;
-
-    #[repr(C)]
-    #[allow(dead_code)]
-    struct FileAttributeTagInfo {
-        file_attributes: u32,
-        reparse_tag: u32,
-    }
 
     #[link(name = "kernel32")]
     extern "system" {
@@ -1171,29 +1164,67 @@ fn windows_reparse_tag(path: &Path) -> Option<u32> {
         ) -> i32;
     }
 
+    // Read attributes only, without following a link and while still letting
+    // other programs open the file for reading, writing or deleting.
     let handle = OpenOptions::new()
         .access_mode(FILE_READ_ATTRIBUTES)
         .share_mode(FILE_SHARE_READ_WRITE_DELETE)
         .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
         .open(path)
         .ok()?;
-    let mut info = FileAttributeTagInfo {
-        file_attributes: 0,
-        reparse_tag: 0,
-    };
-    let size = std::mem::size_of::<FileAttributeTagInfo>() as u32;
+    let mut info = MaybeUninit::<T>::zeroed();
+    let size = std::mem::size_of::<T>() as u32;
     let ok = unsafe {
         GetFileInformationByHandleEx(
             handle.as_raw_handle(),
-            FILE_ATTRIBUTE_TAG_INFO_CLASS,
-            std::ptr::addr_of_mut!(info).cast::<c_void>(),
+            class,
+            info.as_mut_ptr().cast::<c_void>(),
             size,
         )
     };
     if ok == 0 {
         return None;
     }
+    // SAFETY: the call succeeded and filled the whole class structure.
+    Some(unsafe { info.assume_init() })
+}
+
+#[cfg(windows)]
+fn windows_reparse_tag(path: &Path) -> Option<u32> {
+    const FILE_ATTRIBUTE_TAG_INFO_CLASS: i32 = 9;
+
+    #[repr(C)]
+    #[allow(dead_code)]
+    struct FileAttributeTagInfo {
+        file_attributes: u32,
+        reparse_tag: u32,
+    }
+
+    let info: FileAttributeTagInfo = windows_file_info(path, FILE_ATTRIBUTE_TAG_INFO_CLASS)?;
     Some(info.reparse_tag)
+}
+
+/// Windows ChangeTime for a path, read without following links or blocking
+/// other programs. Returns None when the call fails or the filesystem has no
+/// change time (FAT and some network shares report zero).
+#[cfg(windows)]
+pub(crate) fn windows_change_time(path: &Path) -> Option<u64> {
+    const FILE_BASIC_INFO_CLASS: i32 = 0;
+
+    #[repr(C)]
+    #[allow(dead_code)]
+    struct FileBasicInfo {
+        creation_time: i64,
+        last_access_time: i64,
+        last_write_time: i64,
+        change_time: i64,
+        file_attributes: u32,
+    }
+
+    let info: FileBasicInfo = windows_file_info(path, FILE_BASIC_INFO_CLASS)?;
+    u64::try_from(info.change_time)
+        .ok()
+        .filter(|time| *time != 0)
 }
 
 #[cfg(windows)]
@@ -2305,14 +2336,6 @@ fn hash_regular_file_cancellable(
 
 #[cfg(windows)]
 fn windows_file_identity(path: &Path) -> Option<(u64, [u8; 16])> {
-    use std::os::raw::c_void;
-    use std::os::windows::fs::OpenOptionsExt;
-    use std::os::windows::io::AsRawHandle;
-
-    const FILE_READ_ATTRIBUTES: u32 = 0x80;
-    const FILE_SHARE_READ_WRITE_DELETE: u32 = 0x1 | 0x2 | 0x4;
-    const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
-    const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
     const FILE_ID_INFO_CLASS: i32 = 18;
 
     #[repr(C)]
@@ -2321,39 +2344,7 @@ fn windows_file_identity(path: &Path) -> Option<(u64, [u8; 16])> {
         file_id: [u8; 16],
     }
 
-    #[link(name = "kernel32")]
-    extern "system" {
-        #[allow(non_snake_case)]
-        fn GetFileInformationByHandleEx(
-            file: *mut c_void,
-            class: i32,
-            info: *mut c_void,
-            size: u32,
-        ) -> i32;
-    }
-
-    let handle = OpenOptions::new()
-        .access_mode(FILE_READ_ATTRIBUTES)
-        .share_mode(FILE_SHARE_READ_WRITE_DELETE)
-        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
-        .open(path)
-        .ok()?;
-    let mut info = FileIdInfo {
-        volume_serial_number: 0,
-        file_id: [0; 16],
-    };
-    let size = std::mem::size_of::<FileIdInfo>() as u32;
-    let ok = unsafe {
-        GetFileInformationByHandleEx(
-            handle.as_raw_handle(),
-            FILE_ID_INFO_CLASS,
-            std::ptr::addr_of_mut!(info).cast::<c_void>(),
-            size,
-        )
-    };
-    if ok == 0 {
-        return None;
-    }
+    let info: FileIdInfo = windows_file_info(path, FILE_ID_INFO_CLASS)?;
     Some((info.volume_serial_number, info.file_id))
 }
 
