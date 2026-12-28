@@ -136,6 +136,21 @@ impl VisionEngine {
     }
 
     #[cfg(debug_assertions)]
+    pub fn testing_helper_starts(&self) -> usize {
+        self.helper.helper_starts()
+    }
+
+    #[cfg(debug_assertions)]
+    pub fn testing_recognize_calls(&self) -> usize {
+        self.helper.recognize_calls()
+    }
+
+    #[cfg(debug_assertions)]
+    pub fn testing_helper_pids(&self) -> Vec<u32> {
+        self.helper.helper_pids()
+    }
+
+    #[cfg(debug_assertions)]
     pub fn testing_advance_idle_clock(&self, by: Duration) {
         self.helper.advance_idle_clock(by);
     }
@@ -266,37 +281,56 @@ pub(crate) fn recognize_pixels(
     })
 }
 
+fn output_from_raw(raw: Vec<RawObservation>, started: Instant) -> OcrOutput {
+    let mut observations = Vec::with_capacity(raw.len());
+    for item in raw {
+        let chosen = group::choose_candidate(&item.texts);
+        if chosen.trim().is_empty() {
+            continue;
+        }
+        observations.push(TextObservation {
+            text: chosen,
+            confidence: item.confidence,
+            corners: item.corners,
+        });
+    }
+
+    let lines: Vec<OcrLine> = group::group_observations(observations);
+    let text = lines
+        .iter()
+        .map(|line| line.text.as_str())
+        .collect::<Vec<_>>()
+        .join("\n");
+    OcrOutput {
+        text,
+        lines,
+        engine: "vision".to_string(),
+        duration_ms: started.elapsed().as_millis() as u64,
+    }
+}
+
 impl OcrEngine for VisionEngine {
     fn ocr_image(&self, image: &DynamicImage) -> Result<OcrOutput> {
         let started = Instant::now();
         let (width, height, pixels) = decode::rgb_on_white(image)?;
-        let raw = self.helper.recognize(width, height, pixels.as_slice())?;
-
-        let mut observations = Vec::with_capacity(raw.len());
-        for item in raw {
-            let chosen = group::choose_candidate(&item.texts);
-            if chosen.trim().is_empty() {
-                continue;
+        let mut output = output_from_raw(
+            self.helper.recognize(width, height, pixels.as_slice())?,
+            started,
+        );
+        if crate::ocr::alnum_count(&output.text) == 0 {
+            output = output_from_raw(
+                self.helper.recognize(width, height, pixels.as_slice())?,
+                started,
+            );
+            if crate::ocr::alnum_count(&output.text) == 0 {
+                output = output_from_raw(
+                    self.helper
+                        .recognize_fresh(width, height, pixels.as_slice())?,
+                    started,
+                );
             }
-            observations.push(TextObservation {
-                text: chosen,
-                confidence: item.confidence,
-                corners: item.corners,
-            });
         }
-
-        let lines: Vec<OcrLine> = group::group_observations(observations);
-        let text = lines
-            .iter()
-            .map(|line| line.text.as_str())
-            .collect::<Vec<_>>()
-            .join("\n");
-        Ok(OcrOutput {
-            text,
-            lines,
-            engine: "vision".to_string(),
-            duration_ms: started.elapsed().as_millis() as u64,
-        })
+        Ok(output)
     }
 }
 
