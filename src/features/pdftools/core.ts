@@ -60,7 +60,8 @@ export const LOSSES = {
 export type Loss = keyof typeof LOSSES;
 
 /** Read before placing a new file whose letter shapes came from pages that were left out. */
-export const FONT_WARNING_TEXT = 'The pages you left out will not be in the new file. But the letter shapes they used may stay inside it. Someone with special tools could see which letters were used, and could sometimes work out a short code or a name. If that matters, do not share this file.';
+export const FONT_WARNING_TEXT = 'The pages you left out are not in the new file, but letter shapes they used may be. With special tools, someone could sometimes work out a short code or a name.';
+export const FONT_WARNING_ADVICE = 'If that matters, do not share the new file.';
 
 export interface OpenPdf {
   pages: PdfPage[];

@@ -18,7 +18,8 @@
 .snap-note ol { list-style: none; counter-reset: step; display: flex; flex-direction: column; gap: var(--space-2); }
 .snap-note li { counter-increment: step; display: grid; grid-template-columns: 1.6em 1fr; gap: var(--space-2); align-items: baseline; }
 .snap-note li::before { content: counter(step); font: var(--weight-medium) 0.8125rem/1.6em var(--font-mono); width: 1.6rem; height: 1.6rem; text-align: center; border: 1px solid var(--color-control-border); border-radius: 50%; }
-.snap-private { margin-top: auto; padding-top: var(--space-2); border-top: 1px dashed var(--color-hairline); font-size: var(--text-sm); color: var(--color-ink-secondary); }
+.snap-warn { margin-top: auto; padding: var(--space-2) var(--space-3); background: var(--color-expiry-surface); box-shadow: inset 4px 0 0 var(--color-accent); border-radius: var(--radius-sm); font-weight: var(--weight-semibold); }
+.snap-private { font-size: var(--text-sm); color: var(--color-ink-secondary); }
 .snap-scroll[data-offline] .snap-note { flex: 1 1 100%; }
 .snap-broken { width: 220px; max-width: 100%; align-self: center; fill: none; stroke: var(--color-ink); stroke-width: 2.5; stroke-linecap: round; stroke-linejoin: round; }
 .snap-broken .way { stroke: var(--color-control-border); stroke-dasharray: 2 8; }
@@ -51,7 +52,7 @@
 @keyframes snap-land { from { opacity: 0; transform: translateY(-28px) scale(1.12); } }
 @keyframes snap-ink { from { opacity: 0; scale: 1.35; } }
 @media (forced-colors: active) {
-  .snap-board, .snap-note, .snap-state, .snap-code { border: 1px solid CanvasText; }
+  .snap-board, .snap-note, .snap-warn, .snap-state, .snap-code { border: 1px solid CanvasText; }
 }
 /* Very large text in a small window: the board takes the whole space and the words tighten. */
 @container (max-width: 48rem) {

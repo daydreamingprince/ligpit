@@ -20,6 +20,11 @@ describe('the Phone Snap window', () => {
     expect(calls.onClose).toHaveBeenCalledOnce();
   });
 
+  it('warns about a Wi-Fi someone else controls', () => {
+    show(SNAP_VIEWS['snap-waiting'][1]);
+    expect(screen.getByText('Only use this on a Wi-Fi you trust. Someone who controls it could take the photo.')).toBeInTheDocument();
+  });
+
   it('offers a new code when the code has expired', () => {
     const calls = show(SNAP_VIEWS['snap-expired'][1]);
     const again = screen.getByRole('button', { name: 'Make a new code' });

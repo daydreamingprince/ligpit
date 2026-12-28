@@ -64,13 +64,16 @@ async function draw({ paper, index }: PdfPage, maxPx: number) {
 export interface PretendOptions {
   /** Every save is refused with this code. */
   refuse?: RefusalCode;
+  /** A save waits at the letter shapes warning. */
+  fontWarning?: boolean;
   /** A save takes this long, reporting pages as it goes, and can be stopped. */
   slowMs?: number;
 }
 
-export function pretendCore({ refuse, slowMs = 0 }: PretendOptions = {}): PdfCore & { saved: NewFile[] } {
+export function pretendCore({ refuse, slowMs = 0, fontWarning }: PretendOptions = {}): PdfCore & { saved: NewFile[] } {
   const saved: NewFile[] = [];
   const taken = new Set(PAPERS.map((p) => `${p.folder}/${p.name}`));
+  let held: (() => string[]) | null = null;
   return {
     saved,
     async listPdfs() {
@@ -95,7 +98,7 @@ export function pretendCore({ refuse, slowMs = 0 }: PretendOptions = {}): PdfCor
         job?.progress(Math.floor((total * step) / 20), total);
       }
       if (refuse) return no(refuse);
-      return files.map((file) => {
+      const names = () => files.map((file) => {
         const stem = file.name.replace(/\.pdf$/i, '');
         let name = `${stem}.pdf`;
         for (let n = 2; taken.has(`${file.folder}/${name}`); n += 1) name = `${stem}-${n}.pdf`;
@@ -103,6 +106,16 @@ export function pretendCore({ refuse, slowMs = 0 }: PretendOptions = {}): PdfCor
         saved.push({ ...file, name });
         return name;
       });
+      if (!fontWarning) return names();
+      held = names;
+      return no('needsFontWarning');
+    },
+    async placePdfSave() {
+      return held!();
+    },
+    async cancelPdfSave() {},
+    async undoPdfSave() {
+      return saved.splice(0).map((file) => file.name);
     },
   };
 }

@@ -1,7 +1,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { useState } from 'react';
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
-import { FONT_WARNING_TEXT, LOSSES, REFUSALS, refusalCode, type Loss, type PdfCore, type SavePdfs } from './core';
+import { FONT_WARNING_ADVICE, FONT_WARNING_TEXT, LOSSES, REFUSALS, refusalCode, type Loss, type PdfCore, type SavePdfs } from './core';
 import { words } from '../remove/words';
 import { PdfDesk } from './PdfDesk';
 
@@ -83,10 +83,13 @@ test('a shared-font warning waits for Save anyway and places the same job', asyn
   expect(card.className).toBe('pdf-refused');
   expect(within(card).getByRole('heading', { name: 'Some letter shapes stay in the file.' })).toBeTruthy();
   expect(within(card).getByText(FONT_WARNING_TEXT)).toBeTruthy();
-  expect(FONT_WARNING_TEXT).toBe('The pages you left out will not be in the new file. But the letter shapes they used may stay inside it. Someone with special tools could see which letters were used, and could sometimes work out a short code or a name. If that matters, do not share this file.');
+  expect(FONT_WARNING_TEXT).toBe('The pages you left out are not in the new file, but letter shapes they used may be. With special tools, someone could sometimes work out a short code or a name.');
+  expect(within(card).getByText(FONT_WARNING_ADVICE).textContent).toBe('If that matters, do not share the new file.');
+  expect(within(card).getByText('Your original has not changed.')).toBeTruthy();
+  expect(within(card).getAllByRole('button').map((b) => [b.textContent, b.className])).toEqual([['Cancel', 'secondary'], ['Save anyway', 'secondary']]);
   expect(within(card).getByRole('button', { name: 'Save anyway' })).toBeTruthy();
   expect(within(card).getByRole('button', { name: 'Cancel' })).toBeTruthy();
-  expect(card).toHaveFocus();
+  await waitFor(() => expect(card).toHaveFocus());
   expect(jobIds).toHaveLength(1);
   expect(jobIds[0]).toBeTruthy();
   expect(placePdfSave).not.toHaveBeenCalled();
