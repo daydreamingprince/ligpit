@@ -2323,6 +2323,55 @@ fn fake_helper_answers_and_is_reused() {
 
 #[cfg(all(target_os = "macos", debug_assertions))]
 #[test]
+fn fake_helper_empty_once_reads_words_on_second_try() {
+    let engine = vision_engine_for_tests(
+        Some("empty-once"),
+        Duration::from_secs(5),
+        Duration::from_secs(5),
+    );
+    let image = decode::decode_bytes(&synthetic_png(227)).expect("synthetic image");
+    let output = engine.ocr_image(&image).expect("fake helper retry answer");
+    assert!(
+        output.text.contains("Fake helper reading 2468"),
+        "{output:?}"
+    );
+    assert_eq!(engine.testing_recognize_calls(), 2);
+    assert_eq!(engine.testing_helper_starts(), 1);
+    let pids = engine.testing_helper_pids();
+    assert_eq!(pids.len(), 1, "the second try must reuse the same helper");
+    assert_eq!(engine.testing_helper_pid(), Some(pids[0]));
+    assert!(engine.testing_helper_is_warm());
+}
+
+#[cfg(all(target_os = "macos", debug_assertions))]
+#[test]
+fn fake_helper_empty_twice_reads_words_from_a_fresh_helper() {
+    let engine = vision_engine_for_tests(
+        Some("empty-twice"),
+        Duration::from_secs(5),
+        Duration::from_secs(5),
+    );
+    let image = decode::decode_bytes(&synthetic_png(228)).expect("synthetic image");
+    let output = engine.ocr_image(&image).expect("fresh helper answer");
+    assert!(
+        output.text.contains("Fake helper reading 2468"),
+        "{output:?}"
+    );
+    assert_eq!(engine.testing_recognize_calls(), 3);
+    assert_eq!(engine.testing_helper_starts(), 2);
+    let pids = engine.testing_helper_pids();
+    assert_eq!(pids.len(), 2);
+    assert_ne!(pids[0], pids[1], "the third try must use a fresh helper");
+    assert!(
+        wait_until_gone(pids[0], WAIT_TIMEOUT),
+        "the first helper should be reaped before the fresh helper answers"
+    );
+    assert_eq!(engine.testing_helper_pid(), Some(pids[1]));
+    assert!(engine.testing_helper_is_warm());
+}
+
+#[cfg(all(target_os = "macos", debug_assertions))]
+#[test]
 fn fake_helper_temporary_error_is_reaped_and_retry_uses_new_helper_then_next_file_reads() {
     let engine = vision_engine_for_tests(
         Some("temp-error-once"),

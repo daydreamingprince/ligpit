@@ -551,6 +551,12 @@ pub(crate) struct HelperService {
     #[cfg(debug_assertions)]
     idle_checks: AtomicUsize,
     #[cfg(debug_assertions)]
+    helper_starts: AtomicUsize,
+    #[cfg(debug_assertions)]
+    recognize_calls: AtomicUsize,
+    #[cfg(debug_assertions)]
+    helper_pids: Mutex<Vec<u32>>,
+    #[cfg(debug_assertions)]
     observed_timeouts: Mutex<Vec<Duration>>,
 }
 
@@ -752,6 +758,12 @@ impl HelperService {
             #[cfg(debug_assertions)]
             idle_checks: AtomicUsize::new(0),
             #[cfg(debug_assertions)]
+            helper_starts: AtomicUsize::new(0),
+            #[cfg(debug_assertions)]
+            recognize_calls: AtomicUsize::new(0),
+            #[cfg(debug_assertions)]
+            helper_pids: Mutex::new(Vec::new()),
+            #[cfg(debug_assertions)]
             observed_timeouts: Mutex::new(Vec::new()),
         });
         if !idle_timeout.is_zero() {
@@ -797,6 +809,24 @@ impl HelperService {
     #[cfg(debug_assertions)]
     pub(crate) fn idle_checks(&self) -> usize {
         self.idle_checks.load(Ordering::SeqCst)
+    }
+
+    #[cfg(debug_assertions)]
+    pub(crate) fn helper_starts(&self) -> usize {
+        self.helper_starts.load(Ordering::SeqCst)
+    }
+
+    #[cfg(debug_assertions)]
+    pub(crate) fn recognize_calls(&self) -> usize {
+        self.recognize_calls.load(Ordering::SeqCst)
+    }
+
+    #[cfg(debug_assertions)]
+    pub(crate) fn helper_pids(&self) -> Vec<u32> {
+        self.helper_pids
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
     }
 
     #[cfg(debug_assertions)]
@@ -932,7 +962,16 @@ impl HelperService {
             let _ = child.wait();
             return Err(CODE_SPAWN);
         };
-        self.current_pid.store(child.id(), Ordering::SeqCst);
+        let pid = child.id();
+        self.current_pid.store(pid, Ordering::SeqCst);
+        #[cfg(debug_assertions)]
+        {
+            self.helper_starts.fetch_add(1, Ordering::SeqCst);
+            self.helper_pids
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .push(pid);
+        }
         state.child = Some(HelperChild {
             child,
             stdin,
@@ -985,8 +1024,30 @@ impl HelperService {
         height: u32,
         pixels: &[u8],
     ) -> Result<Vec<RawObservation>> {
+        self.recognize_with(width, height, pixels, false)
+    }
+
+    pub(crate) fn recognize_fresh(
+        &self,
+        width: u32,
+        height: u32,
+        pixels: &[u8],
+    ) -> Result<Vec<RawObservation>> {
+        self.recognize_with(width, height, pixels, true)
+    }
+
+    fn recognize_with(
+        &self,
+        width: u32,
+        height: u32,
+        pixels: &[u8],
+        fresh: bool,
+    ) -> Result<Vec<RawObservation>> {
         let mut state = self.lock_state();
         self.reap_dead(&mut state);
+        if fresh && state.child.is_some() {
+            self.end_helper(&mut state);
+        }
         if state.child.is_none() {
             if let Err(code) = self.spawn(&mut state) {
                 return Err(temporary_failure(code));
@@ -1007,15 +1068,19 @@ impl HelperService {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .push(timeout);
         let outcome = match state.child.as_mut() {
-            Some(child) => Self::exchange(
-                child,
-                width,
-                height,
-                sequence,
-                pixels,
-                timeout,
-                self.config.clock.as_ref(),
-            ),
+            Some(child) => {
+                #[cfg(debug_assertions)]
+                self.recognize_calls.fetch_add(1, Ordering::SeqCst);
+                Self::exchange(
+                    child,
+                    width,
+                    height,
+                    sequence,
+                    pixels,
+                    timeout,
+                    self.config.clock.as_ref(),
+                )
+            }
             None => Err(ExchangeError::Died),
         };
         let result = match outcome {
@@ -1080,6 +1145,9 @@ impl Drop for HelperService {
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum FakeMode {
     Answer,
+    EmptyOnce,
+    EmptyTwice,
+    EmptyAlways,
     Hang,
     HangOnce,
     DieHalfway,
@@ -1099,6 +1167,9 @@ impl FakeMode {
     fn parse(value: &str) -> Option<Self> {
         match value {
             "answer" => Some(Self::Answer),
+            "empty-once" => Some(Self::EmptyOnce),
+            "empty-twice" => Some(Self::EmptyTwice),
+            "empty-always" => Some(Self::EmptyAlways),
             "hang" => Some(Self::Hang),
             "hang-once" => Some(Self::HangOnce),
             "die-halfway" => Some(Self::DieHalfway),
@@ -1139,6 +1210,11 @@ pub fn run_helper_if_requested() {
     #[cfg(not(debug_assertions))]
     let fake = None;
     run_helper_server(fake);
+}
+
+#[cfg(debug_assertions)]
+fn fake_empty() -> HelperReply {
+    HelperReply::Observations(Vec::new())
 }
 
 #[cfg(debug_assertions)]
@@ -1185,6 +1261,21 @@ enum FakeAction {
 fn fake_action(mode: &FakeMode, sequence: u32) -> FakeAction {
     match mode {
         FakeMode::Answer => FakeAction::Reply(fake_answer()),
+        FakeMode::EmptyOnce => {
+            if sequence <= 1 {
+                FakeAction::Reply(fake_empty())
+            } else {
+                FakeAction::Reply(fake_answer())
+            }
+        }
+        FakeMode::EmptyTwice => {
+            if sequence <= 2 {
+                FakeAction::Reply(fake_empty())
+            } else {
+                FakeAction::Reply(fake_answer())
+            }
+        }
+        FakeMode::EmptyAlways => FakeAction::Reply(fake_empty()),
         FakeMode::Hang => FakeAction::Hang,
         FakeMode::HangOnce => {
             if sequence <= 1 {
