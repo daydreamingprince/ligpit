@@ -88,7 +88,10 @@
 .pdf-ghost { position: fixed; z-index: 50; pointer-events: none; transform-origin: 0 0; box-shadow: var(--shadow-float); }
 
 .pdf-done { display: flex; flex-direction: column; align-items: center; gap: var(--space-2); text-align: center; font-size: var(--text-sm); overflow-wrap: anywhere; }
-.pdf-filed { position: relative; width: 170px; height: 184px; }
+.pdf-filed { position: relative; flex: none; width: 170px; height: 184px; }
+/* With many names the next step stays in reach at the foot of the slip. */
+.pdf-next { position: sticky; bottom: calc(-1 * var(--space-5)); align-self: stretch; display: flex; flex-wrap: wrap; gap: var(--space-2); padding-block: var(--space-2) var(--space-3); margin-bottom: calc(-1 * var(--space-3)); background: var(--color-paper); }
+.pdf-next > * { flex: 1 1 7em; height: auto; min-height: var(--control-height-primary); }
 /* The drawer's front hides the foot of the paper; the stamp stays in view above it. */
 .pdf-filed-paper { position: absolute; top: 4px; left: 37px; width: 96px; height: 136px; box-shadow: var(--shadow-sheet); }
 .pdf-filed-paper canvas { display: block; width: 100%; height: 100%; }
@@ -138,6 +141,8 @@
   .pdf-slip { padding: var(--space-3); gap: var(--space-3); }
   .pdf-slip > .pdf-act { bottom: calc(-1 * var(--space-3)); margin-bottom: calc(-1 * var(--space-3)); }
   .pdf-names { max-height: none; flex: none; }
+  .pdf-filed { zoom: 0.7; }
+  .pdf-next { bottom: calc(-1 * var(--space-3)); margin-bottom: calc(-1 * var(--space-3)); }
 }
 
 /* Forced colours drop fills and shadows and give every border, clear ones too, the same colour. */

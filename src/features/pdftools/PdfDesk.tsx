@@ -700,20 +700,24 @@ function Table({ core, papers, opened, layout, send, onBack, onExit, onAgain }: 
                   <ul>{losses.map((loss) => <li key={loss}>{LOSSES[loss]}</li>)}</ul>
                 </div>
               )}
-              <div className="pdf-names">
-                {runs.map((run, i) => (
-                  <label key={run[0]!.key}>
-                    <span>{runs.length > 1 ? `Name of file ${i + 1}` : 'Name'} · {pagesText(run.length)}</span>
-                    <span className="pdf-name">
-                      <NameField disabled={busy} value={nameOf(run, i)} onChange={(value) => { setNames({ ...names, [run[0]!.key]: value }); setSaved(null); setNotice(null); }} />
-                      <span className="mono">.pdf</span>
-                    </span>
-                  </label>
-                ))}
-              </div>
-              <p><span className="pdf-note">Saved in</span><br /><span className="mono">{folder}</span></p>
-              <p className="pdf-promise">{used.length > 1 ? 'Your originals are not changed.' : 'Your original is not changed.'}{canSave ? ' A name already in use gets a number.' : ''}</p>
-              {canSave && apart && !saved && <p className="pdf-note">Before saving, Ligpit checks that the pages you left out are not inside the new {runs.length > 1 ? 'files' : 'file'}.</p>}
+              {!saved && (
+                <>
+                <div className="pdf-names">
+                  {runs.map((run, i) => (
+                    <label key={run[0]!.key}>
+                      <span>{runs.length > 1 ? `Name of file ${i + 1}` : 'Name'} · {pagesText(run.length)}</span>
+                      <span className="pdf-name">
+                        <NameField disabled={busy} value={nameOf(run, i)} onChange={(value) => { setNames({ ...names, [run[0]!.key]: value }); setNotice(null); }} />
+                        <span className="mono">.pdf</span>
+                      </span>
+                    </label>
+                  ))}
+                </div>
+                <p><span className="pdf-note">Saved in</span><br /><span className="mono">{folder}</span></p>
+                <p className="pdf-promise">{used.length > 1 ? 'Your originals are not changed.' : 'Your original is not changed.'}{canSave ? ' A name already in use gets a number.' : ''}</p>
+                {canSave && apart && <p className="pdf-note">Before saving, Ligpit checks that the pages you left out are not inside the new {runs.length > 1 ? 'files' : 'file'}.</p>}
+                </>
+              )}
               {damaged >= 0 && (
                 <p className="pdf-warn">Page {damaged + 1} is damaged{canSave ? ' and cannot be copied. Remove it to save.' : '.'}{' '}
                   <button type="button" onClick={() => go(damaged)}>Show it</button>
@@ -725,11 +729,15 @@ function Table({ core, papers, opened, layout, send, onBack, onExit, onAgain }: 
                     <Filed core={core} page={sheets[0]!} shelf={folder.split('/')[0]!} drawer={!onDesk} />
                     <p>Saved {saved.names.length === 1 ? 'the new file' : `${saved.names.length} new files`} {onDesk ? 'on your desk' : `in ${folder}`}</p>
                     {saved.names.map((name) => <p key={name} className="mono">{breakable(name)}</p>)}
-                    {core.undoPdfSave && (
-                      <button type="button" className="secondary" disabled={undoing} onClick={() => void undo()}>
-                        {undoing ? 'Undoing…' : 'Undo'}
-                      </button>
-                    )}
+                    <p className="pdf-note">{originals}</p>
+                    <div className="pdf-next">
+                      {core.undoPdfSave && (
+                        <button type="button" className="secondary" disabled={undoing} onClick={() => void undo()}>
+                          {undoing ? 'Undoing…' : 'Undo'}
+                        </button>
+                      )}
+                      <button type="button" className="primary" disabled={undoing} onClick={onExit}>Done</button>
+                    </div>
                   </div>
                   {undoTrouble && <p className="pdf-warn" role="alert">{REFUSALS[undoTrouble]}</p>}
                 </>
