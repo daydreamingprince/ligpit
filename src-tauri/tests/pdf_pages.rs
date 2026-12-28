@@ -815,6 +815,26 @@ fn locked_pdf_opens_only_with_its_password_and_close_forgets_it() {
 }
 
 #[test]
+fn pdfium_reports_only_signatures_with_contents() {
+    let signed = pdf::in_process::read_info(&all_losses_pdf(), &[]).expect("signed PDF reads");
+    assert!(signed.losses.signature, "a signed PDF is reported");
+
+    let blank = pdf::in_process::read_info(&blank_form_pdf(), &[]).expect("blank form reads");
+    assert!(
+        !blank.losses.signature,
+        "a blank signature field is not reported as signed"
+    );
+
+    let (mut plain, _page_id, _pages_id, _catalog_id, _font_id) = one_page_shell();
+    let plain_bytes = save_pdf(&mut plain);
+    let plain = pdf::in_process::read_info(&plain_bytes, &[]).expect("plain PDF reads");
+    assert!(
+        !plain.losses.signature,
+        "an unsigned PDF is not reported as signed"
+    );
+}
+
+#[test]
 fn losses_are_reported_for_a_pdf_that_really_has_them() {
     let _serial = serial();
     let losses = write_one_and_open(

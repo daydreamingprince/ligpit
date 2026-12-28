@@ -948,6 +948,10 @@ fn set_published_permissions(_file: &File, _source_meta: &Metadata) -> io::Resul
 fn create_private_file(path: &Path) -> io::Result<File> {
     let mut options = OpenOptions::new();
     options.write(true).create_new(true);
+    // Windows reads the file identity through this handle, which needs the
+    // read-attributes access that comes with read access.
+    #[cfg(windows)]
+    options.read(true);
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
@@ -1051,9 +1055,7 @@ struct FileId {
     #[cfg(unix)]
     ino: u64,
     #[cfg(windows)]
-    creation_time: u64,
-    #[cfg(windows)]
-    file_attributes: u32,
+    identity: Option<(u64, [u8; 16])>,
     #[cfg(not(any(unix, windows)))]
     len: u64,
 }
@@ -1068,36 +1070,39 @@ impl FileId {
         }
     }
 
-    #[cfg(windows)]
-    fn from_metadata(meta: &Metadata) -> Self {
-        use std::os::windows::fs::MetadataExt;
-        Self {
-            creation_time: meta.creation_time(),
-            file_attributes: meta.file_attributes(),
-        }
-    }
-
     #[cfg(not(any(unix, windows)))]
     fn from_metadata(meta: &Metadata) -> Self {
         Self { len: meta.len() }
     }
 
+    #[cfg(windows)]
+    fn from_open_file(file: &File) -> io::Result<Self> {
+        Ok(Self {
+            identity: windows_file_identity_of_handle(file),
+        })
+    }
+
+    #[cfg(not(windows))]
+    fn from_open_file(file: &File) -> io::Result<Self> {
+        let meta = file.metadata()?;
+        Ok(Self::from_metadata(&meta))
+    }
+
     #[cfg(unix)]
-    fn matches(&self, meta: &Metadata) -> bool {
+    fn matches(&self, _path: &Path, meta: &Metadata) -> bool {
         use std::os::unix::fs::MetadataExt;
         !meta.file_type().is_symlink() && meta.dev() == self.dev && meta.ino() == self.ino
     }
 
     #[cfg(windows)]
-    fn matches(&self, meta: &Metadata) -> bool {
-        use std::os::windows::fs::MetadataExt;
+    fn matches(&self, path: &Path, meta: &Metadata) -> bool {
         !meta.file_type().is_symlink()
-            && meta.creation_time() == self.creation_time
-            && meta.file_attributes() == self.file_attributes
+            && self.identity.is_some()
+            && self.identity == windows_file_identity(path)
     }
 
     #[cfg(not(any(unix, windows)))]
-    fn matches(&self, meta: &Metadata) -> bool {
+    fn matches(&self, _path: &Path, meta: &Metadata) -> bool {
         !meta.file_type().is_symlink() && meta.len() == self.len
     }
 }
@@ -1111,10 +1116,9 @@ struct CreatedGuard {
 
 impl CreatedGuard {
     fn from_new_file(path: PathBuf, file: &File) -> io::Result<Self> {
-        let meta = file.metadata()?;
         Ok(Self {
             path,
-            id: FileId::from_metadata(&meta),
+            id: FileId::from_open_file(file)?,
             armed: true,
         })
     }
@@ -1124,9 +1128,12 @@ impl CreatedGuard {
     }
 
     fn refresh_from_file(&mut self, file: &File) {
-        if let Ok(meta) = file.metadata() {
-            self.id = FileId::from_metadata(&meta);
+        #[cfg(not(windows))]
+        if let Ok(id) = FileId::from_open_file(file) {
+            self.id = id;
         }
+        #[cfg(windows)]
+        let _ = file;
     }
 
     fn remove_now(&mut self) -> io::Result<()> {
@@ -1135,7 +1142,7 @@ impl CreatedGuard {
         }
         match fs::symlink_metadata(&self.path) {
             Ok(meta) => {
-                if !self.id.matches(&meta) {
+                if !self.id.matches(&self.path, &meta) {
                     self.armed = false;
                     return Ok(());
                 }
@@ -1167,16 +1174,12 @@ impl Drop for CreatedGuard {
 }
 
 #[cfg(windows)]
-fn windows_file_info<T>(path: &Path, class: i32) -> Option<T> {
+fn windows_file_info_from_handle<T>(
+    handle: &impl std::os::windows::io::AsRawHandle,
+    class: i32,
+) -> Option<T> {
     use std::mem::MaybeUninit;
     use std::os::raw::c_void;
-    use std::os::windows::fs::OpenOptionsExt;
-    use std::os::windows::io::AsRawHandle;
-
-    const FILE_READ_ATTRIBUTES: u32 = 0x80;
-    const FILE_SHARE_READ_WRITE_DELETE: u32 = 0x1 | 0x2 | 0x4;
-    const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
-    const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
 
     #[link(name = "kernel32")]
     extern "system" {
@@ -1189,14 +1192,6 @@ fn windows_file_info<T>(path: &Path, class: i32) -> Option<T> {
         ) -> i32;
     }
 
-    // Read attributes only, without following a link and while still letting
-    // other programs open the file for reading, writing or deleting.
-    let handle = OpenOptions::new()
-        .access_mode(FILE_READ_ATTRIBUTES)
-        .share_mode(FILE_SHARE_READ_WRITE_DELETE)
-        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
-        .open(path)
-        .ok()?;
     let mut info = MaybeUninit::<T>::zeroed();
     let size = std::mem::size_of::<T>() as u32;
     let ok = unsafe {
@@ -1212,6 +1207,26 @@ fn windows_file_info<T>(path: &Path, class: i32) -> Option<T> {
     }
     // SAFETY: the call succeeded and filled the whole class structure.
     Some(unsafe { info.assume_init() })
+}
+
+#[cfg(windows)]
+fn windows_file_info<T>(path: &Path, class: i32) -> Option<T> {
+    use std::os::windows::fs::OpenOptionsExt;
+
+    const FILE_READ_ATTRIBUTES: u32 = 0x80;
+    const FILE_SHARE_READ_WRITE_DELETE: u32 = 0x1 | 0x2 | 0x4;
+    const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
+    const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+
+    // Read attributes only, without following a link and while still letting
+    // other programs open the file for reading, writing or deleting.
+    let handle = OpenOptions::new()
+        .access_mode(FILE_READ_ATTRIBUTES)
+        .share_mode(FILE_SHARE_READ_WRITE_DELETE)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(path)
+        .ok()?;
+    windows_file_info_from_handle(&handle, class)
 }
 
 #[cfg(windows)]
@@ -1868,8 +1883,8 @@ fn try_reserve_publish(
             });
         }
     };
-    let meta = match dest_file.metadata() {
-        Ok(meta) => meta,
+    let mut dest_guard = match CreatedGuard::from_new_file(candidate.to_path_buf(), &dest_file) {
+        Ok(guard) => guard,
         Err(source) => {
             drop(dest_file);
             let _ = fs::remove_file(candidate);
@@ -1878,11 +1893,6 @@ fn try_reserve_publish(
                 source,
             });
         }
-    };
-    let mut dest_guard = CreatedGuard {
-        path: candidate.to_path_buf(),
-        id: FileId::from_metadata(&meta),
-        armed: true,
     };
     if cancel_requested(cancel) {
         cleanup_reserved(dest_file, &mut dest_guard);
@@ -2004,7 +2014,9 @@ fn try_reserve_publish(
         let _ = dest_guard.remove_now();
         return Err(cancelled_error(candidate));
     }
-    // Windows knows this copy by its creation time, which was just restored.
+    // Windows keeps the file id read from the open handle, which still matches
+    // after restoring times, so only other platforms refresh here.
+    #[cfg(not(windows))]
     if let Ok(file) = File::open(candidate) {
         dest_guard.refresh_from_file(&file);
     }
@@ -2360,16 +2372,24 @@ fn hash_regular_file_cancellable(
 }
 
 #[cfg(windows)]
+const FILE_ID_INFO_CLASS: i32 = 18;
+
+#[cfg(windows)]
+#[repr(C)]
+struct FileIdInfo {
+    volume_serial_number: u64,
+    file_id: [u8; 16],
+}
+
+#[cfg(windows)]
 fn windows_file_identity(path: &Path) -> Option<(u64, [u8; 16])> {
-    const FILE_ID_INFO_CLASS: i32 = 18;
-
-    #[repr(C)]
-    struct FileIdInfo {
-        volume_serial_number: u64,
-        file_id: [u8; 16],
-    }
-
     let info: FileIdInfo = windows_file_info(path, FILE_ID_INFO_CLASS)?;
+    Some((info.volume_serial_number, info.file_id))
+}
+
+#[cfg(windows)]
+fn windows_file_identity_of_handle(file: &File) -> Option<(u64, [u8; 16])> {
+    let info: FileIdInfo = windows_file_info_from_handle(file, FILE_ID_INFO_CLASS)?;
     Some((info.volume_serial_number, info.file_id))
 }
 
