@@ -46,12 +46,6 @@ const PHONE_WORDS = {
 
 type PhoneState = keyof typeof PHONE_WORDS;
 
-/** The two light-theme phone contrast faults left for the designer; no other fault is allowed. */
-const KNOWN_PHONE_CONTRAST = [
-  /^light \w+ text: p\.note "The photo goes straight to y": [\d.]+:1 /,
-  /^light \w+ edge: button#first\.btn\.primary "[^"]+" border (?:top|left|right|bottom): [\d.]+:1 /,
-];
-
 interface PhoneHarness {
   helloCalls: number;
   sends: { file: File; name: string; type: string; size: number }[];
@@ -815,12 +809,7 @@ for (const theme of THEMES) {
     }
 
     expect(problems, 'audit and layout').toEqual([]);
-    // Two light-theme contrast faults are real and left for the designer (the look stays as it is):
-    // the note is --soft on --desk (under 4.5:1) and the primary button's accent border on the
-    // wood is under 3:1. Everything else must pass, and the faults are written into the report.
-    const known = contrast.filter((line) => KNOWN_PHONE_CONTRAST.some((pattern) => pattern.test(line)));
-    for (const line of known) testInfo.annotations.push({ type: 'known contrast fault', description: line });
-    expect(contrast.filter((line) => !known.includes(line)), 'contrast failures').toEqual([]);
+    expect(contrast, 'contrast failures').toEqual([]);
   });
 }
 
