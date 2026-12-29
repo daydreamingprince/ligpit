@@ -1115,6 +1115,7 @@ pub(crate) struct CachedMoneyReading {
     doc_kind: DocKind,
     shop_currency: Option<String>,
     usual_currency: Option<String>,
+    shop_direction: Option<MoneyDirection>,
     reading: Option<crate::amounts::AmountReading>,
     currency_from_shop: bool,
 }
@@ -1172,6 +1173,7 @@ fn money_reading_from_text(
     doc_kind: DocKind,
     text: &str,
     saved_store: Option<Option<String>>,
+    remember_direction: bool,
 ) -> Option<TextMoneyReading> {
     let root = &session.root;
     let saved_store = match saved_store {
@@ -1184,6 +1186,14 @@ fn money_reading_from_text(
     let saved_shop = saved_store.or_else(|| row.store_text.clone());
     let (shop_currency, usual_currency) =
         crate::money_backfill::typed_currency_choices(root, saved_shop.as_deref());
+    let shop_direction = if remember_direction {
+        saved_shop
+            .as_deref()
+            .and_then(money::shop_key)
+            .and_then(|key| money::remembered_shop_direction(root, &key))
+    } else {
+        None
+    };
     let text_hash = reading_text_hash(text);
     {
         let guard = session
@@ -1195,6 +1205,7 @@ fn money_reading_from_text(
                 && cached.text_hash == text_hash
                 && cached.shop_currency == shop_currency
                 && cached.usual_currency == usual_currency
+                && cached.shop_direction == shop_direction
             {
                 return cached.reading.clone().map(|reading| TextMoneyReading {
                     reading,
@@ -1207,7 +1218,10 @@ fn money_reading_from_text(
         shop_currency: shop_currency.as_deref(),
         usual_currency: usual_currency.as_deref(),
     };
-    let reading = crate::money_backfill::read_money_from_text(text, doc_kind, &choices);
+    let mut reading = crate::money_backfill::read_money_from_text(text, doc_kind, &choices);
+    if let Some(found) = reading.as_mut() {
+        money::apply_remembered_direction(found, text, shop_direction);
+    }
     let currency_from_shop = reading.as_ref().is_some_and(|reading| {
         crate::money_backfill::reading_uses_shop_currency(text, &choices, reading)
     });
@@ -1223,6 +1237,7 @@ fn money_reading_from_text(
                 doc_kind,
                 shop_currency,
                 usual_currency,
+                shop_direction,
                 reading: reading.clone(),
                 currency_from_shop,
             },
@@ -1307,7 +1322,14 @@ fn money_view_for_row(
             Some(record) => record.currency.is_none() && record.source != MoneySource::Typed,
         };
     let reading = if needs_reading {
-        money_reading_from_text(session, row, doc_kind, text, saved_store)
+        money_reading_from_text(
+            session,
+            row,
+            doc_kind,
+            text,
+            saved_store,
+            filed_shelf_kind(row).is_none(),
+        )
     } else {
         None
     };
@@ -2436,6 +2458,10 @@ impl AppState {
                             &session.root,
                             saved_shop.as_deref(),
                         );
+                    let shop_direction = saved_shop
+                        .as_deref()
+                        .and_then(money::shop_key)
+                        .and_then(|key| money::remembered_shop_direction(&session.root, &key));
                     let choices = crate::amounts::CurrencyChoices {
                         shop_currency: shop_currency.as_deref(),
                         usual_currency: usual_currency.as_deref(),
@@ -2445,7 +2471,8 @@ impl AppState {
                         suggestion.doc_kind,
                         &choices,
                     ) {
-                        Some(reading) => {
+                        Some(mut reading) => {
+                            money::apply_remembered_direction(&mut reading, &text, shop_direction);
                             let from_shop = crate::money_backfill::reading_uses_shop_currency(
                                 &text, &choices, &reading,
                             );
@@ -2712,6 +2739,7 @@ impl AppState {
                     suggestion.doc_kind,
                     &ocr_text,
                     Some(details.store.clone()),
+                    true,
                 ) {
                     let (shop_currency, _) = crate::money_backfill::typed_currency_choices(
                         &session.root,
@@ -2734,6 +2762,7 @@ impl AppState {
                 suggestion.doc_kind,
                 &ocr_text,
                 Some(details.store.clone()),
+                true,
             );
             match reading {
                 Some(reading) => {
@@ -2834,6 +2863,18 @@ impl AppState {
                     if let Some(currency) = record.currency.clone() {
                         money::mark_typed_answer(record, filed_at_us);
                         chosen_currency = Some(currency);
+                    }
+                }
+            }
+        }
+        if let Some(direction) = prepared.money_direction {
+            if matches!(direction, MoneyDirection::In | MoneyDirection::Out)
+                && money::direction_answer_remembered(suggestion.doc_kind.as_str(), &ocr_text)
+                && details.store.as_deref().and_then(money::shop_key).is_some()
+            {
+                if let Some(record) = written_money.as_mut() {
+                    if record.source == MoneySource::Typed {
+                        money::mark_direction_answer(record, direction, filed_at_us);
                     }
                 }
             }
@@ -3704,7 +3745,8 @@ impl AppState {
                     crate::money_backfill::read_ocr_text_for_money(&session.root, &row.sha256);
                 let doc_kind = raw_suggestion_for_row_with_text(&session, &row, &text).doc_kind;
                 if finished {
-                    let reading = money_reading_from_text(&session, &row, doc_kind, &text, None);
+                    let reading =
+                        money_reading_from_text(&session, &row, doc_kind, &text, None, false);
                     match reading {
                         Some(reading) => {
                             let mut record = MoneyRecord::from_reading(

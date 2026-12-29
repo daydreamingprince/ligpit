@@ -18,6 +18,16 @@ use tauri::State;
 pub struct MoneyPaperView {
     pub doc_kind: String,
     pub money: Option<MoneyView>,
+    /// The remembered direction saved for this paper's name, when it applies.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub direction_saved: Option<DirectionSavedView>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DirectionSavedView {
+    pub direction: MoneyDirection,
+    pub name: String,
 }
 
 fn invalid_amount() -> CommandError {
@@ -175,6 +185,7 @@ impl AppState {
         Ok(MoneyPaperView {
             doc_kind: suggestion.doc_kind,
             money: suggestion.money,
+            direction_saved: None,
         })
     }
 
@@ -209,6 +220,7 @@ impl AppState {
         if row.sha256 != initial.sha256 {
             return Err(file_changed());
         }
+        let mut direction_saved = None;
         {
             let _storage = self.lock_storage();
             self.ensure_session_current(&session)?;
@@ -228,18 +240,52 @@ impl AppState {
             }
             if has_answer {
                 let before = existing;
+                let direction_edit = edits.money_direction.filter(|direction| {
+                    matches!(direction, MoneyDirection::In | MoneyDirection::Out)
+                });
+                let shop = self.shop_for_money_change(&session, &row);
+                let shop_key = shop.as_deref().and_then(money::shop_key);
+                let direction_before = shop_key
+                    .as_deref()
+                    .and_then(|key| money::remembered_shop_direction(&session.root, key));
+                let direction_remembered = match direction_edit {
+                    Some(_) => {
+                        let doc_kind = self.suggest_file(id)?.doc_kind;
+                        let text = crate::money_backfill::read_text(&session.root, &row.sha256);
+                        shop_key.is_some() && money::direction_answer_remembered(&doc_kind, &text)
+                    }
+                    None => false,
+                };
                 let mut record = match before.clone() {
                     Some(record) => record,
                     None => self.money_record_to_change(&row, id)?,
                 };
                 apply_money_set(&mut record, &edits)?;
                 let chose_currency = edits.currency.is_some() && record.currency.is_some();
+                let answer_at =
+                    (chose_currency || direction_remembered).then(|| self.next_filed_at_us());
                 if chose_currency {
-                    money::mark_typed_answer(&mut record, self.next_filed_at_us());
+                    money::mark_typed_answer(&mut record, answer_at.expect("answer time"));
+                }
+                if direction_remembered {
+                    if let (Some(direction), Some(at)) = (direction_edit, answer_at) {
+                        money::mark_direction_answer(&mut record, direction, at);
+                    }
+                }
+                if let Some(direction) = direction_edit.filter(|_| direction_remembered) {
+                    let name = shop
+                        .as_deref()
+                        .map(str::trim)
+                        .unwrap_or_default()
+                        .to_string();
+                    if !name.is_empty()
+                        && (direction == MoneyDirection::In
+                            || direction_before == Some(MoneyDirection::In))
+                    {
+                        direction_saved = Some(DirectionSavedView { direction, name });
+                    }
                 }
                 if before.as_ref() != Some(&record) {
-                    let shop = self.shop_for_money_change(&session, &row);
-                    let shop_key = shop.as_deref().and_then(money::shop_key);
                     let answer_before = shop_key
                         .as_deref()
                         .and_then(|key| money::remembered_shop_currency(&session.root, key));
@@ -278,7 +324,9 @@ impl AppState {
                 }
             }
         }
-        self.money_result(id)
+        let mut view = self.money_result(id)?;
+        view.direction_saved = direction_saved;
+        Ok(view)
     }
 
     /// Takes back the last `money_set` on this paper exactly. Refuses when

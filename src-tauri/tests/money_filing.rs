@@ -1266,6 +1266,238 @@ fn money_set_remembers_a_shop_only_when_currency_chosen_and_undo_restores_exact_
 }
 
 #[test]
+fn remembered_direction_money_set_newest_answer_wins_and_undo_restores_earlier() {
+    let _serial = test_lock();
+    let text = "ACME HARDWARE RECEIPT\nTOTAL PHP 1,250.00\nThank you";
+    let fx = fixture_with(TestEngine::fixed(text), "ligpit-money-direction-set");
+    let (a, _rel_a, sha_a) = import_ready(&fx, "receipt-a.png", 70);
+    let (b, _rel_b, sha_b) = import_ready(&fx, "receipt-b.png", 71);
+    file_paper(&fx.state, a, shop_only_edits("Corner Shop"));
+    file_paper(&fx.state, b, shop_only_edits("Corner Shop"));
+    assert_eq!(
+        money::read(&fx.root, &sha_b)
+            .unwrap()
+            .unwrap()
+            .money_direction,
+        Some(MoneyDirection::Out)
+    );
+
+    let answered = fx
+        .state
+        .money_set(a, None, None, Some("in"))
+        .expect("answer in");
+    assert_eq!(
+        answered.money.as_ref().unwrap().money_direction,
+        Some(MoneyDirection::In)
+    );
+    let saved = answered.direction_saved.expect("in saved");
+    assert_eq!(saved.direction, MoneyDirection::In);
+    assert_eq!(saved.name, "Corner Shop");
+    assert!(money::read(&fx.root, &sha_a)
+        .unwrap()
+        .unwrap()
+        .extra
+        .contains_key("direction_at_us"));
+    assert_eq!(
+        money::read(&fx.root, &sha_b)
+            .unwrap()
+            .unwrap()
+            .money_direction,
+        Some(MoneyDirection::Out),
+        "a paper already filed is not changed by it"
+    );
+
+    let (c, _rel_c, _sha_c) = import_ready(&fx, "receipt-c.png", 72);
+    let c_view = fx
+        .state
+        .suggest_file_with_edits(c, &shop_only_edits("CORNER SHOP CORP."))
+        .expect("new suggestion");
+    assert_eq!(
+        c_view.money.and_then(|money| money.money_direction),
+        Some(MoneyDirection::In)
+    );
+
+    let ended = fx
+        .state
+        .money_set(a, None, None, Some("out"))
+        .expect("back out");
+    assert_eq!(
+        ended.money.as_ref().unwrap().money_direction,
+        Some(MoneyDirection::Out)
+    );
+    let saved = ended.direction_saved.expect("out saved");
+    assert_eq!(saved.direction, MoneyDirection::Out);
+    assert_eq!(saved.name, "Corner Shop");
+    let (d, _rel_d, _sha_d) = import_ready(&fx, "receipt-d.png", 73);
+    let d_view = fx
+        .state
+        .suggest_file_with_edits(d, &shop_only_edits("Corner Shop"))
+        .expect("ended suggestion");
+    assert_eq!(
+        d_view.money.and_then(|money| money.money_direction),
+        Some(MoneyDirection::Out),
+        "changing one back to out ends the remembered in"
+    );
+
+    let b_out = fx
+        .state
+        .money_set(b, None, None, Some("out"))
+        .expect("out on another paper");
+    assert!(
+        b_out.direction_saved.is_none(),
+        "going back to out says nothing new when no in was remembered before"
+    );
+    fx.state.money_undo(b).expect("undo the newer out answer");
+
+    fx.state.money_undo(a).expect("undo the out answer");
+    let (e, _rel_e, _sha_e) = import_ready(&fx, "receipt-e.png", 74);
+    let e_view = fx
+        .state
+        .suggest_file_with_edits(e, &shop_only_edits("Corner Shop"))
+        .expect("undo suggestion");
+    assert_eq!(
+        e_view.money.and_then(|money| money.money_direction),
+        Some(MoneyDirection::In),
+        "undo takes the newer out answer back to the earlier in answer"
+    );
+}
+
+#[test]
+fn remembered_direction_refund_and_not_payment_answers_stay_on_one_paper() {
+    let _serial = test_lock();
+    let engine = TestEngine::fixed("CEDAR MARKET RECEIPT\nTOTAL PHP 25.00\nREFUNDED");
+    let fx = fixture_with(Arc::clone(&engine), "ligpit-money-direction-refund-set");
+    let (refund, _rel_refund, sha_refund) = import_ready(&fx, "receipt-refund.png", 80);
+    file_paper(&fx.state, refund, shop_only_edits("Cedar Market"));
+    let answered = fx
+        .state
+        .money_set(refund, None, None, Some("in"))
+        .expect("refund answer");
+    assert_eq!(
+        answered.money.unwrap().money_direction,
+        Some(MoneyDirection::In)
+    );
+    assert!(answered.direction_saved.is_none());
+    assert!(
+        !money::read(&fx.root, &sha_refund)
+            .unwrap()
+            .unwrap()
+            .extra
+            .contains_key("direction_at_us"),
+        "a refund answer is kept for that paper only"
+    );
+    engine.set_text("CEDAR MARKET RECEIPT\nTOTAL PHP 30.00\nThank you");
+    let (next, _rel_next, _sha_next) = import_ready(&fx, "receipt-next.png", 81);
+    let next_view = fx
+        .state
+        .suggest_file_with_edits(next, &shop_only_edits("Cedar Market"))
+        .expect("next suggestion");
+    assert_eq!(
+        next_view.money.and_then(|money| money.money_direction),
+        Some(MoneyDirection::Out),
+        "one refund answer does not remember the shop as income"
+    );
+
+    file_paper(&fx.state, next, shop_only_edits("Cedar Market"));
+    let in_view = fx
+        .state
+        .money_set(next, None, None, Some("in"))
+        .expect("in answer");
+    assert_eq!(
+        in_view.direction_saved.map(|saved| saved.direction),
+        Some(MoneyDirection::In)
+    );
+    let not_payment = fx
+        .state
+        .money_set(next, None, None, Some("notPayment"))
+        .expect("not a payment");
+    assert!(not_payment.direction_saved.is_none());
+    let (after_not_payment, _rel_after, _sha_after) =
+        import_ready(&fx, "receipt-after-not-payment.png", 82);
+    let after_view = fx
+        .state
+        .suggest_file_with_edits(after_not_payment, &shop_only_edits("Cedar Market"))
+        .expect("after not payment suggestion");
+    assert_eq!(
+        after_view.money.and_then(|money| money.money_direction),
+        Some(MoneyDirection::In),
+        "not a payment neither is remembered nor changes what is remembered"
+    );
+
+    engine.set_text("FERN DESK RECEIPT\nTOTAL PHP 15.00\nThank you");
+    let (fresh, _rel_fresh, _sha_fresh) = import_ready(&fx, "receipt-fresh.png", 83);
+    file_paper(&fx.state, fresh, shop_only_edits("Fern Desk"));
+    let fresh_not_payment = fx
+        .state
+        .money_set(fresh, None, None, Some("notPayment"))
+        .expect("fresh not a payment");
+    assert!(fresh_not_payment.direction_saved.is_none());
+    let (fresh_next, _rel_fresh_next, _sha_fresh_next) =
+        import_ready(&fx, "receipt-fresh-next.png", 84);
+    let fresh_next_view = fx
+        .state
+        .suggest_file_with_edits(fresh_next, &shop_only_edits("Fern Desk"))
+        .expect("fresh next suggestion");
+    assert_eq!(
+        fresh_next_view
+            .money
+            .and_then(|money| money.money_direction),
+        Some(MoneyDirection::Out),
+        "not a payment is never remembered as a direction"
+    );
+}
+
+#[test]
+fn remembered_direction_money_page_app_state_shows_both_in_then_undo() {
+    let _serial = test_lock();
+    let engine = TestEngine::fixed("CORNER SHOP RECEIPT\nTOTAL PHP 45.00\nThank you");
+    let fx = fixture_with(Arc::clone(&engine), "ligpit-money-direction-book");
+    let (a, _rel_a, _sha_a) = import_ready(&fx, "receipt-a.png", 90);
+    file_paper(&fx.state, a, typed_shop_edits("Corner Shop", "4500", "PHP"));
+    let answered = fx
+        .state
+        .money_set(a, None, None, Some("in"))
+        .expect("answer in");
+    assert_eq!(
+        answered
+            .direction_saved
+            .map(|saved| (saved.direction, saved.name)),
+        Some((MoneyDirection::In, "Corner Shop".to_string()))
+    );
+    engine.set_text("CORNER SHOP CORP. RECEIPT\nTOTAL PHP 60.00\nThank you");
+    let (b, _rel_b, _sha_b) = import_ready(&fx, "receipt-b.png", 91);
+    let b_view = fx
+        .state
+        .suggest_file_with_edits(b, &shop_only_edits("CORNER SHOP CORP."))
+        .expect("b suggestion");
+    assert_eq!(
+        b_view.money.and_then(|money| money.money_direction),
+        Some(MoneyDirection::In),
+        "B is suggested as money in"
+    );
+    file_paper(&fx.state, b, shop_only_edits("CORNER SHOP CORP."));
+
+    let book = fx.state.money_book().expect("book");
+    let a_paper = book.papers.iter().find(|paper| paper.id == a).expect("A");
+    let b_paper = book.papers.iter().find(|paper| paper.id == b).expect("B");
+    assert_eq!(a_paper.money_direction, Some(MoneyDirection::In));
+    assert_eq!(b_paper.money_direction, Some(MoneyDirection::In));
+    assert!(
+        book.papers
+            .iter()
+            .all(|paper| paper.money_direction != Some(MoneyDirection::Out)),
+        "nothing is under Spending"
+    );
+
+    fx.state.money_undo(a).expect("undo the in answer");
+    let book = fx.state.money_book().expect("book after undo");
+    let a_paper = book.papers.iter().find(|paper| paper.id == a).expect("A");
+    let b_paper = book.papers.iter().find(|paper| paper.id == b).expect("B");
+    assert_eq!(a_paper.money_direction, Some(MoneyDirection::Out));
+    assert_eq!(b_paper.money_direction, Some(MoneyDirection::In));
+}
+
+#[test]
 fn money_set_refuses_unfiled_and_damaged_or_newer_records_and_no_answer_writes_nothing() {
     let _serial = test_lock();
     let fx = fixture_with(TestEngine::fixed(RECEIPT_TEXT), "ligpit-money-refuse");
@@ -4794,6 +5026,161 @@ fn clear_sign_paper_follows_its_sign_and_only_typed_changes_update_memory() {
     assert!(
         !after_money.currency_is_guess,
         "a person's new typed choice changes the remembered answer"
+    );
+}
+
+#[test]
+fn remembered_direction_at_filing_starts_new_papers_and_does_not_feed_itself() {
+    let _serial = test_lock();
+    let temp = temp_dir("ligpit-money-direction-filing");
+    let root = temp.path().join("Vault");
+    let app_data = temp.path().join("app-data");
+    ligpit_lib::vault::create_vault(&root).expect("vault");
+    let b_sha = seed_inbox_done(
+        &root,
+        "Inbox/b.png",
+        210,
+        "PINE MART RECEIPT\nTOTAL PHP 60.00\nThank you",
+    );
+    seed_inbox_done(
+        &root,
+        "Inbox/voided.png",
+        211,
+        "PINE MART RECEIPT\nTOTAL PHP 40.00\nVOIDED",
+    );
+    seed_inbox_done(
+        &root,
+        "Inbox/after.png",
+        212,
+        "PINE MART RECEIPT\nTOTAL PHP 70.00\nThank you",
+    );
+    seed_inbox_done(
+        &root,
+        "Inbox/answer.png",
+        213,
+        "PINE MART RECEIPT\nTOTAL PHP 45.00\nThank you",
+    );
+    let state = open_existing(
+        &app_data,
+        &root,
+        TestEngine::fixed("PINE MART RECEIPT\nTOTAL PHP 45.00\nThank you"),
+    );
+    assert!(state.wait_until_ocr_idle(WAIT_TIMEOUT));
+    let answer_id = inbox_id_for(&state, "Inbox/answer.png");
+    file_paper(
+        &state,
+        answer_id,
+        FileEdits {
+            shelf: Some("Receipts".to_string()),
+            date: Some("2026-03-14".to_string()),
+            store: Some("Pine Mart".to_string()),
+            total_minor: Some("4500".to_string()),
+            currency: Some("PHP".to_string()),
+            money_direction: Some("in".to_string()),
+            ..FileEdits::default()
+        },
+    );
+
+    let b_id = inbox_id_for(&state, "Inbox/b.png");
+    let b_view = state
+        .suggest_file_with_edits(b_id, &shop_only_edits("PINE MART CORP."))
+        .expect("variant suggestion");
+    assert_eq!(
+        b_view.money.and_then(|money| money.money_direction),
+        Some(MoneyDirection::In),
+        "a new paper from a shape of the same name starts as Money in"
+    );
+    let touched = state
+        .suggest_file_with_edits(
+            b_id,
+            &FileEdits {
+                money_direction: Some("out".to_string()),
+                ..shop_only_edits("PINE MART CORP.")
+            },
+        )
+        .expect("touched suggestion");
+    assert_eq!(
+        touched.money.and_then(|money| money.money_direction),
+        Some(MoneyDirection::Out),
+        "a waiting paper the person touched keeps their answer"
+    );
+
+    let voided_id = inbox_id_for(&state, "Inbox/voided.png");
+    let voided = state
+        .suggest_file_with_edits(voided_id, &shop_only_edits("Pine Mart"))
+        .expect("voided suggestion");
+    assert_eq!(
+        voided.money.and_then(|money| money.money_direction),
+        Some(MoneyDirection::Out),
+        "a voided paper keeps what the page says"
+    );
+
+    file_paper(&state, b_id, shop_only_edits("PINE MART CORP."));
+    let b_record = money::read(&root, &b_sha).expect("read").expect("record");
+    assert_eq!(b_record.money_direction, Some(MoneyDirection::In));
+    assert!(
+        b_record.extra.get("direction_at_us").is_none(),
+        "a paper filed with the remembered direction untouched is not an answer"
+    );
+
+    state.undo_filing(answer_id).expect("undo the answer");
+    let after_id = inbox_id_for(&state, "Inbox/after.png");
+    let after = state
+        .suggest_file_with_edits(after_id, &shop_only_edits("Pine Mart"))
+        .expect("after undo suggestion");
+    assert_eq!(
+        after.money.and_then(|money| money.money_direction),
+        Some(MoneyDirection::Out),
+        "the untouched paper did not feed the memory after the answer was taken back"
+    );
+}
+
+#[test]
+fn remembered_direction_answer_on_refund_paper_is_kept_for_that_paper_only() {
+    let _serial = test_lock();
+    let temp = temp_dir("ligpit-money-direction-refund");
+    let root = temp.path().join("Vault");
+    let app_data = temp.path().join("app-data");
+    ligpit_lib::vault::create_vault(&root).expect("vault");
+    let refund_sha = seed_inbox_done(
+        &root,
+        "Inbox/refund.png",
+        214,
+        "CEDAR MARKET RECEIPT\nTOTAL PHP 25.00\nREFUNDED",
+    );
+    seed_inbox_done(
+        &root,
+        "Inbox/next.png",
+        215,
+        "CEDAR MARKET RECEIPT\nTOTAL PHP 30.00\nThank you",
+    );
+    let state = open_existing(&app_data, &root, TestEngine::fixed("TOTAL 45.00"));
+    assert!(state.wait_until_ocr_idle(WAIT_TIMEOUT));
+    let refund_id = inbox_id_for(&state, "Inbox/refund.png");
+    file_paper(
+        &state,
+        refund_id,
+        FileEdits {
+            shelf: Some("Receipts".to_string()),
+            date: Some("2026-03-14".to_string()),
+            store: Some("Cedar Market".to_string()),
+            money_direction: Some("in".to_string()),
+            ..FileEdits::default()
+        },
+    );
+    let refund_record = money::read(&root, &refund_sha)
+        .expect("read")
+        .expect("record");
+    assert_eq!(refund_record.money_direction, Some(MoneyDirection::In));
+    assert!(refund_record.extra.get("direction_at_us").is_none());
+    let next_id = inbox_id_for(&state, "Inbox/next.png");
+    let next = state
+        .suggest_file_with_edits(next_id, &shop_only_edits("Cedar Market"))
+        .expect("next suggestion");
+    assert_eq!(
+        next.money.and_then(|money| money.money_direction),
+        Some(MoneyDirection::Out),
+        "one refund answer must not turn the shop into income"
     );
 }
 

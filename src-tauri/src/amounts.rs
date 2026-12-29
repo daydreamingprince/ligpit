@@ -9136,8 +9136,35 @@ pub fn read_total(text: &str, kind: DocumentKind, context: &ReadContext<'_>) -> 
     reading
 }
 
+/// Whether the paper's words name a refund, return, credit note, cash back
+/// or reversal. Such a paper's direction answer is kept for that paper only.
+pub(crate) fn names_refund_return_or_reversal(text: &str) -> bool {
+    let text = cap_text(text, MAX_TEXT_BYTES);
+    let words = whole_text_words(text);
+    if words_have_any(&words, REFUND_WORDS) {
+        return true;
+    }
+    let phrases: &[&[&str]] = &[
+        &["credit", "note"],
+        &["credit", "memo"],
+        &["cash", "back"],
+        &["cashback"],
+        &["reversal"],
+        &["reversals"],
+        &["reversed"],
+        &["chargeback"],
+        &["chargebacks"],
+        &["return", "slip"],
+        &["refund", "slip"],
+        &["credit", "adjustment"],
+    ];
+    has_any_phrase(&words, phrases)
+        || has_any_phrase(&words, CREDIT_NOTE_PHRASES)
+        || has_refund_heading(text)
+}
+
 /// A line that says by itself that the sale was voided or did not go through.
-fn has_failed_payment_stamp(text: &str) -> bool {
+pub(crate) fn has_failed_payment_stamp(text: &str) -> bool {
     text.lines().take(MAX_LINES).any(|line| {
         let words: Vec<String> = line
             .split_whitespace()

@@ -1849,6 +1849,31 @@ pub(crate) fn remembered_shop_direction(vault: &Path, shop_key: &str) -> Option<
     active_choice_cache(vault).and_then(|cache| cache.direction_for_key(shop_key))
 }
 
+/// Whether a direction answer on this kind of paper with these words is
+/// remembered for the shop. Only receipts, bills and warranties count, and a
+/// refund, return, credit note, cash back or reversal stays with its paper.
+pub(crate) fn direction_answer_remembered(doc_kind: &str, text: &str) -> bool {
+    matches!(doc_kind, "receipt" | "bill" | "warranty")
+        && !amounts::names_refund_return_or_reversal(text)
+}
+
+/// Makes a reading follow a shop's remembered Money in answer only where the
+/// paper itself only has the default money out direction.
+pub(crate) fn apply_remembered_direction(
+    reading: &mut AmountReading,
+    text: &str,
+    remembered: Option<MoneyDirection>,
+) -> bool {
+    if remembered != Some(MoneyDirection::In)
+        || reading.money_direction != Some(amounts::MoneyDirection::Out)
+        || amounts::has_failed_payment_stamp(text)
+    {
+        return false;
+    }
+    reading.money_direction = Some(amounts::MoneyDirection::In);
+    true
+}
+
 /// False when an unread amount record might belong to this shop, so callers
 /// can hold back a decision that relies on knowing its remembered answer.
 pub(crate) fn remembered_shop_currency_is_known(vault: &Path, shop_key: &str) -> bool {
@@ -3324,6 +3349,7 @@ mod tests {
         let rel = format!("Receipts/2026/{old}.png");
         let mut guessed_meta = metadata::Metadata::new(&old, &rel);
         guessed_meta.store = Some("Pine Mart".to_string());
+        guessed_meta.filed_at_us = Some(1_800_000_000_000_000);
         metadata::write_metadata(&root, &guessed_meta).expect("metadata");
         let mut guessed_record = MoneyRecord::new(&old, &rel, DocKind::Receipt, MoneySource::Read);
         guessed_record.total_minor = Some("100".to_string());
@@ -3331,14 +3357,13 @@ mod tests {
         guessed_record.money_direction = Some(MoneyDirection::In);
         write(&root, &guessed_record).expect("write guessed record");
         write_direction_record(&root, &placeholder, "Store", MoneyDirection::In, Some(50));
-        write_direction_record(&root, &marked, "Pine Mart", MoneyDirection::In, Some(100));
         let cache = ChoiceCache::empty(&root);
         cache.load(None);
         let key = shop_key("Pine Mart").expect("shop key");
         assert_eq!(
             cache.direction_for_key(&key),
-            Some(MoneyDirection::In),
-            "only a typed record with an answer time counts"
+            None,
+            "old records without an answer time and guesses are not answers"
         );
         assert_eq!(remembered_shop_direction(&root, ""), None);
         assert_eq!(
@@ -3346,9 +3371,15 @@ mod tests {
             None,
             "a placeholder name has no shop key to remember"
         );
+        assert_eq!(cache.direction_for_key("store"), None);
+
+        write_direction_record(&root, &marked, "Pine Mart", MoneyDirection::In, Some(100));
+        let cache = ChoiceCache::empty(&root);
+        cache.load(None);
         assert_eq!(
-            cache.direction_for_key(&shop_key("Store").unwrap_or_default()),
-            None
+            cache.direction_for_key(&key),
+            Some(MoneyDirection::In),
+            "a typed record with an answer time counts"
         );
 
         let mut not_payment = read(&root, &marked).expect("read").expect("record");
@@ -3396,5 +3427,85 @@ mod tests {
         let cache = ChoiceCache::empty(&root);
         cache.load(None);
         assert_eq!(cache.direction_for_key(&key), Some(MoneyDirection::In));
+    }
+
+    fn reading_with(direction: amounts::MoneyDirection) -> AmountReading {
+        AmountReading {
+            total_minor: Some(4500),
+            currency: Some("PHP".to_string()),
+            money_direction: Some(direction),
+            amount_needs_check: false,
+            currency_is_guess: false,
+            reason: "invented",
+        }
+    }
+
+    #[test]
+    fn remembered_direction_only_replaces_default_out_and_leaves_clear_pages() {
+        let plain = "Pine Mart\nTOTAL PHP 45.00\nThank you";
+        let mut out = reading_with(amounts::MoneyDirection::Out);
+        assert!(apply_remembered_direction(
+            &mut out,
+            plain,
+            Some(MoneyDirection::In)
+        ));
+        assert_eq!(out.money_direction, Some(amounts::MoneyDirection::In));
+
+        for clear in [
+            amounts::MoneyDirection::In,
+            amounts::MoneyDirection::NotPayment,
+        ] {
+            let mut reading = reading_with(clear);
+            assert!(!apply_remembered_direction(
+                &mut reading,
+                plain,
+                Some(MoneyDirection::In)
+            ));
+            assert_eq!(reading.money_direction, Some(clear));
+        }
+
+        for remembered in [None, Some(MoneyDirection::Out)] {
+            let mut reading = reading_with(amounts::MoneyDirection::Out);
+            assert!(!apply_remembered_direction(&mut reading, plain, remembered));
+            assert_eq!(reading.money_direction, Some(amounts::MoneyDirection::Out));
+        }
+
+        let mut voided = reading_with(amounts::MoneyDirection::Out);
+        assert!(!apply_remembered_direction(
+            &mut voided,
+            "Pine Mart\nTOTAL PHP 45.00\nVOIDED",
+            Some(MoneyDirection::In)
+        ));
+        assert_eq!(
+            voided.money_direction,
+            Some(amounts::MoneyDirection::Out),
+            "a voided paper keeps what the page says"
+        );
+    }
+
+    #[test]
+    fn only_payment_papers_without_refund_words_remember_a_direction_answer() {
+        let plain = "Pine Mart\nTOTAL PHP 45.00\nThank you";
+        for kind in ["receipt", "bill", "warranty"] {
+            assert!(direction_answer_remembered(kind, plain), "{kind}");
+        }
+        for kind in ["id", "medical", "letter", "unknown"] {
+            assert!(!direction_answer_remembered(kind, plain), "{kind}");
+        }
+        for words in [
+            "REFUND RECEIPT",
+            "Return slip",
+            "CREDIT NOTE",
+            "CASH BACK",
+            "REVERSAL",
+            "Refunded in full",
+            "returns accepted",
+        ] {
+            let text = format!("Pine Mart\n{words}\nTOTAL PHP 45.00");
+            assert!(
+                !direction_answer_remembered("receipt", &text),
+                "{words} must stay for that paper only"
+            );
+        }
     }
 }

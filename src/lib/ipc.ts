@@ -129,6 +129,8 @@ export interface AmountReading {
 export interface MoneyPaperView {
   docKind: DocKind;
   money: AmountReading | null;
+  /** Set by a direction change that is now remembered for the name. */
+  directionSaved?: { direction: 'in' | 'out'; name: string };
 }
 
 export interface MoneySetChanges {
