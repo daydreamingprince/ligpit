@@ -1,4 +1,10 @@
 // Money as whole smallest units. Text and BigInt only: no floating point anywhere.
+import { safeName } from '../desk/format';
+
+/** The line shown after a direction change that is remembered for the name. */
+export function directionSavedMessage(saved: { direction: 'in' | 'out'; name: string }): string {
+  return `Money ${saved.direction} saved. New papers from ${safeName(saved.name)} will start this way.`;
+}
 
 /** ISO 4217 minor units that are not 2. Matches the table in src-tauri/src/amounts.rs. */
 const PLACES: Record<string, number> = {

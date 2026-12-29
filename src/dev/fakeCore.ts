@@ -346,7 +346,7 @@ export function installFakeCore(scenario: Scenario = {}): FakeCore {
   const drawn = new Map<number, FakePaper>();
   const paperFor = (id: number) => papers.get(id) ?? drawn.get(id);
   /** Removed papers, with what it takes to put each one back. */
-  const binned = new Map<number, { view: FileView; entry?: MovedPaper; waiting: boolean; title: string | null; reading: boolean }>();
+  const binned = new Map<number, { view: FileView; entry?: MovedPaper; waiting: boolean; title: string | null; reading: boolean; money?: FakeMoneyRecord }>();
   const cloneMoved = (entry: MovedPaper): MovedPaper => ({
     ...entry, view: { ...entry.view }, current: { ...entry.current },
   });
@@ -618,6 +618,8 @@ export function installFakeCore(scenario: Scenario = {}): FakeCore {
     currencyTyped: boolean | null;
     docKind: 'receipt' | 'bill' | 'other';
     typedAt: number | null;
+    directionAnswer: 'in' | 'out' | null;
+    directionAt: number | null;
   };
   type PreparedMoney = {
     total?: string | null;
@@ -640,6 +642,7 @@ export function installFakeCore(scenario: Scenario = {}): FakeCore {
   const newMoneyRecord = (kind: DocKind): FakeMoneyRecord => ({
     totalMinor: null, places: 2, currency: null, direction: null, amountNeedsCheck: false,
     source: 'read', totalTyped: null, currencyTyped: null, docKind: moneyDocKindFor(kind), typedAt: null,
+    directionAnswer: null, directionAt: null,
   });
   const canonicalTotal = (raw: string): string | null => {
     if (!/^(0|-?[1-9][0-9]*)$/.test(raw)) return null;
@@ -683,6 +686,8 @@ export function installFakeCore(scenario: Scenario = {}): FakeCore {
       currencyTyped: null,
       docKind: moneyDocKindFor(kind),
       typedAt: null,
+      directionAnswer: null,
+      directionAt: null,
     };
   };
   const prepareMoneyEdits = (edits: FileEdits): { money: PreparedMoney } | MoneyEditError => {
@@ -849,7 +854,7 @@ export function installFakeCore(scenario: Scenario = {}): FakeCore {
       if (!tailWords.some((word) => SHOP_KINDS.has(word))) text = branch[1]!;
     }
     const words = text.replace(/[^\p{L}\p{N}]+/gu, ' ').trim().split(/\s+/).filter(Boolean);
-    while (words.length > 1 && ['inc', 'corp', 'store'].includes(words[words.length - 1]!)) words.pop();
+    while (words.length > 0 && ['inc', 'corp', 'store'].includes(words[words.length - 1]!)) words.pop();
     return words.join(' ') || null;
   };
   const storeForSha = (sha: string): string | null => {
@@ -876,6 +881,29 @@ export function installFakeCore(scenario: Scenario = {}): FakeCore {
     }
     return { shop: shop?.currency ?? null, usual: usual?.currency ?? null };
   };
+  const rememberedDirection = (store: string | null): 'in' | 'out' | null => {
+    const wanted = shopKey(store);
+    if (!wanted) return null;
+    let newest: { answer: 'in' | 'out'; at: number } | null = null;
+    for (const [sha, record] of moneyRecords) {
+      if (record.source !== 'typed' || record.directionAt === null || record.directionAnswer === null) continue;
+      if (shopKey(storeForSha(sha)) !== wanted) continue;
+      if (!newest || record.directionAt > newest.at) newest = { answer: record.directionAnswer, at: record.directionAt };
+    }
+    return newest?.answer ?? null;
+  };
+  const REFUND_WORDS = /\b(refunds?|refunded|refunding|returns?|returned|credit\s*note|credit\s*memo|cash\s*back|cashback|reversals?|reversed|chargebacks?|gutschrift|reembolso|remboursement|rimborso|devolucion|terugbetaling|zwrot|kembalikan|返金|返品|환불|退款)\b/iu;
+  const paperWords = (paper: FakePaper, store: string | null, item: string | null) =>
+    [store ?? paper.suggestion.store ?? '', item ?? paper.suggestion.item ?? ''].join('\n');
+  const remembersDirectionAnswer = (kind: DocKind, words: string, store: string | null) =>
+    (kind === 'receipt' || kind === 'bill' || kind === 'warranty')
+      && shopKey(store) !== null
+      && !REFUND_WORDS.test(words);
+  const hasFailedPaymentStamp = (words: string) => words.split('\n').some((line) => {
+    const clean = line.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+    return /^(void|voided|declined|cancelled|canceled)$/.test(clean)
+      || /^(transaction|payment|card|sale) (void|voided|declined|cancelled|canceled|failed)$/.test(clean);
+  });
   const readingForSha = (sha: string): AmountReading | null => {
     for (const paper of papers.values()) {
       if (paper.view.sha256 === sha && paper.suggestion.money) return paper.suggestion.money;
@@ -901,14 +929,26 @@ export function installFakeCore(scenario: Scenario = {}): FakeCore {
       amountNeedsCheck: reading.amountNeedsCheck || rescaled.changed,
     };
   };
-  const readingWithChoices = (reading: AmountReading | null, kind: DocKind, store: string | null): AmountReading | null => {
+  const readingWithChoices = (
+    reading: AmountReading | null,
+    kind: DocKind,
+    store: string | null,
+    rememberDirection: boolean,
+    words: string,
+  ): AmountReading | null => {
     if (!reading) return null;
     if (kind === 'id' || kind === 'letter') return null;
     const { shop, usual } = typedChoices(store);
-    if (reading.currency !== null && !reading.currencyIsGuess) return { ...reading };
-    if (shop) return readingWithCurrency(reading, shop, false);
-    if (usual && reading.currency === null) return readingWithCurrency(reading, usual, true);
-    return { ...reading };
+    let next: AmountReading;
+    if (reading.currency !== null && !reading.currencyIsGuess) next = { ...reading };
+    else if (shop) next = readingWithCurrency(reading, shop, false);
+    else if (usual && reading.currency === null) next = readingWithCurrency(reading, usual, true);
+    else next = { ...reading };
+    if (rememberDirection && next.moneyDirection === 'out'
+      && rememberedDirection(store) === 'in' && !hasFailedPaymentStamp(words)) {
+      next = { ...next, moneyDirection: 'in' };
+    }
+    return next;
   };
   const viewFromReading = (reading: AmountReading): AmountReading => {
     // As the core: a guessed currency is shown in hundredths, as its record will hold it.
@@ -940,9 +980,11 @@ export function installFakeCore(scenario: Scenario = {}): FakeCore {
     kind: DocKind,
     prepared: PreparedMoney | null,
     store: string | null,
+    rememberDirection: boolean,
+    words: string,
   ): { view: AmountReading | null; record?: FakeMoneyRecord } | MoneyEditError => {
     const existing = moneyRecords.get(sha);
-    const reading = readingWithChoices(readingForSha(sha), kind, store);
+    const reading = readingWithChoices(readingForSha(sha), kind, store, rememberDirection, words);
     if (prepared?.hasMoney) {
       const record = existing
         ? cloneRecord(existing)
@@ -1004,7 +1046,15 @@ export function installFakeCore(scenario: Scenario = {}): FakeCore {
     const filename = shelf ? uniqueName(shelf, year, base, id) : base;
     shown.set(id, { base, filename, shelf, year });
     const store = edits?.store !== undefined ? editOptional(edits.store, paper.suggestion.store) : paper.suggestion.store;
-    const money = moneyPreview(paper.view.sha256, paper.suggestion.docKind, prepared, store);
+    const waiting = !moved.has(id) && paper.view.shelf === null;
+    const money = moneyPreview(
+      paper.view.sha256,
+      paper.suggestion.docKind,
+      prepared,
+      store,
+      waiting,
+      paperWords(paper, store, paper.suggestion.item),
+    );
     if ('error' in money) return money;
     return {
       ...paper.suggestion,
@@ -1473,7 +1523,8 @@ export function installFakeCore(scenario: Scenario = {}): FakeCore {
       const previousMoney = moneyRecords.get(sha);
       const beforeMoney = previousMoney ? cloneRecord(previousMoney) : undefined;
       let writtenMoney = previousMoney ? cloneRecord(previousMoney) : undefined;
-      const reading = readingWithChoices(readingForSha(sha), docKind, store);
+      const words = paperWords(paper, store, item);
+      const reading = readingWithChoices(readingForSha(sha), docKind, store, true, words);
       if (!writtenMoney && readingFinished && autoRecordAllowed) {
         writtenMoney = reading ? recordFromReading(reading, docKind) : newMoneyRecord(docKind);
       }
@@ -1482,9 +1533,23 @@ export function installFakeCore(scenario: Scenario = {}): FakeCore {
         const error = applyMoneyEdits(writtenMoney, preparedMoney);
         if (error) return failure(error.error.code, error.error.message);
       }
+      const directionEdit = preparedMoney.direction === 'in' || preparedMoney.direction === 'out'
+        ? preparedMoney.direction
+        : null;
+      const directionRemembered = directionEdit !== null
+        && remembersDirectionAnswer(docKind, words, store);
+      const answerAt = (preparedMoney.currency !== undefined && writtenMoney
+        && writtenMoney.source === 'typed' && writtenMoney.currency !== null)
+        || directionRemembered
+        ? ++typedClock
+        : null;
       if (preparedMoney.currency !== undefined && writtenMoney
-        && writtenMoney.source === 'typed' && writtenMoney.currency !== null) {
-        writtenMoney.typedAt = ++typedClock;
+        && writtenMoney.source === 'typed' && writtenMoney.currency !== null && answerAt !== null) {
+        writtenMoney.typedAt = answerAt;
+      }
+      if (directionRemembered && directionEdit && answerAt !== null && writtenMoney) {
+        writtenMoney.directionAnswer = directionEdit;
+        writtenMoney.directionAt = answerAt;
       }
       const afterMoney = writtenMoney ? cloneRecord(writtenMoney) : undefined;
       if (writtenMoney) moneyRecords.set(sha, writtenMoney);
@@ -1658,9 +1723,12 @@ export function installFakeCore(scenario: Scenario = {}): FakeCore {
       const waiting = inbox.some((f) => f.id === id);
       const entry = waiting ? undefined : ensureFiled(id);
       const summary = entry && shelves.find((s) => s.shelf === entry.shelf)!;
+      const removedMoney = moneyRecords.get(view.sha256);
+      if (removedMoney) moneyRecords.delete(view.sha256);
       binned.set(id, {
         view, entry, waiting, title: summary?.lastFiledTitle ?? null,
         reading: view.ocrState === 'queued' || view.ocrState === 'running',
+        money: removedMoney ? cloneRecord(removedMoney) : undefined,
       });
       if (summary) {
         summary.count -= 1;
@@ -1679,6 +1747,9 @@ export function installFakeCore(scenario: Scenario = {}): FakeCore {
       const kept = binned.get(id);
       if (!kept) return failure('undoUnavailable');
       binned.delete(id);
+      if (kept.money && !moneyRecords.has(kept.view.sha256)) {
+        moneyRecords.set(kept.view.sha256, cloneRecord(kept.money));
+      }
       let restoredName: 'original' | 'changed' = 'original';
       let restoredView = kept.view;
       if (kept.entry) {
@@ -2339,7 +2410,15 @@ export function installFakeCore(scenario: Scenario = {}): FakeCore {
     const live = moved.get(id)?.current;
     const kind = paper.suggestion.docKind;
     const store = live?.store ?? paper.suggestion.store ?? paper.view.store ?? null;
-    const preview = moneyPreview(paper.view.sha256, kind, null, store);
+    const filed = moved.has(id) || paper.view.shelf !== null;
+    const preview = moneyPreview(
+      paper.view.sha256,
+      kind,
+      null,
+      store,
+      !filed,
+      paperWords(paper, store, paper.suggestion.item),
+    );
     if ('error' in preview) return preview;
     return { docKind: kind, money: preview.view };
   };
@@ -2383,19 +2462,38 @@ export function installFakeCore(scenario: Scenario = {}): FakeCore {
       const kind = paper.suggestion.docKind;
       const store = live?.store ?? paper.suggestion.store ?? paper.view.store ?? null;
       const before = existing ? cloneRecord(existing) : undefined;
+      const directionBefore = rememberedDirection(store);
+      const directionEdit = prepared.direction === 'in' || prepared.direction === 'out'
+        ? prepared.direction
+        : null;
+      const words = paperWords(paper, store, paper.suggestion.item);
+      const directionRemembered = directionEdit !== null
+        && remembersDirectionAnswer(kind, words, store);
       const record = existing ? cloneRecord(existing) : givenRecord(id) ?? (() => {
-        const reading = readingWithChoices(readingForSha(sha), kind, store);
+        const reading = readingWithChoices(readingForSha(sha), kind, store, !filed, words);
         return reading ? recordFromReading(reading, kind) : newMoneyRecord(kind);
       })();
       const error = applyMoneyEdits(record, prepared);
       if (error) return failure(error.error.code, error.error.message);
       const choseCurrency = prepared.currency !== undefined && record.currency !== null;
-      if (choseCurrency) record.typedAt = ++typedClock;
+      const answerAt = choseCurrency || directionRemembered ? ++typedClock : null;
+      if (choseCurrency && answerAt !== null) record.typedAt = answerAt;
+      if (directionRemembered && directionEdit && answerAt !== null) {
+        record.directionAnswer = directionEdit;
+        record.directionAt = answerAt;
+      }
       if (!existing || JSON.stringify(record) !== JSON.stringify(existing)) {
         moneyRecords.set(sha, record);
         moneySetUndo.set(id, { sha, previous: before, written: cloneRecord(record) });
       }
-      return moneyViewFor(id);
+      const savedName = (store ?? '').trim();
+      const directionSaved = directionRemembered && savedName
+        && (directionEdit === 'in' || (directionEdit === 'out' && directionBefore === 'in'))
+        ? { direction: directionEdit, name: savedName }
+        : undefined;
+      const savedView = moneyViewFor(id);
+      if ('error' in savedView) return savedView;
+      return directionSaved ? { ...savedView, directionSaved } : savedView;
     },
     money_undo: (a: Record<string, unknown>) => {
       const id = a.id as number;

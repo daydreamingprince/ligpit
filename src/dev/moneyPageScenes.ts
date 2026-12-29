@@ -96,7 +96,16 @@ export function demo(rows: Row[], today = '2026-12-23') {
       : [],
   };
 
-  const before = new Map<number, BookPaper>();
+  const before = new Map<number, { paper: BookPaper; key: string | null; remembered?: 'in' | 'out' }>();
+  const remembered = new Map<string, 'in' | 'out'>();
+  const shopKey = (raw: string | null) => {
+    if (!raw) return null;
+    const words = raw.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase()
+      .replace(/[^\p{L}\p{N}]+/gu, ' ').trim().split(/\s+/).filter(Boolean);
+    while (words.length && ['inc', 'corp', 'store'].includes(words[words.length - 1]!)) words.pop();
+    return words.join(' ') || null;
+  };
+  const refundWords = /\b(refunds?|refunded|returns?|credit\s*note|cash\s*back|cashback|reversals?)\b/i;
   const downloads: string[] = [];
   /** A browser download stands in for the system Save dialog. */
   const download = (name: string, text: string) => {
@@ -111,12 +120,34 @@ export function demo(rows: Row[], today = '2026-12-23') {
     book: () => Promise.resolve(structuredClone(book)),
     set: async (id: number, changes: MoneySetChanges) => {
       const p = book.papers.find((x) => x.id === id)!;
-      before.set(id, { ...p });
+      const key = shopKey(p.store);
+      const words = `${p.store ?? ''}\n${p.item ?? ''}`;
+      const eligible = !!key && (p.docKind === 'receipt' || p.docKind === 'bill') && !refundWords.test(words);
+      const directionEdit = changes.moneyDirection === 'in' || changes.moneyDirection === 'out'
+        ? changes.moneyDirection
+        : null;
+      const previous = key ? remembered.get(key) : undefined;
+      before.set(id, { paper: { ...p }, key, remembered: previous });
+      if (eligible && directionEdit) remembered.set(key!, directionEdit);
       if (typeof changes.totalMinor === 'string') Object.assign(p, { totalMinor: changes.totalMinor, amountNeedsCheck: false });
       if (changes.currency !== undefined) p.currency = changes.currency;
       if (changes.moneyDirection) p.moneyDirection = changes.moneyDirection;
+      const name = (p.store ?? '').trim();
+      const directionSaved = eligible && name
+        && (directionEdit === 'in' || (directionEdit === 'out' && previous === 'in'))
+        ? { direction: directionEdit, name }
+        : undefined;
+      return { docKind: p.docKind, money: null, ...(directionSaved ? { directionSaved } : {}) };
     },
-    undo: async (id) => void Object.assign(book.papers.find((x) => x.id === id)!, before.get(id)),
+    undo: async (id) => {
+      const saved = before.get(id);
+      if (!saved) return;
+      Object.assign(book.papers.find((x) => x.id === id)!, saved.paper);
+      if (saved.key) {
+        if (saved.remembered) remembered.set(saved.key, saved.remembered);
+        else remembered.delete(saved.key);
+      }
+    },
     decide: async (ids, decision) => void (book.doubles.find((d) => d.ids.join() === ids.join())!.decision = decision),
     saveCsv: (name, rows) => download(name, rows.map((row) => row.join(',')).join('\r\n')),
   };

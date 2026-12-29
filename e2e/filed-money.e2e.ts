@@ -130,6 +130,31 @@ for (const theme of ['light', 'dark']) {
   });
 }
 
+test('the remembered Money in line with a long name holds at 200% text in the smallest window', async ({ page }) => {
+  const name = 'Northlight Shipyard and Marine Supply Company of the Southern Harbour';
+  await page.setViewportSize({ width: 960, height: 640 });
+  await openApp(page, {
+    shelves: [[0, null], [0, null], [0, null], [0, null], [0, null], [0, null]],
+    inbox: [{ id: 1, key: 'receipt', overrides: { store: name }, suggestion: { money: MONEY } }],
+  });
+  await page.getByRole('button', { name: /File it/ }).click();
+  await page.locator('[data-shelf="Receipts"]').click();
+  await expect(page.locator('.filed .sentence')).toContainText('for ₱1,250.00.');
+  await page.evaluate(() => { document.documentElement.style.fontSize = '200%'; });
+  await page.getByRole('button', { name: 'PHP, money out. Change' }).click();
+  await page.getByRole('button', { name: 'Money in' }).click();
+  const line = page.locator('.money-said');
+  await expect(line).toContainText(`Money in saved. New papers from ${name} will start this way.`);
+  await expect(line.getByRole('button', { name: /Undo/ })).toBeVisible();
+  await line.scrollIntoViewIfNeeded();
+  const wraps = await line.locator('.money-said-text').evaluate((el) => {
+    const style = getComputedStyle(el);
+    return el.getBoundingClientRect().height > Number.parseFloat(style.lineHeight) * 1.5;
+  });
+  expect(wraps).toBe(true);
+  expect(await layoutIssues(page)).toEqual([]);
+});
+
 for (const [width, height] of [[1200, 780], [960, 640]] as const) {
   for (const zoom of [100, 200]) {
     for (const computer of ['mac', 'windows'] as const) {

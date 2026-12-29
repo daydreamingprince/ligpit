@@ -68,6 +68,41 @@ describe('fake core paper actions', () => {
 });
 
 describe('fake core filing', () => {
+  it('remembers Money in for a shop and starts the next paper as in until undo', async () => {
+    const money = {
+      totalMinor: '4500', currency: 'PHP', moneyDirection: 'out' as const, amountNeedsCheck: false, currencyIsGuess: false,
+    };
+    const a = fake(1, 'receipt', { date: '2026-04-17', store: 'Corner Shop' });
+    a.suggestion.money = money;
+    const b = fake(2, 'receipt', { date: '2026-04-18', store: 'CORNER SHOP CORP.' });
+    b.suggestion.money = { ...money, totalMinor: '6000' };
+    const core = installFakeCore({ inbox: [a, b] });
+    await fileFile(1, { shelf: 'Receipts' });
+    const answered = await moneySet(1, { moneyDirection: 'in' });
+    expect(answered.directionSaved).toEqual({ direction: 'in', name: 'Corner Shop' });
+    expect((await suggestFile(2)).money?.moneyDirection).toBe('in');
+    await fileFile(2, { shelf: 'Receipts' });
+    expect((await moneyGet(2)).money?.moneyDirection).toBe('in');
+    await moneyUndo(1);
+    const c = fake(3, 'receipt', { date: '2026-04-19', store: 'Corner Shop' });
+    c.suggestion.money = { ...money };
+    core.add(c);
+    await vi.waitFor(async () => expect((await suggestFile(3)).money?.moneyDirection).toBe('out'));
+    expect((await moneyGet(2)).money?.moneyDirection).toBe('in');
+
+    const refund = fake(4, 'receipt', { date: '2026-04-20', store: 'Cedar Market', item: 'refund receipt' });
+    refund.suggestion.money = { ...money, totalMinor: '2500' };
+    core.add(refund);
+    await vi.waitFor(async () => expect((await listInbox()).some((file) => file.id === 4)).toBe(true));
+    await fileFile(4, { shelf: 'Receipts' });
+    const refundAnswer = await moneySet(4, { moneyDirection: 'in' });
+    expect(refundAnswer.directionSaved).toBeUndefined();
+    const next = fake(5, 'receipt', { date: '2026-04-21', store: 'Cedar Market' });
+    next.suggestion.money = { ...money };
+    core.add(next);
+    await vi.waitFor(async () => expect((await suggestFile(5)).money?.moneyDirection).toBe('out'));
+  });
+
   it('names the file from the changed words, as the sentence shows it under "Saved as"', async () => {
     const paper = fake(1, 'warranty');
     installFakeCore({ inbox: [paper] });

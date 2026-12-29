@@ -66,7 +66,7 @@ describe('the amount on a filed paper', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'PHP, money out. Change' }));
     fireEvent.click(await screen.findByRole('button', { name: 'Money in' }));
-    await screen.findByText('Direction saved.');
+    await screen.findByText('Money in saved. New papers from Corner Shop will start this way.');
     expect(core.called('money_set').at(-1)).toEqual({ id: 1, moneyDirection: 'in' });
     await waitFor(() => expect(filed()).toContain('It is money in: ₱1,300.50.'));
 
@@ -74,6 +74,71 @@ describe('the amount on a filed paper', () => {
     await waitFor(() => expect(core.called('money_undo')).toHaveLength(2));
     await waitFor(() => expect(filed()).toContain('for ₱1,300.50.'));
     expect(filed()).not.toContain('money in');
+  });
+
+  it('says Money out is saved only when an in was remembered before', async () => {
+    const paper = fake(1, 'receipt', { date: '2026-04-17', store: 'Corner Shop' });
+    paper.suggestion.money = read();
+    await openFiled(paper, 'Receipts');
+    fireEvent.click(await screen.findByRole('button', { name: 'PHP, money out. Change' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Money in' }));
+    await screen.findByText('Money in saved. New papers from Corner Shop will start this way.');
+    fireEvent.click(screen.getByRole('button', { name: 'PHP, money in. Change' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Money out' }));
+    await screen.findByText('Money out saved. New papers from Corner Shop will start this way.');
+  });
+
+  it('keeps today’s Direction saved words for a refund paper and for no name', async () => {
+    const refund = fake(1, 'receipt', { date: '2026-04-17', store: 'Cedar Market', item: 'refund receipt' });
+    refund.suggestion.money = read();
+    await openFiled(refund, 'Receipts');
+    fireEvent.click(await screen.findByRole('button', { name: 'PHP, money out. Change' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Money in' }));
+    await screen.findByText('Direction saved.');
+    expect(screen.queryByText(/Money in saved/)).toBeNull();
+    cleanup();
+    clearMocks();
+
+    const unnamed = fake(1, 'receipt', { date: '2026-04-17', store: 'Store' });
+    unnamed.suggestion.money = read();
+    await openFiled(unnamed, 'Receipts');
+    fireEvent.click(await screen.findByRole('button', { name: 'PHP, money out. Change' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Money in' }));
+    await screen.findByText('Direction saved.');
+    expect(screen.queryByText(/Money in saved/)).toBeNull();
+  });
+
+  it('shows the remembered name as plain text with Undo even when it is long', async () => {
+    const name = '<b>Pine</b> & Sons Garden Supply with a long invented shop name';
+    const paper = fake(1, 'receipt', { date: '2026-04-17', store: name });
+    paper.suggestion.money = read();
+    await openFiled(paper, 'Receipts');
+    fireEvent.click(await screen.findByRole('button', { name: 'PHP, money out. Change' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Money in' }));
+    await screen.findByText(`Money in saved. New papers from ${name} will start this way.`);
+    const line = document.querySelector('.money-said')!;
+    expect(line.querySelector('b')).toBeNull();
+    expect(line.querySelector('button')).not.toBeNull();
+    expect(line.textContent).toContain('Undo');
+  });
+
+  it('remembers Money in from the desk so a waiting paper from the same name starts as in', async () => {
+    const first = fake(1, 'receipt', { date: '2026-04-17', store: 'Corner Shop' });
+    first.suggestion.money = read();
+    const second = fake(2, 'receipt', { date: '2026-04-18', store: 'CORNER SHOP CORP.' });
+    second.suggestion.money = read({ totalMinor: '60000' });
+    const core = installFakeCore({ inbox: [first, second] });
+    render(<App />);
+    await screen.findByRole('button', { name: /File it/ });
+    const sentence = () => document.querySelector('.sentence')!.textContent!;
+    expect(sentence()).toContain('for ₱1,250.00.');
+    fireEvent.click(screen.getByRole('button', { name: 'PHP, money out. Change' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Money in' }));
+    expect(sentence()).toContain('It is money in: ₱1,250.00.');
+    fireEvent.click(screen.getByRole('button', { name: /File it/ }));
+    await waitFor(() => expect(core.filed).toHaveLength(1));
+    expect(core.filed[0]!.edits.moneyDirection).toBe('in');
+    await waitFor(() => expect(sentence()).toContain('It is money in: ₱600.00.'));
   });
 
   it('shows one quiet Add the amount link only for receipts, bills and warranties with no amount', async () => {
@@ -194,7 +259,7 @@ describe('the amount on a filed paper', () => {
     await waitFor(() => expect(screen.getByRole('button', { name: 'PHP, money out. Change' })).toHaveFocus());
     fireEvent.click(screen.getByRole('button', { name: 'PHP, money out. Change' }));
     fireEvent.click(await screen.findByRole('button', { name: 'Money in' }));
-    await screen.findByText('Direction saved.');
+    await screen.findByText('Money in saved. New papers from Corner Shop will start this way.');
     await waitFor(() => expect(screen.getByRole('button', { name: 'PHP, money in. Change' })).toHaveFocus());
   });
 
@@ -217,7 +282,7 @@ describe('the amount on a filed paper', () => {
     await waitFor(() => expect(screen.getByRole('button', { name: 'PHP, money out. Change' })).toBeInTheDocument());
     fireEvent.click(screen.getByRole('button', { name: 'PHP, money out. Change' }));
     fireEvent.click(await screen.findByRole('button', { name: 'Money in' }));
-    await screen.findByText('Direction saved.');
+    await screen.findByText('Money in saved. New papers from Corner Shop will start this way.');
     await waitFor(() => expect(screen.getByRole('button', { name: 'PHP, money in. Change' })).toBeInTheDocument());
     fireEvent.keyDown(window, { key: 'z', metaKey: true });
     await waitFor(() => expect(screen.getByRole('button', { name: 'PHP, money out. Change' })).toHaveFocus());

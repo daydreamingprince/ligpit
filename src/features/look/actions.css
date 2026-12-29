@@ -13,6 +13,7 @@
 .filed-path { margin-top: var(--space-3); font-size: var(--text-xs); user-select: text; -webkit-user-select: text; }
 .filed-no { margin-top: var(--space-3); padding-left: var(--space-3); border-left: 3px solid var(--color-expiry); font-size: var(--text-sm); }
 .filed-no:empty { display: none; }
+.money-said-text { min-width: 0; overflow-wrap: anywhere; }
 .filed-acts { display: flex; flex-direction: column; align-items: flex-start; gap: var(--space-3); margin-top: var(--space-5); }
 .filed-more { display: flex; flex-wrap: wrap; gap: var(--space-1) var(--space-4); }
 .filed-link { font-size: var(--text-sm); text-decoration: underline; text-decoration-color: var(--color-control-border); text-underline-offset: 4px; padding: 3px 0; border-radius: var(--radius-sm); }

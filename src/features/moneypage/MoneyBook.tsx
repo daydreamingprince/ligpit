@@ -7,6 +7,7 @@ import { PlaceHead } from '../shell/PlaceHead';
 import { shortcut } from '../shell/platform';
 import { Slip } from '../shell/Slip';
 import { tauriCore, type Book, type BookPaper, type MoneyCore } from './core';
+import { directionSavedMessage } from '../money/money';
 import { addMonths, csvRows, monthBook, monthName, monthsUsed, shopOf, unreadPapers, why, type Way } from './ledger';
 import { amountOf, dayOf, Opened } from './Paper';
 import { Receipt } from './Receipt';
@@ -188,11 +189,14 @@ export function MoneyBook({ onLook, onBack, onAnnounce, covered: under, revision
     if (!settling || busy.current) return false;
     busy.current = true;
     try {
-      await core.set(settling.id, changes);
+      const saved = await core.set(settling.id, changes);
       undos.current.push(() => core.undo(settling.id));
       const after = (await load())?.papers.find((p) => p.id === settling.id);
+      const directionSaved = saved && typeof saved === 'object'
+        ? (saved as { directionSaved?: { direction: 'in' | 'out'; name: string } }).directionSaved
+        : undefined;
       const said = changes.moneyDirection === 'notPayment' ? 'is left out as not a payment.' : after && why(after) ? 'is saved. It is not counted yet.' : 'is counted.';
-      tell(`${shopOf(settling)} ${said}`, true);
+      tell(directionSaved ? directionSavedMessage(directionSaved) : `${shopOf(settling)} ${said}`, true);
       next();
       return true;
     } catch {

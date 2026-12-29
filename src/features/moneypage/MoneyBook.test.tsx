@@ -1,5 +1,6 @@
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { MoneySetChanges } from '../../lib/ipc';
 import { tauriCore, type Book, type BookPaper, type MoneyCore } from './core';
 import { MoneyBook } from './MoneyBook';
 
@@ -34,6 +35,26 @@ describe('a paper with no direction', () => {
     await click(/Settle them one by one/);
     await click('I was paid');
     expect(core.set).toHaveBeenCalledWith(1, { moneyDirection: 'in' });
+  });
+
+  it('says when Money in is saved for new papers from that name', async () => {
+    const held: Book = {
+      today: '2026-12-23', papers: [paper({ moneyDirection: null })], doubles: [], problems: [],
+    };
+    const core = await open(
+      {},
+      {
+        book: () => Promise.resolve(structuredClone(held)),
+        set: vi.fn(async (id: number, changes: MoneySetChanges) => {
+          Object.assign(held.papers.find((row) => row.id === id)!, changes);
+          return { docKind: 'receipt', money: null, directionSaved: { direction: 'in', name: 'Which Way' } };
+        }),
+      },
+    );
+    await click(/Settle them one by one/);
+    await click('I was paid');
+    expect(core.set).toHaveBeenCalledWith(1, { moneyDirection: 'in' });
+    expect(screen.getByText('Money in saved. New papers from Which Way will start this way.')).toBeTruthy();
   });
 
   it('does not say it is counted while something else is missing', async () => {

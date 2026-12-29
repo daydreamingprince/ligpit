@@ -11,7 +11,7 @@ import { formatDate, parseDate, safeName, titleFromFilename } from '../desk/form
 import { NOTES, PLACEHOLDER, split, type MessageKey } from '../desk/messages';
 import type { Edits, PaperMoney } from '../desk/paperModel';
 import { DrawerMenu, Editable } from '../desk/Sentence';
-import { formatDecimal, parseTyped, placesOf, toDecimal, toMinor } from '../money/money';
+import { directionSavedMessage, formatDecimal, parseTyped, placesOf, toDecimal, toMinor } from '../money/money';
 import { AmountControls, MoneyButton } from '../money/MoneyMenu';
 import { ReminderEditor } from '../reminders/ReminderEditor';
 import { Icon } from '../shell/Icon';
@@ -323,7 +323,7 @@ export function FiledSentence({ file, store, onLook, onLeave, onDone }: Props) {
 
   const submitMoney = (
     work: () => Promise<MoneyPaperView>,
-    text: string,
+    text: string | ((view: MoneyPaperView) => string),
     options: { focusId?: number; draftToken?: number } = {},
   ) => {
     setMoneyProblem(null);
@@ -335,7 +335,7 @@ export function FiledSentence({ file, store, onLook, onLeave, onDone }: Props) {
         setMoneyPaper(view);
         setBadAmount(false);
         setAddingAmount(false);
-        setSaid({ text, undo: true });
+        setSaid({ text: typeof text === 'function' ? text(view) : text, undo: true });
         if (options.draftToken !== undefined) {
           setAmountDraft((old) => (old?.token === options.draftToken ? null : old));
         }
@@ -428,7 +428,11 @@ export function FiledSentence({ file, store, onLook, onLeave, onDone }: Props) {
     if (patch.direction && patch.direction !== direction) {
       const nextDirection = patch.direction;
       const focusId = startFocus('choice');
-      void submitMoney(() => moneySet(file.id, { moneyDirection: nextDirection }), 'Direction saved.', { focusId });
+      void submitMoney(
+        () => moneySet(file.id, { moneyDirection: nextDirection }),
+        (view) => (view.directionSaved ? directionSavedMessage(view.directionSaved) : 'Direction saved.'),
+        { focusId },
+      );
     }
   };
 
@@ -581,7 +585,7 @@ export function FiledSentence({ file, store, onLook, onLeave, onDone }: Props) {
           )}
           {said && (
             <p className="reminder-said money-said" role="status">
-              {said.text}
+              <span className="money-said-text">{said.text}</span>
               {said.undo && (
                 <button type="button" className="filed-link" onClick={() => store.undoOffer(moneyOffer.current)}>
                   Undo <kbd>{shortcut('Z')}</kbd>
