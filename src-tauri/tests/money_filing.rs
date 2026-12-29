@@ -3,7 +3,7 @@
 mod common;
 
 #[cfg(debug_assertions)]
-use common::pdf_clean_fixtures_more::build_text_pages;
+use common::pdf_clean_fixtures_more::{build_text_lines_page, build_text_pages};
 use common::{read_file, temp_dir, write_file, WAIT_TIMEOUT};
 use image::{DynamicImage, Rgb, RgbImage};
 #[cfg(debug_assertions)]
@@ -6599,4 +6599,146 @@ fn old_empty_code_check_one_receipt_gets_words_and_amount_on_next_start() {
         ]
     );
     drop(state);
+}
+
+#[cfg(debug_assertions)]
+#[test]
+fn example_a_pdf_is_suggested_filed_and_counted_in_october() {
+    let _serial = test_lock();
+    const EXAMPLE_A_LINES: &[&str] = &[
+        "OFFICIAL RECEIPT",
+        "GARDEN CARE, DESIGN & MAINTENANCE",
+        "PAYMENT CONFIRMED",
+        "PAID IN FULL",
+        "RECEIVED FROM",
+        "Sample Hills Homeowners Assoc., Inc.",
+        "ISSUED BY",
+        "Dalisay M. Halimbawa",
+        "Lead Gardener",
+        "Receipt no.",
+        "OR-SH-20261013",
+        "Billing period",
+        "October 2026",
+        "Payment method",
+        "GCash",
+        "Date paid",
+        "OCTOBER-13-2026",
+        "Ref: 1000 200 300400",
+        "DESCRIPTION RATE STATUS AMOUNT",
+        "Lawn Design & Updates",
+        "Standard No Charge ₱0.00",
+        "Tools & Storage",
+        "Garden Plan Included ₱0.00",
+        "Monthly Garden Care",
+        "Monthly Paid ₱2,500.00",
+        "Total Amount Paid: ₱2,500.00",
+        "Balance Due: ₱0.00",
+        "AUTHORIZED SIGNATURE",
+        "Dalisay M. Halimbawa",
+        "Lead Gardener",
+    ];
+    let fx = fixture_with(TestEngine::fixed(""), "ligpit-example-a-pdf");
+    let source = fx.temp.path().join("garden-care-receipt.pdf");
+    write_file(&source, &build_text_lines_page(EXAMPLE_A_LINES));
+    let imported = fx
+        .state
+        .import_paths(vec![source.to_string_lossy().into_owned()])
+        .expect("import should succeed");
+    assert_eq!(imported.len(), 1);
+    let id = imported[0].id.expect("imported id");
+    let rel = imported[0].path.clone().expect("imported path");
+    let sha = imported[0].sha256.clone().expect("sha");
+    assert!(rel.ends_with(".pdf"), "imported PDF path {rel}");
+    assert!(
+        fx.state.wait_until_ocr_idle(WAIT_TIMEOUT),
+        "PDF OCR should finish"
+    );
+    assert!(
+        fx.state.wait_until_money_idle(WAIT_TIMEOUT),
+        "money work should finish"
+    );
+
+    let suggestion = fx.state.suggest_file(id).expect("suggestion");
+    assert_eq!(suggestion.date, "2026-10-13");
+    assert_eq!(suggestion.shelf.as_deref(), Some("Receipts"));
+    assert_eq!(suggestion.doc_kind, "receipt");
+    assert_eq!(
+        suggestion.store.as_deref(),
+        Some("Dalisay M. Halimbawa"),
+        "the issuer label names the shop, not the service subtitle"
+    );
+    assert_eq!(suggestion.item.as_deref(), Some("Monthly Garden Care"));
+    let suggested_money = suggestion.money.expect("suggested money");
+    assert_eq!(suggested_money.total_minor.as_deref(), Some("250000"));
+    assert_eq!(suggested_money.currency.as_deref(), Some("PHP"));
+    assert_eq!(
+        suggested_money.money_direction,
+        Some(MoneyDirection::Out),
+        "a paid receipt with zero balance is money out"
+    );
+    assert!(!suggested_money.amount_needs_check);
+    assert!(!suggested_money.currency_is_guess);
+
+    let filed = file_paper(
+        &fx.state,
+        id,
+        FileEdits {
+            shelf: Some("Receipts".to_string()),
+            date: Some(suggestion.date.clone()),
+            store: suggestion.store.clone(),
+            item: suggestion.item.clone(),
+            filename: Some(suggestion.filename.clone()),
+            ..FileEdits::default()
+        },
+    );
+    assert_eq!(
+        filed.file.path,
+        "Receipts/2026/2026-10-13_Dalisay-M.-Halimbawa_monthly-garden-care-receipt.pdf"
+    );
+
+    let record = money::read(&fx.root, &sha)
+        .expect("read money record")
+        .expect("money record saved at filing");
+    assert_eq!(record.total_minor.as_deref(), Some("250000"));
+    assert_eq!(record.currency.as_deref(), Some("PHP"));
+    assert_eq!(record.money_direction, Some(MoneyDirection::Out));
+    assert!(!record.amount_needs_check);
+
+    let book = fx.state.money_book().expect("money book");
+    assert!(book.problems.is_empty(), "problems: {:?}", book.problems);
+    assert_eq!(book.papers.len(), 1, "papers: {:?}", book.papers);
+    let paper = &book.papers[0];
+    assert_eq!(paper.date.as_deref(), Some("2026-10-13"));
+    assert_eq!(paper.drawer.as_deref(), Some("Receipts"));
+    assert_eq!(paper.store.as_deref(), Some("Dalisay M. Halimbawa"));
+    assert_eq!(paper.item.as_deref(), Some("Monthly Garden Care"));
+    assert_eq!(paper.total_minor.as_deref(), Some("250000"));
+    assert_eq!(paper.currency.as_deref(), Some("PHP"));
+    assert_eq!(paper.money_direction, Some(MoneyDirection::Out));
+    assert!(!paper.amount_needs_check);
+    let october_php_out: i64 = book
+        .papers
+        .iter()
+        .filter(|paper| {
+            paper
+                .date
+                .as_deref()
+                .is_some_and(|date| date.starts_with("2026-10"))
+                && paper.currency.as_deref() == Some("PHP")
+                && paper.money_direction == Some(MoneyDirection::Out)
+                && !paper.amount_needs_check
+        })
+        .map(|paper| {
+            paper
+                .total_minor
+                .as_deref()
+                .expect("amount")
+                .parse::<i64>()
+                .expect("whole minor units")
+        })
+        .sum();
+    assert_eq!(
+        october_php_out, 250_000,
+        "October counts this receipt as ₱2,500.00"
+    );
 }

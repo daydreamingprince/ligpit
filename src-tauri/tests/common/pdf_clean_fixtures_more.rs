@@ -550,6 +550,74 @@ pub fn build_text_pages(tokens: &[&str]) -> Vec<u8> {
     save(&mut doc)
 }
 
+/// One small page with many separate text lines, in reading order. The peso
+/// sign is written as byte 0x81 and mapped back by the font's ToUnicode table,
+/// because WinAnsi has no glyph for it.
+pub fn build_text_lines_page(lines: &[&str]) -> Vec<u8> {
+    let mut doc = Document::with_version("1.7");
+    let pages_id = doc.new_object_id();
+    let to_unicode = doc.add_object(stream_text(
+        "/CIDInit /ProcSet findresource begin\n12 dict begin\nbegincmap\n\
+         /CIDSystemInfo << /Registry (Adobe) /Ordering (UCS) /Supplement 0 >> def\n\
+         /CMapName /MadeUpPesoText def\n/CMapType 2 def\n\
+         1 begincodespacerange\n<00> <FF>\nendcodespacerange\n\
+         1 beginbfchar\n<81> <20B1>\nendbfchar\n\
+         endcmap\nCMapName currentdict /CMap defineresource pop\nend\nend\n",
+    ));
+    let font = doc.add_object(dictionary! {
+        "Type" => "Font",
+        "Subtype" => "Type1",
+        "BaseFont" => "Helvetica",
+        "Encoding" => "WinAnsiEncoding",
+        "ToUnicode" => to_unicode,
+    });
+    let resources = doc.add_object(dictionary! {
+        "Font" => dictionary! { "F1" => font },
+    });
+    let escape_with_peso = |line: &str| {
+        let mut out = String::new();
+        for ch in line.chars() {
+            if ch == '\u{20b1}' {
+                out.push_str("\\201");
+            } else {
+                out.push_str(&escape_text(&ch.to_string()));
+            }
+        }
+        out
+    };
+    let mut content = String::new();
+    for (index, line) in lines.iter().enumerate() {
+        let y = 760 - index as i32 * 18;
+        content.push_str(&format!(
+            "BT /F1 11 Tf 36 {} Td ({}) Tj ET\n",
+            y,
+            escape_with_peso(line)
+        ));
+    }
+    let contents = doc.add_object(compressed_stream(content.as_bytes()));
+    let page = doc.add_object(page_object(
+        pages_id,
+        Some(Object::Reference(resources)),
+        Object::Reference(contents),
+        None,
+    ));
+    doc.objects.insert(
+        pages_id,
+        dictionary! {
+            "Type" => "Pages",
+            "Kids" => vec![Object::Reference(page)],
+            "Count" => 1,
+        }
+        .into(),
+    );
+    let catalog = doc.add_object(dictionary! {
+        "Type" => "Catalog",
+        "Pages" => pages_id,
+    });
+    doc.trailer.set("Root", catalog);
+    save(&mut doc)
+}
+
 pub fn build_missing_resource_fixture() -> Vec<u8> {
     let mut doc = Document::with_version("1.7");
     let pages_id = doc.new_object_id();
