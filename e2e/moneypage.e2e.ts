@@ -1,5 +1,5 @@
 // The 0.4 Money page in a browser.
-import { expect, test, type Page } from '@playwright/test';
+import { expect, test, type Locator, type Page } from '@playwright/test';
 import type { Book, BookPaper } from '../src/features/moneypage/core';
 import { auditPage } from './audit';
 import { layoutIssues } from './layout';
@@ -128,6 +128,11 @@ test('a possible double is counted once, and undo asks again', async ({ page }) 
 });
 
 const BROKEN: Book = { ...BOOK, problems: [{ id: 90, name: 'torn.png', reason: 'damaged' }, { id: 91, name: 'from-later.png', reason: 'newer' }] };
+// A long month with two currencies, a doubtful pair, a waiting paper and unread papers, for the smallest window.
+const LONG_BROKEN: Book = {
+  ...BROKEN,
+  papers: [...BROKEN.papers, paper(8, '2026-12-19', 'Extra Stall One', '1000'), paper(9, '2026-12-20', 'Extra Stall Two', '2000'), paper(10, '2026-12-21', 'Extra Stall Three', '3000')],
+};
 
 test('unreadable papers are named and the totals are marked not complete', async ({ page }) => {
   await openMoney(page, { book: BROKEN });
@@ -296,6 +301,12 @@ for (const format of ['A4', 'Letter'] as const) {
     expect(doc.pages.length).toBeGreaterThan(2);
     expect(doc.text).toContain('Made from 300 papers in your folder.');
     expect(doc.text).toContain('$748.50');
+    const printed = flat(doc);
+    const printedAt = (needle: string) => printed.indexOf(needle);
+    expect(printedAt('TOTAL USD'), 'top total prints first').toBeGreaterThanOrEqual(0);
+    expect(printedAt('300 papers counted.'), 'count prints under the total').toBeGreaterThan(printedAt('TOTAL USD'));
+    expect(printedAt('Compared with November'), 'comparison prints above the papers').toBeGreaterThan(printedAt('300 papers counted.'));
+    expect(printedAt('Stall R000 E000'), 'papers print after the comparison').toBeGreaterThan(printedAt('Compared with November'));
     const pagesWith = (needle: string) => doc.pages.flatMap((sheet, at) => (sheet.text.includes(needle) ? [at] : []));
     let previous = 0;
     for (let i = 0; i < 300; i += 1) {
@@ -384,7 +395,7 @@ for (const theme of ['light', 'dark'] as const) {
     await page.emulateMedia({ colorScheme: theme });
     await page.setViewportSize({ width: 960, height: 640 });
     for (const textSize of [100, 200]) {
-      await openMoney(page, { book: BROKEN, textSize });
+      await openMoney(page, { book: LONG_BROKEN, textSize });
       const check = async (where: string) => {
         expect(await auditPage(page), `${where} ${textSize}%`).toEqual([]);
         expect(await layoutIssues(page), `${where} ${textSize}%`).toEqual([]);
@@ -478,6 +489,45 @@ test('first use with only unread papers says so and does not call the folder emp
   await expect(receipt(page)).toContainText('Not complete: 3 papers couldn’t be read.');
   await expect(receipt(page)).not.toContainText('Nothing to print yet.');
   await expect(total(page, 'Ligpit')).toHaveText('0.00');
+});
+
+test('5,000 papers show the total, the count and the comparison at the top without scrolling', async ({ page }) => {
+  test.setTimeout(120_000);
+  await page.setViewportSize({ width: 1200, height: 780 });
+  const book: Book = {
+    ...BOOK, doubles: [],
+    papers: Array.from({ length: 5000 }, (_, i) => paper(1000 + i, `2026-12-${String((i % 28) + 1).padStart(2, '0')}`, `Stall ${i}`, String(1000 + i))),
+  };
+  await openMoney(page, { book });
+  const rc = receipt(page);
+  await expect(rc.locator('.mp-line')).toHaveCount(5000, { timeout: 60_000 });
+  await frames(page);
+  await expect(rc.locator('.mp-line').first()).toHaveAttribute('data-line', 'paper:1000');
+  await expect(rc.locator('.mp-line').first()).toBeFocused();
+  await expect(total(page, 'TOTAL PHP')).toHaveText('₱174,975.00');
+  const counted = rc.getByText('5,000 papers counted.', { exact: true });
+  const compared = rc.getByRole('heading', { name: 'Compared with November' });
+  const comparedNote = rc.getByText('No counted papers in November.', { exact: true });
+  await expect(rc.locator('.mp-total', { hasText: 'TOTAL PHP' }).first()).toBeVisible();
+  await expect(counted).toBeVisible();
+  await expect(compared).toBeVisible();
+  await expect(comparedNote).toBeVisible();
+  const feed = page.locator('.mp-feed');
+  const feedBox = (await feed.boundingBox())!;
+  expect(await feed.evaluate((el) => el.scrollTop)).toBe(0);
+  const inside = async (where: string, locator: Locator) => {
+    const box = await locator.boundingBox();
+    expect(box, where).not.toBeNull();
+    expect(box!.x, where).toBeGreaterThanOrEqual(feedBox.x - 0.5);
+    expect(box!.y, where).toBeGreaterThanOrEqual(feedBox.y - 0.5);
+    expect(box!.x + box!.width, where).toBeLessThanOrEqual(feedBox.x + feedBox.width + 0.5);
+    expect(box!.y + box!.height, where).toBeLessThanOrEqual(feedBox.y + feedBox.height + 0.5);
+  };
+  await inside('top total', rc.locator('.mp-total', { hasText: 'TOTAL PHP' }).first());
+  await inside('paper count', counted);
+  await inside('comparison heading', compared);
+  await inside('comparison line', comparedNote);
+  expect(await feed.evaluate((el) => el.scrollTop)).toBe(0);
 });
 
 test('5,000 papers open and scroll without a stall', async ({ page }, info) => {
