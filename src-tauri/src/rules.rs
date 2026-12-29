@@ -4735,7 +4735,7 @@ static FROM_SPACE_LINE_RE: LazyLock<Regex> = LazyLock::new(|| {
 });
 
 static TO_PARTY_LINE_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?i)^[ \t]*(?:transfer(?:red)?[ \t]+to|sent[ \t]+to|recipient|payee|to)(?:[ \t]*[:\-][ \t]*(.*)|[ \t]+(.+)|[ \t]*)$")
+    Regex::new(r"(?i)^[ \t]*(?:transfer(?:red)?[ \t]+to|sent[ \t]+to|send[ \t]+to|paid[ \t]+to|recipient|payee|beneficiary|to)(?:[ \t]*[:\-][ \t]*(.*)|[ \t]+(.+)|[ \t]*)$")
         .expect("to party line regex should compile")
 });
 
@@ -10987,45 +10987,124 @@ fn collect_labeled_values(
     }
 }
 
-fn looks_like_transfer_page(text: &str) -> bool {
+fn transfer_page_has_ordinary_title(text: &str) -> bool {
+    text.lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .take(12)
+        .any(|line| {
+            let words: Vec<String> = line
+                .split(|ch: char| !ch.is_alphanumeric())
+                .filter(|word| !word.is_empty())
+                .map(|word| word.to_ascii_lowercase())
+                .collect();
+            let joined = words.join(" ");
+            matches!(
+                joined.as_str(),
+                "official receipt"
+                    | "sales receipt"
+                    | "cash receipt"
+                    | "service receipt"
+                    | "billing receipt"
+                    | "commercial receipt"
+                    | "acknowledgement receipt"
+                    | "acknowledgment receipt"
+                    | "receipt"
+                    | "invoice"
+                    | "sales invoice"
+                    | "commercial invoice"
+                    | "service invoice"
+                    | "tax invoice"
+                    | "billing invoice"
+                    | "delivery note"
+                    | "delivery receipt"
+                    | "delivery slip"
+                    | "statement"
+                    | "statement of account"
+                    | "billing statement"
+                    | "bill"
+                    | "purchase order"
+            ) || (words.len() <= 4 && words.last().is_some_and(|word| word == "bill"))
+                || line_is_non_payment_title(line)
+        })
+}
+
+fn looks_like_correspondence(text: &str) -> bool {
+    text.lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .take(12)
+        .any(|line| {
+            if EMAIL_SUBJECT_LABEL_RE.is_match(line) {
+                return true;
+            }
+            let lower = line.to_ascii_lowercase();
+            lower.starts_with("dear ") || lower.starts_with("hello ") || lower.starts_with("hi ")
+        })
+}
+
+fn transfer_page_has_sent_line(text: &str) -> bool {
+    text.lines().any(|line| {
+        let lower = line.trim().to_ascii_lowercase();
+        if lower.starts_with("sent:") {
+            return false;
+        }
+        lower
+            .split(|ch: char| !ch.is_ascii_alphanumeric())
+            .filter(|word| !word.is_empty())
+            .any(|word| matches!(word, "sent" | "successful" | "success"))
+    })
+}
+
+fn transfer_page_has_reference(text: &str) -> bool {
     let lower = text.to_ascii_lowercase();
-    const MARKERS: &[&str] = &[
-        "express send",
-        "payment sent",
-        "bank transfer",
-        "fund transfer",
-        "money transfer",
-        "wire transfer",
-        "send money",
-        "you sent",
-        "transfer to",
-        "transfer receipt",
-        "transfer confirmation",
-        "instapay",
-        "pesonet",
-    ];
-    if MARKERS.iter().any(|marker| lower.contains(marker)) {
-        return true;
+    lower.contains("reference")
+        || lower.contains("ref no")
+        || lower.contains("ref.")
+        || lower.contains("ref:")
+        || lower.contains("ref #")
+        || lower.contains("confirmation")
+        || lower.contains("transaction no")
+}
+
+fn transfer_page_has_amount(text: &str) -> bool {
+    MONEY_AMOUNT_RE.is_match(text)
+        || text.lines().any(|line| {
+            let lower = line.to_ascii_lowercase();
+            (lower.contains("amount") || lower.contains("total"))
+                && line.chars().any(|ch| ch.is_ascii_digit())
+        })
+}
+
+fn looks_like_transfer_page(text: &str) -> bool {
+    if transfer_page_has_ordinary_title(text) || looks_like_correspondence(text) {
+        return false;
     }
-    let has_to = text.lines().any(|line| {
-        let trimmed = line.trim();
-        let bare_to_label = RECIPIENT_LABEL_RE
-            .captures(trimmed)
-            .and_then(|caps| caps.get(1))
-            .map(|label| label.as_str().eq_ignore_ascii_case("to"))
-            .unwrap_or(false);
-        bare_to_label || TO_SPACE_LINE_RE.is_match(trimmed)
-    });
+    let has_to = text
+        .lines()
+        .any(|line| TO_PARTY_LINE_RE.is_match(line.trim()));
     let has_from = text.lines().any(|line| {
         let trimmed = line.trim();
         ISSUER_LABEL_RE.is_match(trimmed) || FROM_SPACE_LINE_RE.is_match(trimmed)
     });
-    has_to
-        && has_from
-        && !lower.contains("invoice")
-        && !lower.contains("receipt")
-        && !lower.contains("statement")
-        && !lower.contains("bill")
+    let has_amount = transfer_page_has_amount(text);
+    let has_sent = transfer_page_has_sent_line(text);
+    let has_reference = transfer_page_has_reference(text);
+    if has_from && has_sent && has_reference && has_amount {
+        return true;
+    }
+    let has_transfer_title = text
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .take(8)
+        .any(|trimmed| {
+            !trimmed.contains(':')
+                && !trimmed.contains(',')
+                && !trimmed.chars().any(|ch| ch.is_ascii_digit())
+                && is_generic_transfer_heading(trimmed)
+        });
+    has_transfer_title && has_amount && (has_to || has_from)
 }
 
 fn line_names_company(line: &str) -> bool {
@@ -11150,6 +11229,59 @@ fn label_skips_for_heading(lines: &[&str], transfer: bool) -> Vec<bool> {
         if trimmed.is_empty() {
             index += 1;
             continue;
+        }
+        if transfer {
+            if let Some(caps) = TO_PARTY_LINE_RE.captures(trimmed) {
+                let inline = caps
+                    .get(1)
+                    .or_else(|| caps.get(2))
+                    .map(|found| found.as_str().trim())
+                    .unwrap_or("");
+                let candidate_index = if inline.is_empty() {
+                    let mut next = index + 1;
+                    while next < lines.len() && lines[next].trim().is_empty() {
+                        next += 1;
+                    }
+                    (next < lines.len()).then_some(next)
+                } else {
+                    Some(index)
+                };
+                let raw = candidate_index.map(|at| {
+                    if at == index {
+                        inline
+                    } else {
+                        lines[at].trim()
+                    }
+                });
+                if let Some(raw) = raw {
+                    if cleaned_transfer_party_name(raw).is_some() {
+                        skip[index] = true;
+                        if let Some(at) = candidate_index {
+                            if at != index {
+                                skip[at] = true;
+                            }
+                            let mut detail = at + 1;
+                            while detail < lines.len() {
+                                let line = lines[detail].trim();
+                                if line.is_empty()
+                                    || heading_label_boundary(line)
+                                    || FROM_SPACE_LINE_RE.is_match(line)
+                                    || TO_SPACE_LINE_RE.is_match(line)
+                                    || RECIPIENT_LABEL_RE.is_match(line)
+                                    || ISSUER_LABEL_RE.is_match(line)
+                                    || TO_PARTY_LINE_RE.is_match(line)
+                                {
+                                    break;
+                                }
+                                skip[detail] = true;
+                                detail += 1;
+                            }
+                        }
+                        index += 1;
+                        continue;
+                    }
+                }
+            }
         }
         let recipient = RECIPIENT_LABEL_RE.captures(trimmed);
         let to_space = TO_SPACE_LINE_RE.is_match(trimmed);
@@ -11373,6 +11505,47 @@ fn next_non_empty_line<'a>(lines: &'a [&str], start: usize) -> Option<&'a str> {
     None
 }
 
+fn looks_like_account_number_only(raw: &str) -> bool {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || !trimmed.chars().any(|ch| ch.is_ascii_digit()) {
+        return false;
+    }
+    let alpha_words: Vec<String> = trimmed
+        .split(|ch: char| !ch.is_alphanumeric())
+        .filter(|word| !word.is_empty() && word.chars().any(|ch| ch.is_ascii_alphabetic()))
+        .map(|word| word.to_ascii_lowercase())
+        .collect();
+    alpha_words.is_empty()
+        || alpha_words.iter().all(|word| {
+            matches!(
+                word.as_str(),
+                "account" | "acct" | "a" | "c" | "no" | "number" | "num"
+            )
+        })
+}
+
+fn cleaned_transfer_party_name(raw: &str) -> Option<String> {
+    if raw.is_empty()
+        || heading_label_boundary(raw)
+        || looks_like_address_line(raw)
+        || line_is_mostly_date(raw)
+        || ISSUER_LABEL_RE.is_match(raw)
+        || FROM_SPACE_LINE_RE.is_match(raw)
+        || looks_like_account_number_only(raw)
+    {
+        return None;
+    }
+    let cleaned = clean_store_value(raw, MAX_STORE_CHARS)?;
+    let cleaned = strip_leading_to_label(&cleaned)?;
+    if cleaned.is_empty()
+        || cleaned.eq_ignore_ascii_case("to")
+        || cleaned.eq_ignore_ascii_case("from")
+    {
+        return None;
+    }
+    Some(cleaned)
+}
+
 fn transfer_to_name(text: &str) -> Option<String> {
     let lines: Vec<&str> = text.lines().collect();
     for (index, line) in lines.iter().enumerate() {
@@ -11396,25 +11569,63 @@ fn transfer_to_name(text: &str) -> Option<String> {
         } else {
             inline.to_string()
         };
-        if raw.is_empty()
-            || heading_label_boundary(&raw)
-            || looks_like_address_line(&raw)
-            || line_is_mostly_date(&raw)
-        {
-            continue;
+        if let Some(cleaned) = cleaned_transfer_party_name(&raw) {
+            return Some(cleaned);
         }
-        let Some(cleaned) = clean_store_value(&raw, MAX_STORE_CHARS) else {
-            continue;
-        };
-        let Some(cleaned) = strip_leading_to_label(&cleaned) else {
-            continue;
-        };
-        if cleaned.is_empty() || cleaned.eq_ignore_ascii_case("to") {
-            continue;
-        }
-        return Some(cleaned);
     }
     None
+}
+
+fn is_transfer_page_chrome(line: &str) -> bool {
+    let lower = line.trim().to_ascii_lowercase();
+    lower.starts_with("back to ")
+        || lower.starts_with("created ")
+        || lower.starts_with("reference")
+        || lower.starts_with("ref ")
+        || lower.starts_with("invoice")
+        || lower.starts_with("amount")
+        || lower.starts_with("total")
+        || lower.starts_with("send money")
+        || matches!(
+            lower.as_str(),
+            "back"
+                | "favorite"
+                | "favourite"
+                | "print"
+                | "ok"
+                | "share"
+                | "download"
+                | "save"
+                | "done"
+                | "close"
+                | "sent"
+                | "sent!"
+                | "notifications"
+        )
+}
+
+fn transfer_heading_wins(text: &str, heading: &str) -> bool {
+    if is_generic_transfer_heading(heading) {
+        return false;
+    }
+    for line in text.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if TO_PARTY_LINE_RE.is_match(trimmed) {
+            return false;
+        }
+        if is_transfer_page_chrome(trimmed) {
+            continue;
+        }
+        if let Some(cleaned) = clean_store_value(trimmed, MAX_STORE_CHARS) {
+            if cleaned == heading {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 fn extract_store(text: &str, doc_kind: DocKind) -> ExtractedField {
@@ -11451,22 +11662,27 @@ fn extract_store(text: &str, doc_kind: DocKind) -> ExtractedField {
     }
     let transfer = looks_like_transfer_page(text);
     let heading = heading_store(text, doc_kind);
+    if transfer {
+        if let Some(value) = transfer_to_name(text) {
+            let heading_wins = heading
+                .as_deref()
+                .is_some_and(|heading| transfer_heading_wins(text, heading));
+            if !heading_wins {
+                if let Some(value) = finish_store_name(&value, text, true) {
+                    return ExtractedField {
+                        value: Some(value),
+                        conflict: false,
+                    };
+                }
+            }
+        }
+    }
     if let Some(value) = heading.as_deref() {
         if !(transfer && is_generic_transfer_heading(value)) {
             return ExtractedField {
                 value: finish_store_name(value, text, true),
                 conflict: false,
             };
-        }
-    }
-    if transfer {
-        if let Some(value) = transfer_to_name(text) {
-            if let Some(value) = finish_store_name(&value, text, true) {
-                return ExtractedField {
-                    value: Some(value),
-                    conflict: false,
-                };
-            }
         }
     }
     if let Some(value) = heading {

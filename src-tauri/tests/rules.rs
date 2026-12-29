@@ -9974,3 +9974,133 @@ fn real_store_endings_are_kept_beside_a_repeated_first_word() {
         assert_eq!(got.store.as_deref(), Some(want), "text {text:?}");
     }
 }
+
+#[test]
+fn sent_bank_page_names_the_to_person_not_the_bank_or_account() {
+    let text = "Back to Notifications\nSent!\nCreated on\nMar 02, 2026 09:15 AM\n\
+                Reference no.\nXX-20260302-00000000\nInvoice no.\n000000\nFavorite\n\
+                To DALISAY HALIMBAWA\nSampaguita Bank Corporation\n000000000000\n\
+                From NARRA SAVINGS ACCOUNT\n........0000\nAmount PHP 4,000.00\n\
+                Send Money via\nTotal Amount PHP 4,000.00\nPrint\nOK\n";
+    let got = checked_suggest(input("scan.jpg", text));
+    assert_eq!(got.store.as_deref(), Some("Dalisay Halimbawa"));
+    assert!(
+        got.filename.contains("Dalisay") && !got.filename.contains("Sampaguita"),
+        "filename should name the payee: {:?}",
+        got.filename
+    );
+    assert_eq!(got.item, None);
+}
+
+#[test]
+fn transfer_to_labels_name_the_party_in_any_case() {
+    let labels = [
+        "To",
+        "Recipient",
+        "Send to",
+        "Sent to",
+        "Transfer to",
+        "Paid to",
+        "Beneficiary",
+    ];
+    let names = [
+        ("DALISAY HALIMBAWA", "Dalisay Halimbawa"),
+        ("dalisay halimbawa", "dalisay halimbawa"),
+        ("Dalisay Halimbawa", "Dalisay Halimbawa"),
+    ];
+    for label in labels {
+        for (printed, want) in names {
+            for party in [
+                format!("{label} {printed}"),
+                format!("{label}: {printed}"),
+                format!("{label}\n{printed}"),
+                format!("{label}:\n{printed}"),
+            ] {
+                let text = format!(
+                    "Back to Notifications\nSent!\nCreated on\nMar 02, 2026 09:15 AM\n\
+                     Reference no.\nXX-20260302-00000000\nInvoice no.\n000000\nFavorite\n\
+                     {party}\nSampaguita Bank Corporation\n000000000000\n\
+                     From NARRA SAVINGS ACCOUNT\n........0000\nAmount PHP 4,000.00\n\
+                     Send Money via\nTotal Amount PHP 4,000.00\nPrint\nOK\n"
+                );
+                let got = checked_suggest(input("scan.jpg", &text));
+                assert_eq!(
+                    got.store.as_deref(),
+                    Some(want),
+                    "party {party:?} in {text:?}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn ordinary_papers_with_to_and_from_are_not_transfer_pages() {
+    let receipt = checked_suggest(input(
+        "scan.jpg",
+        "OFFICIAL RECEIPT\nDate: 13 October 2026\nFrom: Sampaguita Cafe\n\
+         To: Dalisay M. Halimbawa\nPayment: Bank Transfer\nTotal: PHP 450.00\n",
+    ));
+    assert_eq!(receipt.store.as_deref(), Some("Sampaguita Cafe"));
+
+    let invoice = checked_suggest(input(
+        "scan.jpg",
+        "INVOICE\nInvoice No. 0001\nDate: 13 October 2026\nFrom: Sampaguita Trading\n\
+         To: Dalisay M. Halimbawa\nPaid by Fund Transfer\nTotal: PHP 4,000.00\n",
+    ));
+    assert_eq!(invoice.store.as_deref(), Some("Sampaguita Trading"));
+
+    let delivery = checked_suggest(input(
+        "scan.jpg",
+        "DELIVERY NOTE\nDate: 13 October 2026\nFrom: Sampaguita Trading\n\
+         To: Dalisay M. Halimbawa\nItem: Garden hose\nQuantity: 2\n",
+    ));
+    assert_eq!(delivery.store, None);
+
+    let letter = checked_suggest(input(
+        "scan.jpg",
+        "October 1, 2026\nFrom: Sampaguita Trading\nTo: Dalisay M. Halimbawa\n\
+         Dear Dalisay,\nPlease settle the invoice by fund transfer.\n",
+    ));
+    assert_eq!(letter.store, None);
+
+    let email = checked_suggest(input(
+        "scan.jpg",
+        "From: Sampaguita Trading\nTo: Dalisay M. Halimbawa\nSubject: Your order\n\
+         Date: 13 October 2026\nHello Dalisay,\n\
+         Please send money by bank transfer for the total PHP 450.00.\n",
+    ));
+    assert_eq!(email.store, None);
+}
+
+#[test]
+fn transfer_without_a_named_to_keeps_todays_result() {
+    let missing = checked_suggest(input(
+        "scan.jpg",
+        "Sampaguita Bank\nBack to Notifications\nSent!\nCreated on\n\
+         Mar 02, 2026 09:15 AM\nReference no.\nXX-20260302-00000000\nInvoice no.\n\
+         000000\nFavorite\nFrom NARRA SAVINGS ACCOUNT\n........0000\n\
+         Amount PHP 4,000.00\nSend Money via\nTotal Amount PHP 4,000.00\nPrint\nOK\n",
+    ));
+    assert_eq!(missing.store.as_deref(), Some("Sampaguita Bank"));
+
+    let account = checked_suggest(input(
+        "scan.jpg",
+        "Back to Notifications\nSent!\nCreated on\nMar 02, 2026 09:15 AM\n\
+         Reference no.\nXX-20260302-00000000\nInvoice no.\n000000\nFavorite\n\
+         To 000000000000\nSampaguita Bank Corporation\n000000000000\n\
+         From NARRA SAVINGS ACCOUNT\n........0000\nAmount PHP 4,000.00\n\
+         Send Money via\nTotal Amount PHP 4,000.00\nPrint\nOK\n",
+    ));
+    assert_eq!(
+        account.store.as_deref(),
+        Some("Sampaguita Bank Corporation")
+    );
+
+    let titled = checked_suggest(input(
+        "scan.jpg",
+        "Transfer Receipt\nDate: 13 October 2026\nFrom: NARRA SAVINGS ACCOUNT\n\
+         Amount PHP 4,000.00\nTotal Amount PHP 4,000.00\nRef No. 123456\n",
+    ));
+    assert_eq!(titled.store, None);
+}
