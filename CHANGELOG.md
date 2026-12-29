@@ -6,7 +6,7 @@ Version numbers follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html
 
 ## [Unreleased]
 
-## [0.4.0] - 2026-12-28
+## [0.4.0] - 2026-12-29
 
 The Money page is here: it adds up the receipts and bills you filed. Your folder and your papers stay where they are. If you turned on checking for new versions, Ligpit offers this one to you. Otherwise, [download it](https://github.com/daydreamingprince/ligpit/blob/main/docs/install.md) and install it over the old one.
 
@@ -20,12 +20,15 @@ The Money page is here: it adds up the receipts and bills you filed. Your folder
 - A paper is left out of the total when Ligpit is unsure of its amount, or when the currency or the direction is missing. Ligpit lists these papers and lets you settle them one by one.
 - When two papers look like one payment, such as a bill and its receipt, Ligpit asks. Both are counted until you answer.
 - A copy you made in PDF pages is counted once, together with the paper it came from. If you say they are different payments, your answer stays.
+- If you issue receipts or invoices, say Money in once for a name. New papers from that name then start as Money in, until you say Money out. On a refund, your answer stays with that one paper.
 - Press H to cover the amounts when someone is near your screen.
 - Print the receipt, or save it as a CSV file for a spreadsheet.
 
 ### Repairs
 
 - An amount on a receipt filed before its words were read now shows up once they are read.
+- A receipt that shows a balance due of 0.00 is now read as paid, with its amount. Before, Ligpit could take it for something that isn't a payment.
+- Ligpit is better at finding who a receipt or invoice is from. A line about their services, a cashier's name or the word "To" no longer takes the place of the name.
 - On a receipt with a senior discount and a service charge above "Total due", Ligpit is now sure of the total when the numbers add up.
 - Undo works right after you save an amount, and takes back only that change.
 - An amount you are typing is no longer lost when an earlier one is still being saved.

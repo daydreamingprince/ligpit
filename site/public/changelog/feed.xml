@@ -5,13 +5,13 @@
 <id>https://ligpit.princegrivialde.dev/changelog/</id>
 <link href="https://ligpit.princegrivialde.dev/changelog/"/>
 <link rel="self" type="application/atom+xml" href="https://ligpit.princegrivialde.dev/changelog/feed.xml"/>
-<updated>2026-12-28T00:00:00Z</updated>
+<updated>2026-12-29T00:00:00Z</updated>
 <author><name>Ligpit</name></author>
 <entry>
 <title>Version 0.4.0</title>
 <id>https://ligpit.princegrivialde.dev/changelog/#v0-4-0</id>
 <link href="https://ligpit.princegrivialde.dev/changelog/#v0-4-0"/>
-<updated>2026-12-28T00:00:00Z</updated>
+<updated>2026-12-29T00:00:00Z</updated>
 <content type="html">&lt;p&gt;The Money page is here: it adds up the receipts and bills you filed. Your folder and your papers stay where they are. If you turned on checking for new versions, Ligpit offers this one to you. Otherwise, &lt;a href=&quot;https://github.com/daydreamingprince/ligpit/blob/main/docs/install.md&quot;&gt;download it&lt;/a&gt; and install it over the old one.&lt;/p&gt;
 &lt;section class=&quot;section&quot;&gt;
 &lt;h3&gt;What you can do&lt;/h3&gt;
@@ -23,6 +23,7 @@
 &lt;li&gt;A paper is left out of the total when Ligpit is unsure of its amount, or when the currency or the direction is missing. Ligpit lists these papers and lets you settle them one by one.&lt;/li&gt;
 &lt;li&gt;When two papers look like one payment, such as a bill and its receipt, Ligpit asks. Both are counted until you answer.&lt;/li&gt;
 &lt;li&gt;A copy you made in PDF pages is counted once, together with the paper it came from. If you say they are different payments, your answer stays.&lt;/li&gt;
+&lt;li&gt;If you issue receipts or invoices, say Money in once for a name. New papers from that name then start as Money in, until you say Money out. On a refund, your answer stays with that one paper.&lt;/li&gt;
 &lt;li&gt;Press H to cover the amounts when someone is near your screen.&lt;/li&gt;
 &lt;li&gt;Print the receipt, or save it as a CSV file for a spreadsheet.&lt;/li&gt;
 &lt;/ul&gt;
@@ -31,6 +32,8 @@
 &lt;h3&gt;Repairs&lt;/h3&gt;
 &lt;ul&gt;
 &lt;li&gt;An amount on a receipt filed before its words were read now shows up once they are read.&lt;/li&gt;
+&lt;li&gt;A receipt that shows a balance due of 0.00 is now read as paid, with its amount. Before, Ligpit could take it for something that isn't a payment.&lt;/li&gt;
+&lt;li&gt;Ligpit is better at finding who a receipt or invoice is from. A line about their services, a cashier's name or the word &amp;quot;To&amp;quot; no longer takes the place of the name.&lt;/li&gt;
 &lt;li&gt;On a receipt with a senior discount and a service charge above &amp;quot;Total due&amp;quot;, Ligpit is now sure of the total when the numbers add up.&lt;/li&gt;
 &lt;li&gt;Undo works right after you save an amount, and takes back only that change.&lt;/li&gt;
 &lt;li&gt;An amount you are typing is no longer lost when an earlier one is still being saved.&lt;/li&gt;

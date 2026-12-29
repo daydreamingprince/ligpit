@@ -31,11 +31,11 @@
 <p>Version numbers follow <a href="https://semver.org/spec/v2.0.0.html">Semantic Versioning</a>, and the layout follows <a href="https://keepachangelog.com/en/1.1.0/">Keep a Changelog</a>.</p>
 </div>
 <article class="entry" id="v0-4-0">
-<div class="margin" aria-hidden="true"><p class="stamp released">28 Dec 2026<small>version 0.4.0</small></p></div>
+<div class="margin" aria-hidden="true"><p class="stamp released">29 Dec 2026<small>version 0.4.0</small></p></div>
 <div class="body">
-<h2>Version 0.4.0<span class="sr">, 28 December 2026</span></h2>
+<h2>Version 0.4.0<span class="sr">, 29 December 2026</span></h2>
 <p>The Money page is here: it adds up the receipts and bills you filed. Your folder and your papers stay where they are. If you turned on checking for new versions, Ligpit offers this one to you. Otherwise, <a href="https://github.com/daydreamingprince/ligpit/blob/main/docs/install.md">download it</a> and install it over the old one.</p>
-<p class="jumps"><a href="#v0-4-0-what-you-can-do">What you can do <span>8</span></a> <a href="#v0-4-0-repairs">Repairs <span>5</span></a> <a class="known" href="#v0-4-0-known-problems">Known problems <span>14</span></a></p>
+<p class="jumps"><a href="#v0-4-0-what-you-can-do">What you can do <span>9</span></a> <a href="#v0-4-0-repairs">Repairs <span>7</span></a> <a class="known" href="#v0-4-0-known-problems">Known problems <span>14</span></a></p>
 <section class="section">
 <h3 id="v0-4-0-what-you-can-do">What you can do</h3>
 <h4 id="v0-4-0-what-you-can-do-see-your-money-month-by-month">See your money, month by month</h4>
@@ -46,6 +46,7 @@
 <li>A paper is left out of the total when Ligpit is unsure of its amount, or when the currency or the direction is missing. Ligpit lists these papers and lets you settle them one by one.</li>
 <li>When two papers look like one payment, such as a bill and its receipt, Ligpit asks. Both are counted until you answer.</li>
 <li>A copy you made in PDF pages is counted once, together with the paper it came from. If you say they are different payments, your answer stays.</li>
+<li>If you issue receipts or invoices, say Money in once for a name. New papers from that name then start as Money in, until you say Money out. On a refund, your answer stays with that one paper.</li>
 <li>Press H to cover the amounts when someone is near your screen.</li>
 <li>Print the receipt, or save it as a CSV file for a spreadsheet.</li>
 </ul>
@@ -54,6 +55,8 @@
 <h3 id="v0-4-0-repairs">Repairs</h3>
 <ul>
 <li>An amount on a receipt filed before its words were read now shows up once they are read.</li>
+<li>A receipt that shows a balance due of 0.00 is now read as paid, with its amount. Before, Ligpit could take it for something that isn't a payment.</li>
+<li>Ligpit is better at finding who a receipt or invoice is from. A line about their services, a cashier's name or the word &quot;To&quot; no longer takes the place of the name.</li>
 <li>On a receipt with a senior discount and a service charge above &quot;Total due&quot;, Ligpit is now sure of the total when the numbers add up.</li>
 <li>Undo works right after you save an amount, and takes back only that change.</li>
 <li>An amount you are typing is no longer lost when an earlier one is still being saved.</li>
