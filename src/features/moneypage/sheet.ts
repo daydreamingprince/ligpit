@@ -2,7 +2,7 @@
 // so what is saved is what was read.
 import { currencyName, formatMoney, formatNumber, toDecimal } from '../money/money';
 import type { Book, BookPaper } from './core';
-import { addMonths, compare, groups, monthBook, monthName, monthWord, MONTHS, monthsUsed, oddPlaces, placesIn, openDoubtful, shopOf, totalsOf, unreadPapers, undatedPapers, why, type By, type Why, type Way } from './ledger';
+import { addMonths, compare, groups, monthBook, monthName, monthWord, MONTHS, monthsUsed, oddPlaces, placesIn, openDoubtful, shopOf, totalsOf, unreadPapers, undatedPapers, why, type By, type Total, type Why, type Way } from './ledger';
 
 export const COVERED = '•••';
 
@@ -71,6 +71,43 @@ const spokenAmount = (covered: boolean, amount: string) => (covered ? 'amount co
 
 const dayMonth = (date: string | null) => (date ? `${Number(date.slice(8))} ${monthWord(date).slice(0, 3)}` : '—');
 
+type Amount = (minor: bigint, currency: string) => string;
+
+const totalRows = (totals: Total[], money: Amount): SheetRow[] => {
+  const out: SheetRow[] = totals.map((t) => ({
+    kind: 'total', label: `TOTAL ${t.currency}${t.doubtful ? ' *' : ''}`, amount: money(t.minor, t.currency),
+  }));
+  if (totals.some((t) => t.doubtful)) out.push({ kind: 'note', text: '* A payment may be in this twice. It is counted each time until you answer.' });
+  if (totals.length > 1) out.push({ kind: 'note', text: 'Currencies are never added together.' });
+  return out;
+};
+
+const countedLine = (counted: number, waiting: number) =>
+  `${plural(counted, 'paper counted', 'papers counted')}${waiting ? `, ${waiting.toLocaleString('en-US')} not counted` : ''}.`;
+
+const comparisonRows = (book: Book, month: string, way: Way, covered: boolean, money: Amount): SheetRow[] => {
+  const before = monthWord(addMonths(month, -1));
+  const { changes, waitingBefore } = compare(book, month, way);
+  const out: SheetRow[] = [{ kind: 'title', left: `Compared with ${before}`, right: '' }];
+  if (changes.every((c) => c.before === null)) {
+    out.push({ kind: 'note', text: `No counted papers in ${before}.` });
+    return out;
+  }
+  for (const c of changes) {
+    if (c.before === null) out.push({ kind: 'note', text: `${c.currency}: ${money(c.now!, c.currency)}. Nothing in ${before}.` });
+    else if (c.now === null) out.push({ kind: 'note', text: `${c.currency}: nothing now. ${before} had ${money(c.before, c.currency)}.` });
+    else if (c.now === c.before) out.push({ kind: 'note', text: `${c.currency}: the same, ${money(c.now, c.currency)}.` });
+    else {
+      const more = c.now > c.before;
+      const by = more ? c.now - c.before : c.before - c.now;
+      // Covered, even "more" or "less" would tell something.
+      out.push({ kind: 'note', text: covered ? `${c.currency}: ${COVERED}` : `${c.currency}: ${money(by, c.currency)} ${more ? 'more' : 'less'} than ${before}’s ${money(c.before, c.currency)}.` });
+    }
+  }
+  if (waitingBefore) out.push({ kind: 'note', text: `${before} has ${plural(waitingBefore, 'paper')} not counted.` });
+  return out;
+};
+
 export function monthSheet(book: Book, month: string, way: Way, layout: Layout, covered: boolean): SheetRow[] {
   const of = monthBook(book, month, way);
   const { money } = amounts(covered);
@@ -91,6 +128,17 @@ export function monthSheet(book: Book, month: string, way: Way, layout: Layout, 
     };
   };
 
+  // A long month, or a long list of drawer or shop groups, says what matters first.
+  const blocks = layout === 'list' ? [] : groups(of.lines, layout);
+  const groupCount = blocks.reduce((n, block) => n + block.groups.length, 0);
+  const long = layout === 'list' ? of.lines.length > HEADLINE : groupCount > HEADLINE;
+  // The papers behind the totals: counted lines and the copies folded into them, never the waiting ones.
+  const foldedCopies = of.lines.reduce((n, p) => n + (of.folded.get(p.id)?.length ?? 0), 0);
+  const counted = of.lines.length + foldedCopies;
+  const madeFrom = counted + of.waiting.filter((p) => p.date).length;
+  const totals = totalRows(of.totals, money);
+  const compared = of.lines.length || of.totals.length ? comparisonRows(book, month, way, covered, money) : [];
+
   if (!of.lines.length && !of.waiting.length) {
     const used = monthsUsed(book, way);
     if (!book.papers.length && !unreadPapers(book).length) {
@@ -99,35 +147,31 @@ export function monthSheet(book: Book, month: string, way: Way, layout: Layout, 
       rows.push({ kind: 'note', text: `${way === 'in' ? 'No money-in papers' : 'No papers'} dated ${monthName(month)}.` });
       if (used.length && month < used[0]!) rows.push({ kind: 'note', text: `The first is from ${monthName(used[0]!)}.` });
     }
-  } else if (layout === 'list') {
-    // A long month says its totals first as well, so they are seen without scrolling to the end.
-    if (of.lines.length > HEADLINE) {
-      for (const t of of.totals) rows.push({ kind: 'total', label: `TOTAL ${t.currency}${t.doubtful ? ' *' : ''}`, amount: money(t.minor, t.currency) });
-      rows.push({ kind: 'rule' });
-    }
-    for (const p of of.lines) {
-      const same = of.folded.get(p.id)?.length ?? 0;
-      rows.push(paperRow(p, same ? `One payment, ${same + 1} papers` : ''));
-    }
   } else {
-    for (const block of groups(of.lines, layout)) {
-      rows.push({ kind: 'title', left: `By ${layout}`, right: currencyName(block.currency) });
-      for (const g of block.groups) {
-        const amount = money(g.minor, block.currency);
-        rows.push({
-          kind: 'group', key: `${block.currency}/${g.label}`, papers: g.papers.map((p) => p.id), label: g.label,
-          under: plural(g.papers.length, 'paper'), amount, spoken: `${g.label}, ${spokenAmount(covered, amount)}, ${plural(g.papers.length, 'paper')}`,
-        });
+    if (long) {
+      rows.push(...totals, { kind: 'note', text: countedLine(counted, of.waiting.length) }, { kind: 'rule' }, ...compared, { kind: 'rule' });
+    }
+    if (layout === 'list') {
+      for (const p of of.lines) {
+        const same = of.folded.get(p.id)?.length ?? 0;
+        rows.push(paperRow(p, same ? `One payment, ${same + 1} papers` : ''));
+      }
+    } else {
+      for (const block of blocks) {
+        rows.push({ kind: 'title', left: `By ${layout}`, right: currencyName(block.currency) });
+        for (const g of block.groups) {
+          const amount = money(g.minor, block.currency);
+          rows.push({
+            kind: 'group', key: `${block.currency}/${g.label}`, papers: g.papers.map((p) => p.id), label: g.label,
+            under: plural(g.papers.length, 'paper'), amount, spoken: `${g.label}, ${spokenAmount(covered, amount)}, ${plural(g.papers.length, 'paper')}`,
+          });
+        }
       }
     }
   }
 
   if (of.totals.length) {
-    rows.push({ kind: 'rule' });
-    for (const t of of.totals) rows.push({ kind: 'total', label: `TOTAL ${t.currency}${t.doubtful ? ' *' : ''}`, amount: money(t.minor, t.currency) });
-    if (of.totals.some((t) => t.doubtful)) rows.push({ kind: 'note', text: '* A payment may be in this twice. It is counted each time until you answer.' });
-    if (of.totals.length > 1) rows.push({ kind: 'note', text: 'Currencies are never added together.' });
-    rows.push(...incomplete(book));
+    rows.push({ kind: 'rule' }, ...totals, ...incomplete(book));
   }
 
   if (of.waiting.length) {
@@ -135,31 +179,10 @@ export function monthSheet(book: Book, month: string, way: Way, layout: Layout, 
     for (const p of of.waiting) rows.push(paperRow(p, WHY[why(p)!]));
   }
 
-  if (of.lines.length || of.totals.length) {
-    const before = monthWord(addMonths(month, -1));
-    const { changes, waitingBefore } = compare(book, month, way);
-    rows.push({ kind: 'rule' }, { kind: 'title', left: `Compared with ${before}`, right: '' });
-    if (changes.every((c) => c.before === null)) {
-      rows.push({ kind: 'note', text: `No counted papers in ${before}.` });
-    } else {
-      for (const c of changes) {
-        if (c.before === null) rows.push({ kind: 'note', text: `${c.currency}: ${money(c.now!, c.currency)}. Nothing in ${before}.` });
-        else if (c.now === null) rows.push({ kind: 'note', text: `${c.currency}: nothing now. ${before} had ${money(c.before, c.currency)}.` });
-        else if (c.now === c.before) rows.push({ kind: 'note', text: `${c.currency}: the same, ${money(c.now, c.currency)}.` });
-        else {
-          const more = c.now > c.before;
-          const by = more ? c.now - c.before : c.before - c.now;
-          // Covered, even "more" or "less" would tell something.
-          rows.push({ kind: 'note', text: covered ? `${c.currency}: ${COVERED}` : `${c.currency}: ${money(by, c.currency)} ${more ? 'more' : 'less'} than ${before}’s ${money(c.before, c.currency)}.` });
-        }
-      }
-      if (waitingBefore) rows.push({ kind: 'note', text: `${before} has ${plural(waitingBefore, 'paper')} not counted.` });
-    }
-  }
+  if (compared.length && !long) rows.push({ kind: 'rule' }, ...compared);
 
   rows.push(...unreadRows(book), { kind: 'rule' });
-  const count = of.lines.length + of.waiting.filter((p) => p.date).length + of.lines.reduce((n, p) => n + (of.folded.get(p.id)?.length ?? 0), 0);
-  if (count) rows.push({ kind: 'head', text: `Made from ${plural(count, 'paper')} in your folder.`, dim: true });
+  if (madeFrom) rows.push({ kind: 'head', text: `Made from ${plural(madeFrom, 'paper')} in your folder.`, dim: true });
   rows.push({ kind: 'total', label: 'Ligpit', amount: '0.00' });
   return rows;
 }

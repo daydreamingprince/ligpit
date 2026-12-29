@@ -197,3 +197,213 @@ describe('adding up', () => {
     expect(said).toContain('No currency');
   });
 });
+
+describe('a long month', () => {
+  const shape = (rows: SheetRow[]): string[] => rows.map((r) => {
+    if (r.kind === 'total') return `total:${r.label}=${r.amount}`;
+    if (r.kind === 'note') return `note:${r.text}`;
+    if (r.kind === 'title') return `title:${r.left}`;
+    if (r.kind === 'paper') return `paper:${r.paper}`;
+    if (r.kind === 'head') return `head:${r.text}`;
+    if (r.kind === 'group') return `group:${r.key}`;
+    if (r.kind === 'month') return `month:${r.month}`;
+    return 'rule';
+  });
+  const dated = (count: number, over: Partial<BookPaper> = {}) =>
+    Array.from({ length: count }, (_, i) => paper({
+      id: 100 + i, date: `2026-12-${String(i + 1).padStart(2, '0')}`, store: `Shop ${i + 1}`, totalMinor: '1000', ...over,
+    }));
+
+  it('keeps a short month of six lines as today, with its comparison at the end', () => {
+    const b = book([...dated(6), paper({ id: 200, date: '2026-11-05', store: 'Earlier Shop', totalMinor: '2000' })]);
+    const rows = monthSheet(b, '2026-12', 'out', 'list', false);
+    expect(shape(rows).slice(0, 4)).toEqual([
+      'head:Spending · December 2026',
+      'head:From papers you filed. Nothing else.',
+      'rule',
+      'paper:100',
+    ]);
+    expect(shape(rows)).not.toContain('note:6 papers counted.');
+    const lastPaper = rows.map((r) => r.kind).lastIndexOf('paper');
+    const firstTotal = shape(rows).findIndex((s) => s.startsWith('total:TOTAL'));
+    const compare = shape(rows).indexOf('title:Compared with November');
+    expect(firstTotal).toBeGreaterThan(lastPaper);
+    expect(compare).toBeGreaterThan(firstTotal);
+    expect(shape(rows).filter((s) => s === 'title:Compared with November')).toHaveLength(1);
+    expect(rows[compare + 1]).toMatchObject({ kind: 'note', text: 'PHP: ₱40.00 more than November’s ₱20.00.' });
+    expect(rows.at(-1)).toEqual({ kind: 'total', label: 'Ligpit', amount: '0.00' });
+  });
+
+  it('prints the total, count and comparison at the top of seven lines, once', () => {
+    const rows = monthSheet(book(dated(7)), '2026-12', 'out', 'list', false);
+    expect(shape(rows).slice(0, 10)).toEqual([
+      'head:Spending · December 2026',
+      'head:From papers you filed. Nothing else.',
+      'rule',
+      'total:TOTAL PHP=₱70.00',
+      'note:7 papers counted.',
+      'rule',
+      'title:Compared with November',
+      'note:No counted papers in November.',
+      'rule',
+      'paper:100',
+    ]);
+    expect(shape(rows).filter((s) => s === 'title:Compared with November')).toHaveLength(1);
+    expect(shape(rows).filter((s) => s === 'note:No counted papers in November.')).toHaveLength(1);
+    expect(shape(rows).filter((s) => s === 'total:TOTAL PHP=₱70.00')).toHaveLength(2);
+    const lastPaper = rows.map((r) => r.kind).lastIndexOf('paper');
+    expect(shape(rows).slice(lastPaper + 1)).toEqual([
+      'rule',
+      'total:TOTAL PHP=₱70.00',
+      'rule',
+      'head:Made from 7 papers in your folder.',
+      'total:Ligpit=0.00',
+    ]);
+  });
+
+  it('counts folded copies and waiters so the count agrees with Made from', () => {
+    const lines = dated(7);
+    const chosen = lines[0]!;
+    const copies = [201, 202].map((id, i) => paper({ id, date: `2026-12-0${i + 2}`, store: chosen.store, totalMinor: '1000' }));
+    const waiting = [
+      paper({ id: 301, date: '2026-12-09', store: 'No Amount Shop', totalMinor: null }),
+      paper({ id: 302, date: '2026-12-10', store: 'No Currency Shop', currency: null }),
+    ];
+    const b: Book = {
+      ...book([...lines, ...copies, ...waiting], [{ ids: [chosen.id, ...copies.map((p) => p.id)], countId: chosen.id, reason: 'One payment.', decision: 'same' }]),
+      problems: [{ id: 900, name: 'torn.png', reason: 'damaged' }],
+    };
+    const rows = monthSheet(b, '2026-12', 'out', 'list', false);
+    const notes = rows.flatMap((r) => (r.kind === 'note' ? [r.text] : []));
+    const counted = notes.find((t) => / papers counted/.test(t))!;
+    const match = /^([\d,]+) papers counted(?:, ([\d,]+) not counted)?\.$/.exec(counted);
+    expect(match).not.toBeNull();
+    const count = Number(match![1]!.replaceAll(',', ''));
+    const notCounted = Number((match![2] ?? '0').replaceAll(',', ''));
+    const made = rows.find((r): r is Extract<SheetRow, { kind: 'head' }> => r.kind === 'head' && r.text.startsWith('Made from'));
+    expect(made).toBeTruthy();
+    const madeCount = Number(/^Made from ([\d,]+) papers? in your folder\.$/.exec(made!.text)![1]!.replaceAll(',', ''));
+    expect(count).toBe(9);
+    expect(notCounted).toBe(2);
+    expect(count + notCounted).toBe(madeCount);
+    expect(made!.text).toBe('Made from 11 papers in your folder.');
+    const folded = rows.find((r) => r.kind === 'paper' && r.paper === chosen.id);
+    expect(folded?.kind === 'paper' ? folded.under : '').toContain('One payment, 3 papers');
+    const firstTotal = rows.findIndex((r) => r.kind === 'total' && r.label === 'TOTAL PHP');
+    expect(shape(rows).slice(0, firstTotal)).toEqual([
+      'head:Spending · December 2026',
+      'head:From papers you filed. Nothing else.',
+      'rule',
+      'note:Not complete: 1 paper couldn’t be read.',
+    ]);
+    expect(rows[firstTotal + 1]).toEqual({ kind: 'note', text: '9 papers counted, 2 not counted.' });
+    expect(rows.filter((r) => r.kind === 'note' && r.text === 'Not complete: 1 paper couldn’t be read.')).toHaveLength(2);
+    const lastMain = rows.map((r, i) => (r.kind === 'paper' && r.paper <= 106 ? i : -1)).reduce((a, b) => Math.max(a, b));
+    expect(rows[lastMain + 1]).toEqual({ kind: 'rule' });
+    expect(rows[lastMain + 2]).toEqual({ kind: 'total', label: 'TOTAL PHP', amount: '₱70.00' });
+    const waitingAt = rows.findIndex((r) => r.kind === 'title' && r.left === '2 papers are not counted');
+    expect(waitingAt).toBeGreaterThan(lastMain);
+    expect(rows.some((r) => r.kind === 'paper' && r.paper === 301)).toBe(true);
+    expect(rows.some((r) => r.kind === 'paper' && r.paper === 302)).toBe(true);
+    const unreadAt = rows.findIndex((r) => r.kind === 'title' && r.left === '1 paper couldn’t be read');
+    expect(unreadAt).toBeGreaterThan(waitingAt);
+    expect(rows.indexOf(made!)).toBeGreaterThan(unreadAt);
+  });
+
+  it('shows two currencies and a doubtful total with their notes at the top', () => {
+    const php = dated(5);
+    const usd = Array.from({ length: 2 }, (_, i) => paper({
+      id: 120 + i, date: `2026-12-0${i + 6}`, store: `Dollar Shop ${i + 1}`, totalMinor: '500', currency: 'USD',
+    }));
+    const b = book(
+      [...php, ...usd, paper({ id: 200, date: '2026-11-05', store: 'Old Dollar Shop', totalMinor: '300', currency: 'USD' })],
+      [{ ids: [php[0]!.id, php[1]!.id], countId: php[0]!.id, reason: 'Same payment.', decision: null }],
+    );
+    const rows = monthSheet(b, '2026-12', 'out', 'list', false);
+    const firstPaper = rows.findIndex((r) => r.kind === 'paper');
+    expect(shape(rows).slice(0, firstPaper)).toEqual([
+      'head:Spending · December 2026',
+      'head:From papers you filed. Nothing else.',
+      'rule',
+      'total:TOTAL PHP *=₱50.00',
+      'total:TOTAL USD=$10.00',
+      'note:* A payment may be in this twice. It is counted each time until you answer.',
+      'note:Currencies are never added together.',
+      'note:7 papers counted.',
+      'rule',
+      'title:Compared with November',
+      'note:PHP: ₱50.00. Nothing in November.',
+      'note:USD: $7.00 more than November’s $3.00.',
+      'rule',
+    ]);
+    expect(shape(rows).filter((s) => s.startsWith('total:TOTAL'))).toHaveLength(4);
+    expect(shape(rows).filter((s) => s === 'title:Compared with November')).toHaveLength(1);
+    expect(shape(rows).filter((s) => s === 'note:* A payment may be in this twice. It is counted each time until you answer.')).toHaveLength(2);
+    expect(shape(rows).filter((s) => s === 'note:Currencies are never added together.')).toHaveLength(2);
+    expect(rows.at(-1)).toEqual({ kind: 'total', label: 'Ligpit', amount: '0.00' });
+  });
+
+  it('covers the top lines and tells neither more nor less', () => {
+    const b = book([...dated(7, { totalMinor: '123456' }), paper({ id: 200, date: '2026-11-05', store: 'Earlier Shop', totalMinor: '900' })]);
+    const rows = monthSheet(b, '2026-12', 'out', 'list', true);
+    const firstPaper = rows.findIndex((r) => r.kind === 'paper');
+    const top = rows.slice(0, firstPaper);
+    expect(top.filter((r) => r.kind === 'total' && r.label !== 'Ligpit')).toEqual([
+      { kind: 'total', label: 'TOTAL PHP', amount: '•••' },
+    ]);
+    expect(top).toContainEqual({ kind: 'note', text: '7 papers counted.' });
+    expect(top).toContainEqual({ kind: 'note', text: 'PHP: •••' });
+    expect(text(rows)).not.toContain('₱');
+    expect(text(rows)).not.toMatch(/more than|less than/);
+    expect(rows.filter((r) => r.kind === 'total' && r.label !== 'Ligpit').every((r) => r.kind === 'total' && r.amount === '•••')).toBe(true);
+    expect(rows.filter((r) => r.kind === 'title' && r.left === 'Compared with November')).toHaveLength(1);
+  });
+
+  it('keeps six shop groups short and moves the top block above seven groups', () => {
+    const shops = ['Alon', 'Basa', 'Casa', 'Datu', 'Ester', 'Faro'];
+    const withShops = (labels: string[]) => book(labels.map((store, i) => paper({
+      id: 100 + i, date: `2026-12-${String(i + 1).padStart(2, '0')}`, store, totalMinor: '1000',
+    })));
+    const short = monthSheet(withShops([...shops, shops[0]!]), '2026-12', 'out', 'shop', false);
+    expect(shape(short)[3]).toBe('title:By shop');
+    expect(shape(short)).not.toContain('note:7 papers counted.');
+    const shortLastGroup = short.map((r) => r.kind).lastIndexOf('group');
+    expect(shape(short).findIndex((s) => s.startsWith('total:TOTAL'))).toBeGreaterThan(shortLastGroup);
+    expect(shape(short).indexOf('title:Compared with November')).toBeGreaterThan(shortLastGroup);
+    expect(short.filter((r) => r.kind === 'group')).toHaveLength(6);
+
+    const long = monthSheet(withShops([...shops, 'Ginto']), '2026-12', 'out', 'shop', false);
+    expect(shape(long).slice(0, 10)).toEqual([
+      'head:Spending · December 2026',
+      'head:From papers you filed. Nothing else.',
+      'rule',
+      'total:TOTAL PHP=₱70.00',
+      'note:7 papers counted.',
+      'rule',
+      'title:Compared with November',
+      'note:No counted papers in November.',
+      'rule',
+      'title:By shop',
+    ]);
+    expect(long.filter((r) => r.kind === 'group')).toHaveLength(7);
+    expect(shape(long).filter((s) => s === 'title:Compared with November')).toHaveLength(1);
+    expect(shape(long).filter((s) => s === 'total:TOTAL PHP=₱70.00')).toHaveLength(2);
+    const longLastGroup = long.map((r) => r.kind).lastIndexOf('group');
+    expect(shape(long).slice(longLastGroup + 1, longLastGroup + 6)).toEqual([
+      'rule',
+      'total:TOTAL PHP=₱70.00',
+      'rule',
+      'head:Made from 7 papers in your folder.',
+      'total:Ligpit=0.00',
+    ]);
+    expect(long.find((r) => r.kind === 'title' && r.left === 'By shop')).toMatchObject({ right: 'Philippine Peso' });
+
+    const drawers: Array<BookPaper['drawer']> = ['Receipts', 'Warranties', 'Bills', 'IDs', 'Medical', 'Important', null];
+    const drawerBook = book(drawers.map((drawer, i) => paper({
+      id: 100 + i, date: `2026-12-${String(i + 1).padStart(2, '0')}`, store: `Shop ${i + 1}`, totalMinor: '1000', drawer,
+    })));
+    const drawerRows = monthSheet(drawerBook, '2026-12', 'out', 'drawer', false);
+    expect(shape(drawerRows).slice(3, 6)).toEqual(['total:TOTAL PHP=₱70.00', 'note:7 papers counted.', 'rule']);
+    expect(shape(drawerRows).filter((s) => s === 'title:By drawer')).toHaveLength(1);
+  });
+});
