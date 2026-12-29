@@ -105,7 +105,41 @@ export function demo(rows: Row[], today = '2026-12-23') {
     while (words.length && ['inc', 'corp', 'store'].includes(words[words.length - 1]!)) words.pop();
     return words.join(' ') || null;
   };
-  const refundWords = /\b(refunds?|refunded|returns?|credit\s*note|cash\s*back|cashback|reversals?)\b/i;
+  const REFUND_TITLE_LINES: string[][] = [
+    ['refund'], ['refund', 'receipt'], ['refund', 'slip'], ['return', 'receipt'], ['return', 'slip'],
+    ['credit', 'note'], ['credit', 'memo'], ['credit', 'adjustment'], ['cash', 'back'], ['cashback'],
+    ['reversal'], ['chargeback'],
+  ];
+  const REFUND_POLICY_WORDS = new Set([
+    'no', 'not', 'non', 'never', 'without', 'after', 'bawal', 'walang', 'hindi', 'policy', 'policies',
+    'accepted', 'accept', 'processed', 'please', 'returnable', 'refundable', 'within', 'days', 'day',
+    'weeks', 'week', 'months', 'month', 'years', 'year',
+  ]);
+  const REFUND_AMOUNT_WORDS = new Set([
+    'total', 'amount', 'amt', 'due', 'sum', 'payable', 'refunded', 'issued', 'paid', 'tender',
+  ]);
+  const REFUND_STATUS_WORDS = new Set([
+    'refunded', 'reversed', 'reversal', 'reversals', 'chargeback', 'chargebacks', 'returned',
+  ]);
+  const REFUND_WORDS = /\b(refunds?|refunded|refunding|returns?|returned|reimburse(?:d|ment)?|reembolso|reembolsado|reembolsar|devuelto|devuelta|devolucion|rembourse|remboursee|remboursement|erstattet|erstattung|ruckerstattet|ruckerstattung|rimborso|rimborsato|restituito|devolvido|devolvida|terugbetaling|terugbetaald|zwrot|zwrocono|refundacja|kembalikan|pengembalian|retourne|retournee|reintegro|reintegrado|返金|返金済|払戻|払戻し|払い戻し|환불|반품|คืนเงิน|استرداد|возврат|возвращено|返還|退款|退还|退回|반환|คืน)\b/iu;
+  const namesRefundReturnOrReversal = (text: string, direction: MoneyDirection | null) => {
+    for (const line of text.split(/\r?\n/)) {
+      const words = line.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase()
+        .split(/[^\p{L}\p{N}]+/u).filter(Boolean);
+      if (!words.length) continue;
+      const title = REFUND_TITLE_LINES.some((phrase) =>
+        words.length === phrase.length && phrase.every((word, index) => words[index] === word));
+      if (title) return true;
+      const policy = words.some((word) => REFUND_POLICY_WORDS.has(word)
+        || word.startsWith('nonrefund') || word.startsWith('nonreturn'));
+      if (!policy && REFUND_WORDS.test(words.join(' '))) {
+        const hasAmount = /\d/.test(line);
+        if (hasAmount || words.some((word) => REFUND_AMOUNT_WORDS.has(word))) return true;
+      }
+      if (!policy && words.some((word) => REFUND_STATUS_WORDS.has(word))) return true;
+    }
+    return direction === 'in';
+  };
   const downloads: string[] = [];
   /** A browser download stands in for the system Save dialog. */
   const download = (name: string, text: string) => {
@@ -122,7 +156,8 @@ export function demo(rows: Row[], today = '2026-12-23') {
       const p = book.papers.find((x) => x.id === id)!;
       const key = shopKey(p.store);
       const words = `${p.store ?? ''}\n${p.item ?? ''}`;
-      const eligible = !!key && (p.docKind === 'receipt' || p.docKind === 'bill') && !refundWords.test(words);
+      const eligible = !!key && (p.docKind === 'receipt' || p.docKind === 'bill')
+        && !namesRefundReturnOrReversal(words, p.moneyDirection);
       const directionEdit = changes.moneyDirection === 'in' || changes.moneyDirection === 'out'
         ? changes.moneyDirection
         : null;

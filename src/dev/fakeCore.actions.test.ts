@@ -103,6 +103,30 @@ describe('fake core filing', () => {
     await vi.waitFor(async () => expect((await suggestFile(5)).money?.moneyDirection).toBe('out'));
   });
 
+  it('remembers a direction answer beside shop terms and keeps a refund paper to itself', async () => {
+    const money = {
+      totalMinor: '4500', currency: 'PHP', moneyDirection: 'out' as const, amountNeedsCheck: false, currencyIsGuess: false,
+    };
+    const terms = fake(10, 'receipt', { date: '2026-04-22', store: 'Cedar Market', item: 'No refunds' });
+    terms.suggestion.money = money;
+    const next = fake(11, 'receipt', { date: '2026-04-23', store: 'Cedar Market', item: 'Groceries' });
+    next.suggestion.money = { ...money, totalMinor: '6000' };
+    const refund = fake(12, 'receipt', { date: '2026-04-24', store: 'Harbour Books', item: 'Return slip' });
+    refund.suggestion.money = { ...money, totalMinor: '2500' };
+    const core = installFakeCore({ inbox: [terms, next, refund] });
+    await fileFile(10, { shelf: 'Receipts' });
+    const answered = await moneySet(10, { moneyDirection: 'in' });
+    expect(answered.directionSaved).toEqual({ direction: 'in', name: 'Cedar Market' });
+    expect((await suggestFile(11)).money?.moneyDirection).toBe('in');
+    await fileFile(12, { shelf: 'Receipts' });
+    const refundAnswer = await moneySet(12, { moneyDirection: 'in' });
+    expect(refundAnswer.directionSaved).toBeUndefined();
+    const later = fake(13, 'receipt', { date: '2026-04-25', store: 'Harbour Books', item: 'Notebooks' });
+    later.suggestion.money = { ...money };
+    core.add(later);
+    await vi.waitFor(async () => expect((await suggestFile(13)).money?.moneyDirection).toBe('out'));
+  });
+
   it('names the file from the changed words, as the sentence shows it under "Saved as"', async () => {
     const paper = fake(1, 'warranty');
     installFakeCore({ inbox: [paper] });

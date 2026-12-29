@@ -3499,12 +3499,80 @@ mod tests {
             "CASH BACK",
             "REVERSAL",
             "Refunded in full",
-            "returns accepted",
         ] {
             let text = format!("Pine Mart\n{words}\nTOTAL PHP 45.00");
             assert!(
                 !direction_answer_remembered("receipt", &text),
                 "{words} must stay for that paper only"
+            );
+        }
+        let accepted = "Pine Mart\nreturns accepted\nTOTAL PHP 45.00";
+        assert!(
+            direction_answer_remembered("receipt", accepted),
+            "returns accepted is shop terms, not a refund"
+        );
+    }
+
+    #[test]
+    fn shop_terms_words_do_not_stop_remembering_a_direction_answer() {
+        for line in [
+            "No refund, no return",
+            "No refunds",
+            "Non-refundable deposit",
+            "Returns accepted within 7 days with receipt",
+            "Goods sold are not returnable",
+            "Return policy: 30 days",
+            "Refunds are processed in 14 days",
+            "Please return this slip with your payment",
+            "Bawal ang refund",
+        ] {
+            for kind in ["receipt", "bill", "warranty"] {
+                let text = format!("Pine Mart\n{line}\nTOTAL PHP 45.00");
+                assert!(
+                    direction_answer_remembered(kind, &text),
+                    "{line} on {kind} is shop terms, not a refund"
+                );
+            }
+            let after = format!("Pine Mart\nTOTAL PHP 45.00\n{line}");
+            assert!(
+                direction_answer_remembered("receipt", &after),
+                "{line} after the total is shop terms, not a refund"
+            );
+        }
+        let terms_only = "Pine Mart\nNo refunds\nThank you";
+        assert!(direction_answer_remembered("receipt", terms_only));
+    }
+
+    #[test]
+    fn refund_papers_and_refund_readings_keep_the_direction_answer_on_that_paper() {
+        for line in [
+            "Refund",
+            "Refund receipt",
+            "Return slip",
+            "Credit note",
+            "Credit memo",
+            "Cash back",
+            "Reversal",
+            "Total refund 45.00",
+            "Refund due",
+            "Amount refunded",
+            "Refunded in full",
+            "Payment reversed",
+        ] {
+            let text = format!("Pine Mart\n{line}\nTOTAL PHP 45.00");
+            assert!(
+                !direction_answer_remembered("receipt", &text),
+                "{line} must stay for that paper only"
+            );
+        }
+        for text in [
+            "Pine Mart\nTOTAL PHP -45.00",
+            "SAMPAGUITA CORNER STORE\nTOTAL ₱-250.00",
+            "Pine Mart\nTOTAL PHP 45.00 CR",
+        ] {
+            assert!(
+                !direction_answer_remembered("receipt", text),
+                "a refund reading must stay for that paper only: {text:?}"
             );
         }
     }

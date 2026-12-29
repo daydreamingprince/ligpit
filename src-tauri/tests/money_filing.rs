@@ -5180,6 +5180,52 @@ fn remembered_direction_at_filing_starts_new_papers_and_does_not_feed_itself() {
 }
 
 #[test]
+fn remembered_direction_terms_on_a_filed_receipt_do_not_stop_remembering_money_in() {
+    let _serial = test_lock();
+    let temp = temp_dir("ligpit-money-direction-terms");
+    let root = temp.path().join("Vault");
+    let app_data = temp.path().join("app-data");
+    ligpit_lib::vault::create_vault(&root).expect("vault");
+    seed_inbox_done(
+        &root,
+        "Inbox/terms.png",
+        216,
+        "STILLWATER CAFE RECEIPT\nTOTAL PHP 45.00\nReturns accepted within 7 days with receipt",
+    );
+    seed_inbox_done(
+        &root,
+        "Inbox/next.png",
+        217,
+        "STILLWATER CAFE RECEIPT\nTOTAL PHP 60.00\nThank you",
+    );
+    let state = open_existing(
+        &app_data,
+        &root,
+        TestEngine::fixed("STILLWATER CAFE RECEIPT\nTOTAL PHP 45.00\nThank you"),
+    );
+    assert!(state.wait_until_ocr_idle(WAIT_TIMEOUT));
+    let terms_id = inbox_id_for(&state, "Inbox/terms.png");
+    file_paper(&state, terms_id, shop_only_edits("Stillwater Cafe"));
+    let answered = state
+        .money_set(terms_id, None, None, Some("in"))
+        .expect("terms answer");
+    assert_eq!(
+        answered.direction_saved.map(|saved| saved.direction),
+        Some(MoneyDirection::In),
+        "shop terms on the receipt must not stop the answer from being remembered"
+    );
+    let next_id = inbox_id_for(&state, "Inbox/next.png");
+    let next = state
+        .suggest_file_with_edits(next_id, &shop_only_edits("Stillwater Cafe"))
+        .expect("next suggestion");
+    assert_eq!(
+        next.money.and_then(|money| money.money_direction),
+        Some(MoneyDirection::In),
+        "the next paper of the name starts as Money in"
+    );
+}
+
+#[test]
 fn remembered_direction_answer_on_refund_paper_is_kept_for_that_paper_only() {
     let _serial = test_lock();
     let temp = temp_dir("ligpit-money-direction-refund");

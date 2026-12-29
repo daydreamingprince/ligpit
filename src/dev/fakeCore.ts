@@ -892,13 +892,52 @@ export function installFakeCore(scenario: Scenario = {}): FakeCore {
     }
     return newest?.answer ?? null;
   };
-  const REFUND_WORDS = /\b(refunds?|refunded|refunding|returns?|returned|credit\s*note|credit\s*memo|cash\s*back|cashback|reversals?|reversed|chargebacks?|gutschrift|reembolso|remboursement|rimborso|devolucion|terugbetaling|zwrot|kembalikan|返金|返品|환불|退款)\b/iu;
+  const REFUND_TITLE_LINES: string[][] = [
+    ['refund'], ['refund', 'receipt'], ['refund', 'slip'], ['return', 'receipt'], ['return', 'slip'],
+    ['credit', 'note'], ['credit', 'memo'], ['credit', 'adjustment'], ['cash', 'back'], ['cashback'],
+    ['reversal'], ['chargeback'],
+  ];
+  const REFUND_POLICY_WORDS = new Set([
+    'no', 'not', 'non', 'never', 'without', 'after', 'bawal', 'walang', 'hindi', 'policy', 'policies',
+    'accepted', 'accept', 'processed', 'please', 'returnable', 'refundable', 'within', 'days', 'day',
+    'weeks', 'week', 'months', 'month', 'years', 'year',
+  ]);
+  const REFUND_AMOUNT_WORDS = new Set([
+    'total', 'amount', 'amt', 'due', 'sum', 'payable', 'refunded', 'issued', 'paid', 'tender',
+  ]);
+  const REFUND_STATUS_WORDS = new Set([
+    'refunded', 'reversed', 'reversal', 'reversals', 'chargeback', 'chargebacks', 'returned',
+  ]);
+  const REFUND_WORDS = /\b(refunds?|refunded|refunding|returns?|returned|reimburse(?:d|ment)?|reembolso|reembolsado|reembolsar|devuelto|devuelta|devolucion|rembourse|remboursee|remboursement|erstattet|erstattung|ruckerstattet|ruckerstattung|rimborso|rimborsato|restituito|devolvido|devolvida|terugbetaling|terugbetaald|zwrot|zwrocono|refundacja|kembalikan|pengembalian|retourne|retournee|reintegro|reintegrado|返金|返金済|払戻|払戻し|払い戻し|환불|반품|คืนเงิน|استرداد|возврат|возвращено|返還|退款|退还|退回|반환|คืน)\b/iu;
+  const namesRefundReturnOrReversal = (text: string, reading: AmountReading | null) => {
+    for (const line of text.split(/\r?\n/)) {
+      const words = line.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase()
+        .split(/[^\p{L}\p{N}]+/u).filter(Boolean);
+      if (!words.length) continue;
+      const title = REFUND_TITLE_LINES.some((phrase) =>
+        words.length === phrase.length && phrase.every((word, index) => words[index] === word));
+      if (title) return true;
+      const policy = words.some((word) => REFUND_POLICY_WORDS.has(word)
+        || word.startsWith('nonrefund') || word.startsWith('nonreturn'));
+      if (!policy && REFUND_WORDS.test(words.join(' '))) {
+        const hasAmount = /\d/.test(line);
+        if (hasAmount || words.some((word) => REFUND_AMOUNT_WORDS.has(word))) return true;
+      }
+      if (!policy && words.some((word) => REFUND_STATUS_WORDS.has(word))) return true;
+    }
+    return reading?.moneyDirection === 'in';
+  };
   const paperWords = (paper: FakePaper, store: string | null, item: string | null) =>
     [store ?? paper.suggestion.store ?? '', item ?? paper.suggestion.item ?? ''].join('\n');
-  const remembersDirectionAnswer = (kind: DocKind, words: string, store: string | null) =>
+  const remembersDirectionAnswer = (
+    kind: DocKind,
+    words: string,
+    store: string | null,
+    reading: AmountReading | null,
+  ) =>
     (kind === 'receipt' || kind === 'bill' || kind === 'warranty')
       && shopKey(store) !== null
-      && !REFUND_WORDS.test(words);
+      && !namesRefundReturnOrReversal(words, reading);
   const hasFailedPaymentStamp = (words: string) => words.split('\n').some((line) => {
     const clean = line.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
     return /^(void|voided|declined|cancelled|canceled)$/.test(clean)
@@ -1524,7 +1563,8 @@ export function installFakeCore(scenario: Scenario = {}): FakeCore {
       const beforeMoney = previousMoney ? cloneRecord(previousMoney) : undefined;
       let writtenMoney = previousMoney ? cloneRecord(previousMoney) : undefined;
       const words = paperWords(paper, store, item);
-      const reading = readingWithChoices(readingForSha(sha), docKind, store, true, words);
+      const rawReading = readingForSha(sha);
+      const reading = readingWithChoices(rawReading, docKind, store, true, words);
       if (!writtenMoney && readingFinished && autoRecordAllowed) {
         writtenMoney = reading ? recordFromReading(reading, docKind) : newMoneyRecord(docKind);
       }
@@ -1537,7 +1577,7 @@ export function installFakeCore(scenario: Scenario = {}): FakeCore {
         ? preparedMoney.direction
         : null;
       const directionRemembered = directionEdit !== null
-        && remembersDirectionAnswer(docKind, words, store);
+        && remembersDirectionAnswer(docKind, words, store, rawReading);
       const answerAt = (preparedMoney.currency !== undefined && writtenMoney
         && writtenMoney.source === 'typed' && writtenMoney.currency !== null)
         || directionRemembered
@@ -2467,11 +2507,12 @@ export function installFakeCore(scenario: Scenario = {}): FakeCore {
         ? prepared.direction
         : null;
       const words = paperWords(paper, store, paper.suggestion.item);
+      const reading = readingForSha(sha);
       const directionRemembered = directionEdit !== null
-        && remembersDirectionAnswer(kind, words, store);
+        && remembersDirectionAnswer(kind, words, store, reading);
       const record = existing ? cloneRecord(existing) : givenRecord(id) ?? (() => {
-        const reading = readingWithChoices(readingForSha(sha), kind, store, !filed, words);
-        return reading ? recordFromReading(reading, kind) : newMoneyRecord(kind);
+        const withChoices = readingWithChoices(reading, kind, store, !filed, words);
+        return withChoices ? recordFromReading(withChoices, kind) : newMoneyRecord(kind);
       })();
       const error = applyMoneyEdits(record, prepared);
       if (error) return failure(error.error.code, error.error.message);

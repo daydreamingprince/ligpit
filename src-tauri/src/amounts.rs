@@ -9136,31 +9136,116 @@ pub fn read_total(text: &str, kind: DocumentKind, context: &ReadContext<'_>) -> 
     reading
 }
 
+const REFUND_TITLE_LINES: &[&[&str]] = &[
+    &["refund"],
+    &["refund", "receipt"],
+    &["refund", "slip"],
+    &["return", "receipt"],
+    &["return", "slip"],
+    &["credit", "note"],
+    &["credit", "memo"],
+    &["credit", "adjustment"],
+    &["cash", "back"],
+    &["cashback"],
+    &["reversal"],
+    &["chargeback"],
+];
+
+fn line_is_refund_title(words: &[String]) -> bool {
+    REFUND_TITLE_LINES.iter().any(|phrase| {
+        words.len() == phrase.len()
+            && words
+                .iter()
+                .zip(phrase.iter())
+                .all(|(word, expected)| word == expected)
+    })
+}
+
+fn line_is_refund_policy(words: &[String]) -> bool {
+    const POLICY_WORDS: &[&str] = &[
+        "no",
+        "not",
+        "non",
+        "never",
+        "without",
+        "after",
+        "bawal",
+        "walang",
+        "hindi",
+        "policy",
+        "policies",
+        "accepted",
+        "accept",
+        "processed",
+        "please",
+        "returnable",
+        "refundable",
+        "within",
+        "days",
+        "day",
+        "weeks",
+        "week",
+        "months",
+        "month",
+        "years",
+        "year",
+    ];
+    words.iter().any(|word| {
+        POLICY_WORDS.contains(&word.as_str())
+            || word.starts_with("nonrefund")
+            || word.starts_with("nonreturn")
+    })
+}
+
+fn line_names_refund_amount(words: &[String], has_amount: bool) -> bool {
+    if line_is_refund_policy(words) || !line_has_refund_word(words) {
+        return false;
+    }
+    let total_word = words_have_any(
+        words,
+        &[
+            "total", "amount", "amt", "due", "sum", "payable", "refunded", "issued", "paid",
+            "tender",
+        ],
+    );
+    total_word || has_amount
+}
+
+fn line_names_refund_status(words: &[String]) -> bool {
+    !line_is_refund_policy(words)
+        && words_have_any(
+            words,
+            &[
+                "refunded",
+                "reversed",
+                "reversal",
+                "reversals",
+                "chargeback",
+                "chargebacks",
+                "returned",
+            ],
+        )
+}
+
 /// Whether the paper's words name a refund, return, credit note, cash back
 /// or reversal. Such a paper's direction answer is kept for that paper only.
 pub(crate) fn names_refund_return_or_reversal(text: &str) -> bool {
     let text = cap_text(text, MAX_TEXT_BYTES);
-    let words = whole_text_words(text);
-    if words_have_any(&words, REFUND_WORDS) {
+    if has_refund_heading(text) {
         return true;
     }
-    let phrases: &[&[&str]] = &[
-        &["credit", "note"],
-        &["credit", "memo"],
-        &["cash", "back"],
-        &["cashback"],
-        &["reversal"],
-        &["reversals"],
-        &["reversed"],
-        &["chargeback"],
-        &["chargebacks"],
-        &["return", "slip"],
-        &["refund", "slip"],
-        &["credit", "adjustment"],
-    ];
-    has_any_phrase(&words, phrases)
-        || has_any_phrase(&words, CREDIT_NOTE_PHRASES)
-        || has_refund_heading(text)
+    let infos = build_line_infos_for(text, Some(DocumentKind::Receipt));
+    for info in &infos {
+        let words = line_words(info);
+        if line_is_refund_title(&words)
+            || line_names_refund_amount(&words, !info.amounts.is_empty())
+            || line_names_refund_status(&words)
+        {
+            return true;
+        }
+    }
+    let reading = read_total(text, DocumentKind::Receipt, &ReadContext::default());
+    reading.money_direction == Some(MoneyDirection::In)
 }
 
 /// A line that says by itself that the sale was voided or did not go through.
