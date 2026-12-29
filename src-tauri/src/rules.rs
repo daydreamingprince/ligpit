@@ -11028,6 +11028,16 @@ fn looks_like_transfer_page(text: &str) -> bool {
         && !lower.contains("bill")
 }
 
+fn line_names_company(line: &str) -> bool {
+    line.split_whitespace()
+        .map(|word| {
+            word.trim_matches(|ch: char| !ch.is_alphanumeric())
+                .to_ascii_lowercase()
+        })
+        .filter(|word| !word.is_empty())
+        .any(|word| company_ending_case(&word).is_some() || STORE_HEADING_RE.is_match(&word))
+}
+
 fn has_letterhead_identity(text: &str) -> bool {
     let non_empty: Vec<&str> = text
         .lines()
@@ -11065,6 +11075,14 @@ fn has_letterhead_identity(text: &str) -> bool {
     let Some(heading_index) = heading_index else {
         return false;
     };
+    if non_empty
+        .iter()
+        .skip(heading_index)
+        .take(3)
+        .any(|line| line_names_company(line))
+    {
+        return true;
+    }
     non_empty
         .iter()
         .skip(heading_index + 1)
@@ -11102,7 +11120,29 @@ fn looks_like_recipient_detail(line: &str) -> bool {
         || trimmed.contains('@')
 }
 
-fn label_skips_for_heading(lines: &[&str]) -> Vec<bool> {
+fn to_shop_heading(lines: &[&str], index: usize, transfer: bool) -> bool {
+    if transfer {
+        return false;
+    }
+    let trimmed = lines.get(index).map(|line| line.trim()).unwrap_or("");
+    if !TO_SPACE_LINE_RE.is_match(trimmed) || !line_names_company(trimmed) {
+        return false;
+    }
+    let Some(next) = lines
+        .get(index + 1..)
+        .unwrap_or(&[])
+        .iter()
+        .map(|line| line.trim())
+        .find(|line| !line.is_empty())
+    else {
+        return false;
+    };
+    looks_like_address_line(next)
+        || LETTERHEAD_ADDRESS_RE.is_match(next)
+        || (next.chars().any(|ch| ch.is_ascii_digit()) && next.contains(','))
+}
+
+fn label_skips_for_heading(lines: &[&str], transfer: bool) -> Vec<bool> {
     let mut skip = vec![false; lines.len()];
     let mut index = 0;
     while index < lines.len() {
@@ -11116,6 +11156,10 @@ fn label_skips_for_heading(lines: &[&str]) -> Vec<bool> {
         let from_space = FROM_SPACE_LINE_RE.is_match(trimmed);
         let issuer = ISSUER_LABEL_RE.captures(trimmed);
         if recipient.is_none() && !to_space && !from_space && issuer.is_none() {
+            index += 1;
+            continue;
+        }
+        if recipient.is_none() && to_space && to_shop_heading(lines, index, transfer) {
             index += 1;
             continue;
         }
@@ -11170,6 +11214,25 @@ fn next_issuer_value_line(lines: &[&str], start: usize) -> Option<String> {
     Some(trimmed.to_string())
 }
 
+fn issuer_value_looks_like_person_or_till(value: &str) -> bool {
+    let words: Vec<String> = value
+        .split_whitespace()
+        .map(|word| {
+            word.trim_matches(|ch: char| !ch.is_alphanumeric())
+                .to_ascii_lowercase()
+        })
+        .filter(|word| !word.is_empty())
+        .collect();
+    if words.is_empty() || line_names_company(value) {
+        return false;
+    }
+    let till = words.iter().any(|word| {
+        matches!(word.as_str(), "cashier" | "counter" | "teller")
+            || word.chars().any(|ch| ch.is_ascii_digit())
+    });
+    words.len() <= 4 || till
+}
+
 fn collect_issuer_label(text: &str, doc_kind: DocKind) -> ExtractedField {
     if doc_kind == DocKind::Unknown {
         return ExtractedField {
@@ -11177,7 +11240,7 @@ fn collect_issuer_label(text: &str, doc_kind: DocKind) -> ExtractedField {
             conflict: false,
         };
     }
-    let ignore_received = has_letterhead_identity(text);
+    let heading_wins_over_person_or_till = has_letterhead_identity(text);
     let transfer = looks_like_transfer_page(text);
     let lines: Vec<&str> = text.lines().collect();
     let mut values: Vec<String> = Vec::new();
@@ -11191,7 +11254,7 @@ fn collect_issuer_label(text: &str, doc_kind: DocKind) -> ExtractedField {
             .map(|found| found.as_str().to_ascii_lowercase())
             .unwrap_or_default();
         let allowed = match label.as_str() {
-            "received by" => doc_kind == DocKind::Receipt && !ignore_received,
+            "received by" => doc_kind == DocKind::Receipt,
             "from" => !transfer,
             _ => true,
         };
@@ -11213,6 +11276,9 @@ fn collect_issuer_label(text: &str, doc_kind: DocKind) -> ExtractedField {
         let Some(cleaned) = clean_store_value(&raw, MAX_STORE_CHARS) else {
             continue;
         };
+        if heading_wins_over_person_or_till && issuer_value_looks_like_person_or_till(&cleaned) {
+            continue;
+        }
         let already = values
             .iter()
             .any(|existing| existing.to_lowercase() == cleaned.to_lowercase());
@@ -11601,7 +11667,8 @@ fn heading_store(text: &str, doc_kind: DocKind) -> Option<String> {
     let mut non_empty = 0usize;
     let non_payment_doc = document_has_non_payment_title(text);
     let lines: Vec<&str> = text.lines().collect();
-    let label_skips = label_skips_for_heading(&lines);
+    let transfer = looks_like_transfer_page(text);
+    let label_skips = label_skips_for_heading(&lines, transfer);
     for (index, line) in lines.iter().enumerate() {
         let original_trimmed = heading_store_line(line);
         if original_trimmed.is_empty() || is_placeholder_line(original_trimmed) {
@@ -11633,10 +11700,12 @@ fn heading_store(text: &str, doc_kind: DocKind) -> Option<String> {
             .trim_matches(|ch: char| !ch.is_alphanumeric())
             .to_ascii_lowercase();
         let lower_line = trimmed.to_ascii_lowercase();
+        let to_shop = to_shop_heading(&lines, index, transfer);
         if matches!(first_word.as_str(), "hello" | "hi" | "dear")
-            || lower_line == "to"
-            || lower_line.starts_with("to:")
-            || lower_line.starts_with("to ")
+            || (!to_shop
+                && (lower_line == "to"
+                    || lower_line.starts_with("to:")
+                    || lower_line.starts_with("to ")))
             || PAGE_HEADER_RE.is_match(trimmed)
             || line_is_non_store_line(trimmed)
             || line_is_country_or_place_only(trimmed)

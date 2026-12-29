@@ -9487,6 +9487,127 @@ fn service_subtitles_below_titles_are_not_the_issuer_when_an_issuer_label_exists
 }
 
 #[test]
+fn shop_heading_wins_over_person_and_till_issuer_labels() {
+    let headings = [
+        (
+            "CASA BUENO SUPERMARKET\nBrgy. Masaya, Sample City\nVAT REG TIN 000-123-456-000\nOFFICIAL RECEIPT\n",
+            "Casa Bueno Supermarket",
+        ),
+        (
+            "HALAMAN TRADING INC\nDate: 13 October 2026\nOFFICIAL RECEIPT\n",
+            "Halaman Trading Inc",
+        ),
+    ];
+    let labels = ["issued by", "billed by", "sold by", "received by", "from"];
+    let values = [
+        "Ana R.",
+        "ANA R.",
+        "ana r.",
+        "Cashier 3",
+        "CASHIER 3",
+        "cashier 3",
+    ];
+    for (heading, want) in headings {
+        for label in labels {
+            for label_text in [label.to_ascii_uppercase(), label.to_string()] {
+                for value in values {
+                    for (form, label_line) in [
+                        ("inline", format!("{label_text}: {value}")),
+                        ("next line", format!("{label_text}\n{value}")),
+                    ] {
+                        let text = format!(
+                            "{heading}{label_line}\nBill To: Sample Hills Homeowners\nTotal Due: ₱2,500.00\n"
+                        );
+                        let got = checked_suggest(input("scan.jpg", &text));
+                        assert_eq!(
+                            got.store.as_deref(),
+                            Some(want),
+                            "{label_text} ({form}, {value}) replaced the shop heading in {text:?}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn papers_without_a_shop_heading_keep_a_person_issuer_label() {
+    let labels = ["issued by", "billed by", "sold by", "received by", "from"];
+    for label in labels {
+        for label_text in [label.to_ascii_uppercase(), label.to_string()] {
+            for (form, label_line) in [
+                ("inline", format!("{label_text}: Dalisay M. Halimbawa")),
+                ("next line", format!("{label_text}\nDalisay M. Halimbawa")),
+            ] {
+                let text = format!(
+                    "OFFICIAL RECEIPT\nGARDEN CARE DESIGN AND MAINTENANCE\nDate paid: 13 October 2026\n{label_line}\nTotal Amount Paid: ₱2,500.00\n"
+                );
+                let got = checked_suggest(input("scan.jpg", &text));
+                assert_eq!(
+                    got.store.as_deref(),
+                    Some("Dalisay M. Halimbawa"),
+                    "{label_text} ({form}) must still name a paper without a shop heading in {text:?}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn company_issuer_labels_may_still_win_beside_a_shop_heading() {
+    let heading = "HALAMAN MARKETPLACE\n123 Garden Street, Sample City\nOFFICIAL RECEIPT\n";
+    for label in ["issued by", "billed by", "sold by", "received by", "from"] {
+        for label_text in [label.to_ascii_uppercase(), label.to_string()] {
+            for (form, label_line) in [
+                ("inline", format!("{label_text}: Halaman Trading Inc")),
+                ("next line", format!("{label_text}\nHalaman Trading Inc")),
+            ] {
+                let text = format!(
+                    "{heading}{label_line}\nBill To: Sample Hills Homeowners\nTotal Due: ₱2,500.00\n"
+                );
+                let got = checked_suggest(input("scan.jpg", &text));
+                assert_eq!(
+                    got.store.as_deref(),
+                    Some("Halaman Trading Inc"),
+                    "{label_text} ({form}) company must still win in {text:?}"
+                );
+            }
+        }
+    }
+    for (value, want) in [
+        ("Halaman Trading Inc", "Halaman Trading Inc"),
+        ("Garden Care Services", "Garden Care Services"),
+        ("Sample Hardware", "Sample Hardware"),
+        ("Sample Mart", "Sample Mart"),
+        ("Sample Store", "Sample Store"),
+        ("Sample Cooperative", "Sample Cooperative"),
+        ("Sample Co", "Sample Co"),
+    ] {
+        let text = format!(
+            "{heading}Sold by: {value}\nBill To: Sample Hills Homeowners\nTotal Due: ₱2,500.00\n"
+        );
+        let got = checked_suggest(input("scan.jpg", &text));
+        assert_eq!(got.store.as_deref(), Some(want), "{value} must still win");
+    }
+}
+
+#[test]
+fn shop_name_starting_with_to_keeps_its_name_with_an_address_below() {
+    let cafe = checked_suggest(input(
+        "scan.jpg",
+        "To The Table Cafe\n123 Garden Street, Sample City\nOFFICIAL RECEIPT\nDate: 13 October 2026\nTotal: ₱450.00\n",
+    ));
+    assert_eq!(cafe.store.as_deref(), Some("To The Table Cafe"));
+
+    let titled = checked_suggest(input(
+        "scan.jpg",
+        "OFFICIAL RECEIPT\nTo The Table Cafe\n123 Garden Street, Sample City\nDate: 13 October 2026\nTotal: ₱450.00\n",
+    ));
+    assert_eq!(titled.store.as_deref(), Some("To The Table Cafe"));
+}
+
+#[test]
 fn item_table_picks_the_positive_description_not_rate_or_status_words() {
     let example_a = checked_suggest(input(
         "scan.jpg",
