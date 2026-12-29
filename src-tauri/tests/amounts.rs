@@ -4402,3 +4402,44 @@ fn bank_transfer_with_equal_amount_and_total_does_not_need_check() {
         assert!(!got.amount_needs_check, "text {text:?} got {got:?}");
     }
 }
+
+#[test]
+fn sent_bank_page_with_masked_account_and_equal_amounts_does_not_need_check() {
+    let text = "Back to Notifications\nSent!\nCreated on\nMar 02, 2026 09:15 AM\n\
+                Reference no.\nXX-20260302-00000000\nInvoice no.\n000000\nFavorite\n\
+                To DALISAY HALIMBAWA\nSampaguita Bank Corporation\n000000000000\n\
+                From NARRA SAVINGS ACCOUNT\n........0000\nAmount PHP 4,000.00\n\
+                Send Money via\nTotal Amount PHP 4,000.00\nPrint\nOK\n";
+    for kind in [
+        DocumentKind::PaymentScreenshot,
+        DocumentKind::Receipt,
+        DocumentKind::Invoice,
+    ] {
+        let got = read_total(text, kind, &php_ctx());
+        assert_eq!(got.total_minor, Some(400000), "kind {kind:?} got {got:?}");
+        assert_eq!(got.currency.as_deref(), Some("PHP"), "kind {kind:?}");
+        assert_eq!(
+            got.money_direction,
+            Some(MoneyDirection::Out),
+            "kind {kind:?} got {got:?}"
+        );
+        assert!(!got.amount_needs_check, "kind {kind:?} got {got:?}");
+    }
+}
+
+#[test]
+fn sent_bank_page_with_a_fee_keeps_the_check_and_todays_reading() {
+    let text = "Back to Notifications\nSent!\nCreated on\nMar 02, 2026 09:15 AM\n\
+                Reference no.\nXX-20260302-00000000\nInvoice no.\n000000\nFavorite\n\
+                To DALISAY HALIMBAWA\nSampaguita Bank Corporation\n000000000000\n\
+                From NARRA SAVINGS ACCOUNT\n........0000\nAmount PHP 4,000.00\n\
+                Fee PHP 50.00\nTotal Amount PHP 4,050.00\nPrint\nOK\n";
+    let got = read_total(text, DocumentKind::PaymentScreenshot, &php_ctx());
+    assert_eq!(got.total_minor, Some(405000), "got {got:?}");
+    assert_eq!(got.currency.as_deref(), Some("PHP"), "got {got:?}");
+    assert_eq!(got.money_direction, Some(MoneyDirection::Out));
+    assert!(
+        got.amount_needs_check,
+        "fee difference keeps check: {got:?}"
+    );
+}

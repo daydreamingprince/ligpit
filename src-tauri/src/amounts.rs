@@ -8894,6 +8894,17 @@ fn read_total_inner(text: &str, kind: DocumentKind, context: &ReadContext<'_>) -
             .iter()
             .any(|candidate| candidate.raw.trailing_dash_check);
         let block_check = best.iter().any(|candidate| candidate.needs_check);
+        let matching_amount_and_total = chosen_kind == LabelKind::Total
+            && !currency_unknown
+            && !currency_needs_check
+            && labeled.iter().any(|candidate| {
+                candidate.kind == LabelKind::Amount
+                    && parse_with_style(&candidate.raw.numeric, parse_code, exponent, style)
+                        .map(|amount| {
+                            !amount.needs_check && amount.minor_units == parsed_amount.minor_units
+                        })
+                        .unwrap_or(false)
+            });
         let credit_marker = best.iter().any(|candidate| {
             infos
                 .get(candidate.line_index)
@@ -8986,7 +8997,7 @@ fn read_total_inner(text: &str, kind: DocumentKind, context: &ReadContext<'_>) -
             money_direction: Some(chosen_direction),
             amount_needs_check: parsed_amount.needs_check
                 || trailing_dash_check
-                || block_check
+                || (block_check && !matching_amount_and_total)
                 || (!currency_unknown && currency_needs_check)
                 || stray_quotation_with_total
                 || credit_marker
