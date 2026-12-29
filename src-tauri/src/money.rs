@@ -904,6 +904,8 @@ pub fn list(vault: &Path) -> Result<MoneyList, MoneyError> {
 }
 
 const TYPED_ANSWER_AT_FIELD: &str = "typed_at_us";
+const DIRECTION_ANSWER_AT_FIELD: &str = "direction_at_us";
+const DIRECTION_ANSWER_WAY_FIELD: &str = "direction_way";
 
 #[derive(Clone, PartialEq, Eq)]
 struct ChoiceEntry {
@@ -912,6 +914,15 @@ struct ChoiceEntry {
     kind_type: Option<String>,
     filed_at_us: Option<i64>,
     typed_at_us: Option<i64>,
+    store: Option<String>,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+struct DirectionEntry {
+    sha256: String,
+    direction: MoneyDirection,
+    at_us: i64,
+    kind_type: Option<String>,
     store: Option<String>,
 }
 
@@ -1231,8 +1242,10 @@ struct ChoiceCacheState {
     loaded: bool,
     records: HashMap<String, MoneyRecord>,
     entries: HashMap<String, ChoiceEntry>,
+    direction_entries: HashMap<String, DirectionEntry>,
     usual_currency: Option<String>,
     shop_currencies: HashMap<String, String>,
+    shop_directions: HashMap<String, MoneyDirection>,
     unread_shas: Vec<String>,
     unread_unknown_shop: bool,
     unread_shops: HashSet<String>,
@@ -1265,9 +1278,30 @@ impl ChoiceCacheState {
                 .entry(shop)
                 .or_insert_with(|| entry.currency.clone());
         }
+        let mut ordered_directions: Vec<&DirectionEntry> =
+            self.direction_entries.values().collect();
+        ordered_directions.sort_by(|left, right| {
+            right
+                .at_us
+                .cmp(&left.at_us)
+                .then_with(|| left.sha256.cmp(&right.sha256))
+        });
+        self.shop_directions.clear();
+        for entry in ordered_directions {
+            let Some(shop) = entry.store.as_deref().and_then(shop_key) else {
+                continue;
+            };
+            self.shop_directions.entry(shop).or_insert(entry.direction);
+        }
     }
 
-    fn put(&mut self, sha256: &str, record: Option<MoneyRecord>, entry: Option<ChoiceEntry>) {
+    fn put(
+        &mut self,
+        sha256: &str,
+        record: Option<MoneyRecord>,
+        entry: Option<ChoiceEntry>,
+        direction_entry: Option<DirectionEntry>,
+    ) {
         match record {
             Some(record) => {
                 if self.records.get(sha256) != Some(&record) {
@@ -1289,7 +1323,18 @@ impl ChoiceCacheState {
             }
             None => self.entries.remove(sha256).is_some(),
         };
-        if typed_changed {
+        let direction_changed = match direction_entry {
+            Some(entry) => {
+                if self.direction_entries.get(sha256) == Some(&entry) {
+                    false
+                } else {
+                    self.direction_entries.insert(sha256.to_string(), entry);
+                    true
+                }
+            }
+            None => self.direction_entries.remove(sha256).is_some(),
+        };
+        if typed_changed || direction_changed {
             self.rebuild_summary();
         }
     }
@@ -1318,6 +1363,9 @@ impl ChoiceCache {
         for record in records {
             if let Some(entry) = choice_entry(&self.root, &record) {
                 state.entries.insert(record.sha256.clone(), entry);
+            }
+            if let Some(entry) = direction_entry(&self.root, &record) {
+                state.direction_entries.insert(record.sha256.clone(), entry);
             }
             state.records.insert(record.sha256.clone(), record);
         }
@@ -1411,6 +1459,7 @@ impl ChoiceCache {
         sha256: &str,
         record: Option<MoneyRecord>,
         entry: Option<ChoiceEntry>,
+        direction_entry: Option<DirectionEntry>,
     ) {
         self.changes.fetch_add(1, Ordering::SeqCst);
         let mut state = self
@@ -1418,7 +1467,7 @@ impl ChoiceCache {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         if state.loaded {
-            state.put(sha256, record, entry);
+            state.put(sha256, record, entry, direction_entry);
         }
     }
 
@@ -1431,19 +1480,22 @@ impl ChoiceCache {
         if !state.loaded {
             return;
         }
-        let changed = match state.entries.get_mut(sha256) {
-            Some(entry) => {
-                let next_store = store.or_else(|| entry.kind_type.clone());
-                if entry.filed_at_us == filed_at_us && entry.store == next_store {
-                    false
-                } else {
-                    entry.filed_at_us = filed_at_us;
-                    entry.store = next_store;
-                    true
-                }
+        let mut changed = false;
+        if let Some(entry) = state.entries.get_mut(sha256) {
+            let next_store = store.clone().or_else(|| entry.kind_type.clone());
+            if entry.filed_at_us != filed_at_us || entry.store != next_store {
+                entry.filed_at_us = filed_at_us;
+                entry.store = next_store;
+                changed = true;
             }
-            None => false,
-        };
+        }
+        if let Some(entry) = state.direction_entries.get_mut(sha256) {
+            let next_store = store.or_else(|| entry.kind_type.clone());
+            if entry.store != next_store {
+                entry.store = next_store;
+                changed = true;
+            }
+        }
         if changed {
             state.rebuild_summary();
         }
@@ -1461,7 +1513,10 @@ impl ChoiceCache {
         let entry = record
             .as_ref()
             .and_then(|record| choice_entry(vault, record));
-        self.put_record_cache(sha256, record, entry);
+        let direction_entry = record
+            .as_ref()
+            .and_then(|record| direction_entry(vault, record));
+        self.put_record_cache(sha256, record, entry, direction_entry);
     }
 
     fn choices(&self, shop: Option<&str>) -> (Option<String>, Option<String>) {
@@ -1507,6 +1562,17 @@ impl ChoiceCache {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         state.loaded && !state.shop_answer_uncertain(shop_key)
+    }
+
+    fn direction_for_key(&self, shop_key: &str) -> Option<MoneyDirection> {
+        let state = self
+            .state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if !state.loaded || state.shop_answer_uncertain(shop_key) {
+            return None;
+        }
+        state.shop_directions.get(shop_key).copied()
     }
 }
 
@@ -1567,6 +1633,64 @@ fn choice_entry(root: &Path, record: &MoneyRecord) -> Option<ChoiceEntry> {
         kind_type: record.kind_type.clone(),
         filed_at_us,
         typed_at_us: Some(typed_at_us),
+        store,
+    })
+}
+
+pub(crate) fn mark_direction_answer(
+    record: &mut MoneyRecord,
+    direction: MoneyDirection,
+    at_us: i64,
+) {
+    let way = match direction {
+        MoneyDirection::In => "in",
+        MoneyDirection::Out => "out",
+        MoneyDirection::NotPayment => return,
+    };
+    record.extra.insert(
+        DIRECTION_ANSWER_AT_FIELD.to_string(),
+        serde_json::json!(at_us),
+    );
+    record.extra.insert(
+        DIRECTION_ANSWER_WAY_FIELD.to_string(),
+        serde_json::json!(way),
+    );
+}
+
+fn direction_answer(record: &MoneyRecord) -> Option<(MoneyDirection, i64)> {
+    let at_us = record.extra.get(DIRECTION_ANSWER_AT_FIELD)?.as_i64()?;
+    let direction = match record
+        .extra
+        .get(DIRECTION_ANSWER_WAY_FIELD)
+        .and_then(serde_json::Value::as_str)
+    {
+        Some("in") => MoneyDirection::In,
+        Some("out") => MoneyDirection::Out,
+        Some(_) => return None,
+        None => match record.money_direction {
+            Some(MoneyDirection::In) => MoneyDirection::In,
+            Some(MoneyDirection::Out) => MoneyDirection::Out,
+            _ => return None,
+        },
+    };
+    Some((direction, at_us))
+}
+
+fn direction_entry(root: &Path, record: &MoneyRecord) -> Option<DirectionEntry> {
+    if record.source != MoneySource::Typed {
+        return None;
+    }
+    let (direction, at_us) = direction_answer(record)?;
+    let metadata = metadata::read_metadata(root, &record.sha256).ok().flatten();
+    let store = metadata
+        .as_ref()
+        .and_then(|value| value.store.clone())
+        .or_else(|| record.kind_type.clone());
+    Some(DirectionEntry {
+        sha256: record.sha256.clone(),
+        direction,
+        at_us,
+        kind_type: record.kind_type.clone(),
         store,
     })
 }
@@ -1661,14 +1785,15 @@ fn cache_put_record(vault: &Path, record: &MoneyRecord) {
         return;
     };
     let entry = choice_entry(vault, record);
-    cache.put_record_cache(&record.sha256, Some(record.clone()), entry);
+    let direction_entry = direction_entry(vault, record);
+    cache.put_record_cache(&record.sha256, Some(record.clone()), entry, direction_entry);
 }
 
 fn cache_forget_sha(vault: &Path, sha256: &str) {
     let Some(cache) = active_choice_cache(vault) else {
         return;
     };
-    cache.put_record_cache(sha256, None, None);
+    cache.put_record_cache(sha256, None, None, None);
 }
 
 /// Updates the shop and filing time kept for a typed record when its paper's
@@ -1713,6 +1838,15 @@ pub(crate) fn remembered_shop_currency(vault: &Path, shop_key: &str) -> Option<S
         return None;
     }
     active_choice_cache(vault).and_then(|cache| cache.shop_currency_for_key(shop_key))
+}
+
+/// The newest direction a person gave for a shop, or `None` when no answer
+/// was given (or an unread record might belong to this shop).
+pub(crate) fn remembered_shop_direction(vault: &Path, shop_key: &str) -> Option<MoneyDirection> {
+    if shop_key.is_empty() {
+        return None;
+    }
+    active_choice_cache(vault).and_then(|cache| cache.direction_for_key(shop_key))
 }
 
 /// False when an unread amount record might belong to this shop, so callers
@@ -3108,5 +3242,159 @@ mod tests {
             Some("JPY"),
             "a record refreshed while the list was loading is not missed"
         );
+    }
+
+    fn write_direction_record(
+        root: &Path,
+        sha: &str,
+        store: &str,
+        direction: MoneyDirection,
+        at_us: Option<i64>,
+    ) {
+        let rel = format!("Receipts/2026/{sha}.png");
+        let mut meta = metadata::Metadata::new(sha, &rel);
+        meta.store = Some(store.to_string());
+        meta.filed_at_us = Some(1_700_000_000_000_000);
+        metadata::write_metadata(root, &meta).expect("metadata");
+        let mut record = MoneyRecord::new(sha, &rel, DocKind::Receipt, MoneySource::Typed);
+        record.total_minor = Some("100".to_string());
+        record.currency = Some("PHP".to_string());
+        record.places = 2;
+        record.money_direction = Some(direction);
+        if let Some(at_us) = at_us {
+            mark_direction_answer(&mut record, direction, at_us);
+        }
+        write(root, &record).expect("write record");
+    }
+
+    #[test]
+    fn remembered_direction_takes_newest_typed_answer_for_shop_shapes() {
+        let temp = tempfile::tempdir().expect("temp");
+        let root = temp.path().join("Vault");
+        std::fs::create_dir_all(&root).expect("vault dir");
+        let a = "a".repeat(64);
+        let b = "b".repeat(64);
+        let key = shop_key("Pine Mart").expect("shop key");
+        write_direction_record(&root, &a, "Pine Mart", MoneyDirection::In, Some(100));
+        let cache = ChoiceCache::empty(&root);
+        cache.load(None);
+        assert_eq!(
+            cache.direction_for_key(&key),
+            Some(MoneyDirection::In),
+            "an in answer is remembered"
+        );
+
+        write_direction_record(&root, &b, "PINE MART CORP.", MoneyDirection::Out, Some(200));
+        let cache = ChoiceCache::empty(&root);
+        cache.load(None);
+        assert_eq!(
+            cache.direction_for_key(&key),
+            Some(MoneyDirection::Out),
+            "the newest answer wins and a shop shape matches"
+        );
+
+        let mut in_again = read(&root, &b).expect("read").expect("record");
+        in_again.money_direction = Some(MoneyDirection::In);
+        mark_direction_answer(&mut in_again, MoneyDirection::In, 300);
+        write(&root, &in_again).expect("write newer answer");
+        let cache = ChoiceCache::empty(&root);
+        cache.load(None);
+        assert_eq!(
+            cache.direction_for_key(&key),
+            Some(MoneyDirection::In),
+            "a newer in answer starts again"
+        );
+        assert_eq!(
+            cache.direction_for_key(&shop_key("Pine Mart Pharmacy").expect("neighbour key")),
+            None,
+            "a neighbouring shop keeps its own memory"
+        );
+    }
+
+    #[test]
+    fn remembered_direction_ignores_guesses_missing_time_placeholders_and_not_payment() {
+        let temp = tempfile::tempdir().expect("temp");
+        let root = temp.path().join("Vault");
+        std::fs::create_dir_all(&root).expect("vault dir");
+        let guessed = "c".repeat(64);
+        let old = "d".repeat(64);
+        let placeholder = "e".repeat(64);
+        let marked = "f".repeat(64);
+        write_direction_record(&root, &guessed, "Pine Mart", MoneyDirection::In, None);
+        let rel = format!("Receipts/2026/{old}.png");
+        let mut guessed_meta = metadata::Metadata::new(&old, &rel);
+        guessed_meta.store = Some("Pine Mart".to_string());
+        metadata::write_metadata(&root, &guessed_meta).expect("metadata");
+        let mut guessed_record = MoneyRecord::new(&old, &rel, DocKind::Receipt, MoneySource::Read);
+        guessed_record.total_minor = Some("100".to_string());
+        guessed_record.places = 2;
+        guessed_record.money_direction = Some(MoneyDirection::In);
+        write(&root, &guessed_record).expect("write guessed record");
+        write_direction_record(&root, &placeholder, "Store", MoneyDirection::In, Some(50));
+        write_direction_record(&root, &marked, "Pine Mart", MoneyDirection::In, Some(100));
+        let cache = ChoiceCache::empty(&root);
+        cache.load(None);
+        let key = shop_key("Pine Mart").expect("shop key");
+        assert_eq!(
+            cache.direction_for_key(&key),
+            Some(MoneyDirection::In),
+            "only a typed record with an answer time counts"
+        );
+        assert_eq!(remembered_shop_direction(&root, ""), None);
+        assert_eq!(
+            shop_key("Store"),
+            None,
+            "a placeholder name has no shop key to remember"
+        );
+        assert_eq!(
+            cache.direction_for_key(&shop_key("Store").unwrap_or_default()),
+            None
+        );
+
+        let mut not_payment = read(&root, &marked).expect("read").expect("record");
+        not_payment.money_direction = Some(MoneyDirection::NotPayment);
+        write(&root, &not_payment).expect("write not payment");
+        let cache = ChoiceCache::empty(&root);
+        cache.load(None);
+        assert_eq!(
+            cache.direction_for_key(&key),
+            Some(MoneyDirection::In),
+            "not a payment neither is remembered nor changes what is remembered"
+        );
+    }
+
+    #[test]
+    fn removing_or_undoing_a_direction_answer_falls_back_to_the_earlier_one() {
+        let temp = tempfile::tempdir().expect("temp");
+        let root = temp.path().join("Vault");
+        std::fs::create_dir_all(&root).expect("vault dir");
+        let a = "1".repeat(64);
+        let b = "2".repeat(64);
+        let key = shop_key("Pine Mart").expect("shop key");
+        write_direction_record(&root, &a, "Pine Mart", MoneyDirection::In, Some(100));
+        write_direction_record(&root, &b, "Pine Mart", MoneyDirection::Out, Some(200));
+        let cache = ChoiceCache::empty(&root);
+        cache.load(None);
+        assert_eq!(cache.direction_for_key(&key), Some(MoneyDirection::Out));
+        remove(&root, &b).expect("remove answer paper");
+        let cache = ChoiceCache::empty(&root);
+        cache.load(None);
+        assert_eq!(
+            cache.direction_for_key(&key),
+            Some(MoneyDirection::In),
+            "removing the newest answer falls back to the earlier one"
+        );
+        write_direction_record(&root, &b, "Pine Mart", MoneyDirection::Out, Some(200));
+        let cache = ChoiceCache::empty(&root);
+        cache.load(None);
+        assert_eq!(cache.direction_for_key(&key), Some(MoneyDirection::Out));
+        let mut restored = read(&root, &b).expect("read").expect("record");
+        restored.money_direction = Some(MoneyDirection::In);
+        mark_direction_answer(&mut restored, MoneyDirection::In, 200);
+        write(&root, &restored).expect("write");
+        remove(&root, &b).expect("remove");
+        let cache = ChoiceCache::empty(&root);
+        cache.load(None);
+        assert_eq!(cache.direction_for_key(&key), Some(MoneyDirection::In));
     }
 }
