@@ -2582,6 +2582,8 @@ fn currency_choices_cache_updates_with_records_and_drops_on_rebuild() {
     seed_ocr(&root, &guess_sha, GUESS_TEXT);
     let state = open_existing(&app_data, &root, TestEngine::fixed(GUESS_TEXT));
     assert!(state.wait_until_ocr_idle(WAIT_TIMEOUT));
+    // The records below are written without the app's gates, so the background reading of b must be over.
+    assert!(state.wait_until_money_idle(WAIT_TIMEOUT));
     assert!(wait_until(WAIT_TIMEOUT, || {
         money::testing::choice_cache_ready(&root)
     }));
