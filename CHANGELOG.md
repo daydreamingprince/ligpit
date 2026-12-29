@@ -29,6 +29,7 @@ The Money page is here: it adds up the receipts and bills you filed. Your folder
 - An amount on a receipt filed before its words were read now shows up once they are read.
 - A receipt that shows a balance due of 0.00 is now read as paid, with its amount. Before, Ligpit could take it for something that isn't a payment.
 - Ligpit is better at finding who a receipt or invoice is from. A line about their services, a cashier's name or the word "To" no longer takes the place of the name.
+- On a bank transfer you saved, Ligpit now shows the name of the person it went to, not their bank. It no longer asks you to check the amount when the page says the same one twice.
 - On a receipt with a senior discount and a service charge above "Total due", Ligpit is now sure of the total when the numbers add up.
 - Undo works right after you save an amount, and takes back only that change.
 - An amount you are typing is no longer lost when an earlier one is still being saved.
