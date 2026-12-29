@@ -16,6 +16,7 @@ The Money page is here: it adds up the receipts and bills you filed. Your folder
 
 - Press Money, or the T key, to see a month or a year printed as one long receipt. Every line is a paper you filed. Press a line to see the paper behind it.
 - Switch between Spending and Money in, and list a month by paper, by drawer or by shop.
+- In a long month, the total, the number of papers and the comparison with the month before are at the top, so you don't have to scroll for them.
 - Currencies are never added together. Each has its own total.
 - A paper is left out of the total when Ligpit is unsure of its amount, or when the currency or the direction is missing. Ligpit lists these papers and lets you settle them one by one.
 - When two papers look like one payment, such as a bill and its receipt, Ligpit asks. Both are counted until you answer.
