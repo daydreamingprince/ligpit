@@ -1499,6 +1499,53 @@ fn basket_removal_stops_typed_currency_being_used_as_its_shop_answer() {
 }
 
 #[test]
+fn basket_removal_stops_typed_direction_being_used_as_its_shop_answer() {
+    let (env, state) = fixture(
+        mock_engine("PINE MART RECEIPT\nTOTAL PHP 45.00\nThank you"),
+        "ligpit-remove-direction-answer",
+    );
+    let (answer_id, _rel, _sha) = import_ready(&state, env.temp.path(), "answer.png", 56);
+    money_file_paper(&state, answer_id, "4500", "PHP", "Pine Mart");
+    state
+        .money_set(answer_id, None, None, Some("in"))
+        .expect("in answer");
+    let (next_id, _next_rel, _next_sha) = import_ready(&state, env.temp.path(), "next.png", 57);
+    let shop_edits = FileEdits {
+        shelf: Some("Receipts".to_string()),
+        date: Some("2026-04-22".to_string()),
+        store: Some("Pine Mart".to_string()),
+        ..FileEdits::default()
+    };
+    let before = state
+        .suggest_file_with_edits(next_id, &shop_edits)
+        .expect("suggest before");
+    assert_eq!(
+        before.money.and_then(|money| money.money_direction),
+        Some(money::MoneyDirection::In)
+    );
+
+    state.remove_file(answer_id).expect("remove answer");
+    let after = state
+        .suggest_file_with_edits(next_id, &shop_edits)
+        .expect("suggest after");
+    assert_eq!(
+        after.money.and_then(|money| money.money_direction),
+        Some(money::MoneyDirection::Out),
+        "removing the answer paper takes its remembered direction away"
+    );
+
+    state.restore_removed(answer_id).expect("restore answer");
+    let restored = state
+        .suggest_file_with_edits(next_id, &shop_edits)
+        .expect("suggest restored");
+    assert_eq!(
+        restored.money.and_then(|money| money.money_direction),
+        Some(money::MoneyDirection::In),
+        "undo puts the remembered direction back with the paper"
+    );
+}
+
+#[test]
 fn basket_removal_while_reading_removes_typed_money_and_late_reading_does_not_create_it() {
     let blocking = BlockingEngine::new("LATE MONEY TOKEN 9401\nTOTAL 12.00");
     let (env, state) = fixture(blocking.clone(), "ligpit-remove-late-money");

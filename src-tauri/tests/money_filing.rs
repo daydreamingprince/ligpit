@@ -1448,6 +1448,50 @@ fn remembered_direction_refund_and_not_payment_answers_stay_on_one_paper() {
 }
 
 #[test]
+fn remembered_direction_legacy_records_without_answer_time_are_not_answers() {
+    let _serial = test_lock();
+    let temp = temp_dir("ligpit-money-direction-legacy");
+    let root = temp.path().join("Vault");
+    let app_data = temp.path().join("app-data");
+    ligpit_lib::vault::create_vault(&root).expect("vault");
+    let legacy_sha = seed_filed_done(
+        &root,
+        "Receipts/2026/legacy.png",
+        216,
+        "PINE MART RECEIPT\nTOTAL PHP 45.00\nThank you",
+        "Pine Mart",
+    );
+    let mut legacy = MoneyRecord::new(
+        &legacy_sha,
+        "Receipts/2026/legacy.png",
+        MoneyDocKind::Receipt,
+        MoneySource::Typed,
+    );
+    legacy.total_minor = Some("4500".to_string());
+    legacy.currency = Some("PHP".to_string());
+    legacy.places = 2;
+    legacy.money_direction = Some(MoneyDirection::In);
+    money::write(&root, &legacy).expect("legacy typed record");
+    seed_inbox_done(
+        &root,
+        "Inbox/next.png",
+        217,
+        "PINE MART RECEIPT\nTOTAL PHP 60.00\nThank you",
+    );
+    let state = open_existing(&app_data, &root, TestEngine::fixed("TOTAL PHP 45.00"));
+    assert!(state.wait_until_ocr_idle(WAIT_TIMEOUT));
+    let next_id = inbox_id_for(&state, "Inbox/next.png");
+    let next = state
+        .suggest_file_with_edits(next_id, &shop_only_edits("Pine Mart"))
+        .expect("next suggestion");
+    assert_eq!(
+        next.money.and_then(|money| money.money_direction),
+        Some(MoneyDirection::Out),
+        "an old record without an answer time is not an answer"
+    );
+}
+
+#[test]
 fn remembered_direction_money_page_app_state_shows_both_in_then_undo() {
     let _serial = test_lock();
     let engine = TestEngine::fixed("CORNER SHOP RECEIPT\nTOTAL PHP 45.00\nThank you");
